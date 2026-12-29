@@ -100,7 +100,14 @@ impl Agent {
             .get("model")
             .and_then(|value| value.as_str())
             .unwrap_or("n/a");
-        let api_key = masked_api_key(self.header.get("Authorization").map(String::as_str));
+        let (auth_label, auth_value) = if self.chatgpt.is_some() {
+            ("provider", "ChatGPT plan".to_owned())
+        } else {
+            (
+                "api key",
+                masked_api_key(self.header.get("Authorization").map(String::as_str)),
+            )
+        };
 
         let mut status = dedent(format!(
             r#"
@@ -108,7 +115,7 @@ impl Agent {
             | Metric | Value |
             | --- | ---: |
             | **model** | {} |
-            | **api key** | {} |
+            | **{auth_label}** | {auth_value} |
             | **messages** | {} |
             | **llm calls** | {} |
             | **context tokens** | {} |
@@ -120,7 +127,6 @@ impl Agent {
             | --- | ---: |
             "#,
             model,
-            api_key,
             format_human_count(message_count as u64),
             format_human_count(usage_entries.len() as u64),
             context_tokens,
@@ -130,6 +136,12 @@ impl Agent {
             reasoning_tokens,
             cost,
         ));
+        if self.chatgpt.is_some() {
+            status.push_str(&format!(
+                "\nManage ChatGPT usage · {}\n",
+                super::chatgpt::USAGE
+            ));
+        }
         status.push('\n');
         status
     }
@@ -314,9 +326,10 @@ mod tests {
     #[test]
     fn formats_status_from_trajectory_usage() {
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.base_url = "https://example.test/chat".to_string();
+        config.llm_request_settings.openrouter.base_url = "https://example.test/chat".to_string();
         config
             .llm_request_settings
+            .openrouter
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
         let mut agent = Agent::new(config);
@@ -325,6 +338,7 @@ mod tests {
                 role: "assistant".to_string(),
                 content: Some(MessageContent::Text("done".to_string())),
                 reasoning: None,
+                responses_output: None,
                 reasoning_details: None,
                 tool_calls: None,
                 tool_call_id: None,
@@ -384,6 +398,7 @@ mod tests {
             role: "assistant".into(),
             content: Some(MessageContent::Text("known".into())),
             reasoning: None,
+            responses_output: None,
             reasoning_details: None,
             tool_calls: None,
             tool_call_id: None,

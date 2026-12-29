@@ -89,7 +89,7 @@ impl Application {
                 let outcome = picker.handle_key(*key);
                 self.finish_config_picker(outcome)
             }
-            Interaction::Models(picker) => {
+            Interaction::Models(picker, _) => {
                 let outcome = picker.handle_key(*key);
                 self.finish_model_picker(outcome)
             }

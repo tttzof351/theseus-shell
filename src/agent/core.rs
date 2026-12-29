@@ -24,6 +24,7 @@ use crate::common::events::EventSink;
 
 #[derive(Debug, Clone)]
 pub struct Agent {
+    pub(super) chatgpt: Option<super::chatgpt::Session>,
     pub(super) base_url: String,
     pub(super) body: Map<String, Value>,
     pub(super) header: BTreeMap<String, String>,
@@ -76,17 +77,35 @@ pub struct ShellCommandContext {
 
 impl Agent {
     pub fn new(config: AgentConfig) -> Self {
-        let llm_request_retries = config.llm_request_settings.retries.max(1);
-        let llm_request_timeout =
-            Duration::from_secs(config.llm_request_settings.request_timeout_seconds as u64);
-        let llm_connect_timeout =
-            Duration::from_secs(config.llm_request_settings.connect_timeout_seconds as u64);
+        use super::config::{Provider, RequestSettings, models};
+        let settings = config.llm_request_settings;
+        let (chatgpt, request) = match settings.provider {
+            Provider::OpenRouter => (None, settings.openrouter),
+            Provider::ChatGpt => {
+                let plan = settings.chatgpt;
+                let session = super::chatgpt::Session::new(plan.account);
+                // Only the selected model enters the streaming Responses body.
+                let request = RequestSettings {
+                    base_url: plan.base_url,
+                    body: Map::from_iter([
+                        ("stream".into(), Value::Bool(true)),
+                        ("model".into(), serde_json::json!(plan.model)),
+                    ]),
+                    header: BTreeMap::new(),
+                    retries: plan.retries,
+                    connect_timeout_seconds: plan.connect_timeout_seconds,
+                    stream_idle_timeout_seconds: Some(plan.stream_idle_timeout_seconds),
+                    request_timeout_seconds: 0, // JSON-only deadline, unused for streams.
+                };
+                (Some(session), request)
+            }
+        };
+        let llm_connect_timeout = Duration::from_secs(request.connect_timeout_seconds as u64);
 
         let system_prompt = config.agent_settings.system_prompt.join("\n");
         let compact_prompt = config.agent_settings.compact_prompt.join("\n");
         let trajectory = initial_trajectory(
-            config
-                .llm_request_settings
+            request
                 .body
                 .get("model")
                 .and_then(Value::as_str)
@@ -95,9 +114,10 @@ impl Agent {
         );
 
         Self {
-            base_url: config.llm_request_settings.base_url,
-            body: config.llm_request_settings.body,
-            header: config.llm_request_settings.header,
+            chatgpt,
+            base_url: request.base_url,
+            body: request.body,
+            header: request.header,
             max_agent_turns: config.agent_settings.max_turns,
             max_tool_output_bytes: config.agent_settings.max_tool_output_bytes,
             max_tool_bash_bytes: config.agent_settings.max_tool_bash_bytes,
@@ -108,15 +128,13 @@ impl Agent {
                 .compact_recent_user_messages_max_bytes,
             compact_trim_retry_limit: config.agent_settings.compact_trim_retry_limit,
             image_input: config.agent_settings.image_input,
-            llm_request_retries,
-            llm_request_timeout,
+            llm_request_retries: request.retries.max(1),
+            llm_request_timeout: Duration::from_secs(request.request_timeout_seconds as u64),
             llm_connect_timeout,
             stream_idle_timeout: Duration::from_secs(
-                config
-                    .llm_request_settings
+                request
                     .stream_idle_timeout_seconds
-                    .unwrap_or(super::config::models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS)
-                    as u64,
+                    .unwrap_or(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS) as u64,
             ),
             build_in_tools: config.agent_settings.build_in_tools,
             mcp: McpManager::new(config.mcp_servers),
@@ -128,6 +146,17 @@ impl Agent {
             logger: None,
             output: None,
         }
+    }
+
+    pub(super) fn has_authorization(&self) -> bool {
+        self.chatgpt.is_some()
+            || self.header.get("Authorization").is_some_and(|value| {
+                let value = value.trim();
+                !value.is_empty()
+                    && value
+                        .strip_prefix("Bearer")
+                        .is_none_or(|token| !token.trim().is_empty())
+            })
     }
 
     pub fn reset_context(&mut self) {
@@ -466,9 +495,10 @@ mod tests {
     #[test]
     fn returns_config_hint_when_key_is_empty() {
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.base_url = "https://example.test/chat".to_string();
+        config.llm_request_settings.openrouter.base_url = "https://example.test/chat".to_string();
         config
             .llm_request_settings
+            .openrouter
             .header
             .insert("Authorization".to_string(), "Bearer ".to_string());
         let mut agent = Agent::new(config);
@@ -481,9 +511,10 @@ mod tests {
     #[test]
     fn stores_initial_context_on_agent() {
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.base_url = "https://example.test/chat".to_string();
+        config.llm_request_settings.openrouter.base_url = "https://example.test/chat".to_string();
         config
             .llm_request_settings
+            .openrouter
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
         let agent = Agent::new(config);

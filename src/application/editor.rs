@@ -85,7 +85,7 @@ impl UnifiedEditor {
     pub(super) fn api_key() -> Self {
         Self::new(
             EditorMode::ApiKey,
-            "Openrouter API key: ".to_string(),
+            "OpenRouter API key: ".to_string(),
             "",
             &[],
         )

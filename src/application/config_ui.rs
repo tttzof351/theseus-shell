@@ -5,35 +5,33 @@ use super::{
     editor::UnifiedEditor,
     picker::{PickerItem, PickerOutcome, PickerState},
 };
-use crate::agent::config::model_catalog;
+use crate::agent::{
+    chatgpt::{self, Action},
+    config::{Provider, model_catalog},
+    worker::Operation,
+};
 use crate::logging::AppLogger;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io;
 
 impl Application {
     pub(super) fn open_config(&mut self) {
-        if !self
-            .config
-            .llm_request_settings
-            .base_url
-            .contains("openrouter.ai")
-        {
-            self.append_text(
-                "Warning: /config updates OpenRouter-like fields, but base_url is not an OpenRouter endpoint.\n",
-            );
-        }
-        let items = vec![
-            PickerItem {
-                id: "model".to_string(),
-                label: "1. Change model".to_string(),
-                detail: "Select a different model".to_string(),
+        let active = self.config.llm_request_settings.provider;
+        let items = [
+            (Provider::OpenRouter, "openrouter", "1. OpenRouter accounts"),
+            (Provider::ChatGpt, "chatgpt", "2. ChatGPT accounts"),
+        ]
+        .into_iter()
+        .map(|(provider, id, label)| PickerItem {
+            id: id.into(),
+            label: label.into(),
+            detail: if provider == active {
+                "Active".into()
+            } else {
+                String::new()
             },
-            PickerItem {
-                id: "api_key".to_string(),
-                label: "2. Set OpenRouter API key".to_string(),
-                detail: "Update the API key".to_string(),
-            },
-        ];
+        })
+        .collect();
         self.interaction = Interaction::Config(PickerState::new(
             "What would you like to configure?",
             items,
@@ -41,16 +39,132 @@ impl Application {
         ));
     }
 
+    fn openrouter_accounts(&mut self) {
+        if !self
+            .config
+            .llm_request_settings
+            .openrouter
+            .base_url
+            .contains("openrouter.ai")
+        {
+            self.append_text("Warning: /config updates OpenRouter-like fields, but base_url is not an OpenRouter endpoint.\n");
+        }
+        let settings = &self.config.llm_request_settings;
+        let model = settings
+            .openrouter
+            .body
+            .get("model")
+            .and_then(Value::as_str);
+        let mut items = vec![
+            PickerItem {
+                id: "api_key".into(),
+                label: "1. Set API key".into(),
+                detail: String::new(),
+            },
+            PickerItem {
+                id: "openrouter_model".into(),
+                label: "2. Select model".into(),
+                detail: model.unwrap_or_default().into(),
+            },
+        ];
+        if settings.provider != Provider::OpenRouter {
+            items.push(PickerItem {
+                id: "use_openrouter".into(),
+                label: "3. Switch back to OpenRouter".into(),
+                detail: "Use saved model".into(),
+            });
+        }
+        self.interaction =
+            Interaction::Config(PickerState::new("OpenRouter accounts", items, false));
+    }
+
+    fn chatgpt_accounts(&mut self) -> io::Result<()> {
+        let mut items = vec![PickerItem {
+            id: "login".into(),
+            label: "1. Continue with ChatGPT".into(),
+            detail: "Add account or workspace".into(),
+        }];
+        let settings = &self.config.llm_request_settings;
+        for account in chatgpt::accounts()? {
+            let active = settings.provider == Provider::ChatGpt
+                && settings.chatgpt.account == Some(account.id);
+            let mut add = |action: &str, label: &str| {
+                items.push(PickerItem {
+                    id: format!("{}:{}", action, account.id),
+                    label: format!("{}. {} {}", items.len() + 1, label, account.label),
+                    detail: if active {
+                        "Selected".into()
+                    } else {
+                        String::new()
+                    },
+                });
+            };
+            if account.signed_in {
+                add("use", "Select model for");
+            }
+            add("login", "Sign in again as");
+            if account.signed_in {
+                add("logout", "Sign out of");
+            }
+        }
+        self.interaction = Interaction::Config(PickerState::new(
+            format!("ChatGPT accounts · {}", chatgpt::USAGE),
+            items,
+            false,
+        ));
+        Ok(())
+    }
+
+    fn load_models(&mut self, chatgpt: Option<Action>) -> io::Result<()> {
+        let (reply, models) = std::sync::mpsc::channel();
+        let expect_models = !matches!(chatgpt, Some(Action::Logout(_)));
+        let operation = match chatgpt {
+            Some(action) => Operation::ChatGpt { action, reply },
+            None => Operation::ModelCatalog { reply },
+        };
+        self.start_operation(operation, "/config".into())?;
+        self.pending_models = expect_models.then_some(models);
+        self.return_to_command_editor();
+        Ok(())
+    }
+
     pub(super) fn finish_config_picker(&mut self, outcome: PickerOutcome) -> io::Result<bool> {
         match outcome {
-            PickerOutcome::Submit(id) if id == "model" => {
-                let (reply, models) = std::sync::mpsc::channel();
-                self.start_operation(
-                    crate::agent::worker::Operation::ModelCatalog { reply },
-                    "/config".into(),
-                )?;
-                self.pending_models = Some(models);
+            PickerOutcome::Submit(id) if id == "openrouter" => {
+                self.openrouter_accounts();
+                Ok(true)
+            }
+            PickerOutcome::Submit(id) if id == "openrouter_model" => {
+                self.load_models(None)?;
+                Ok(true)
+            }
+            PickerOutcome::Submit(id) if id == "chatgpt" => {
+                if let Err(error) = self.chatgpt_accounts() {
+                    self.append_text(&format!("Could not load ChatGPT accounts: {error}\n"));
+                    self.last_command_status = 1;
+                    self.return_to_command_editor();
+                    self.finish_pending_command_log();
+                }
+                Ok(true)
+            }
+            PickerOutcome::Submit(id) if id == "use_openrouter" => {
+                self.save_config_patch(ConfigPatch::OpenRouter, true)?;
                 self.return_to_command_editor();
+                Ok(true)
+            }
+            PickerOutcome::Submit(id) if id == "login" => {
+                self.load_models(Some(Action::Login(None)))?;
+                Ok(true)
+            }
+            PickerOutcome::Submit(id) if id.contains(':') => {
+                let (action, id) = id.split_once(':').unwrap();
+                let id = id.parse().map_err(io::Error::other)?;
+                self.load_models(Some(match action {
+                    "use" => Action::Models(id),
+                    "logout" => Action::Logout(id),
+                    "login" => Action::Login(Some(id)),
+                    _ => return Ok(false),
+                }))?;
                 Ok(true)
             }
             PickerOutcome::Submit(id) if id == "api_key" => {
@@ -73,24 +187,40 @@ impl Application {
             "Select model {}",
             model_catalog_source_label(&catalog.source)
         );
-        let current = self
-            .config
-            .llm_request_settings
-            .body
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        let settings = &self.config.llm_request_settings;
+        let (account, current) = match catalog.source {
+            model_catalog::ModelCatalogSource::ChatGpt(id) => (
+                Some(id),
+                settings
+                    .chatgpt
+                    .model
+                    .as_deref()
+                    .filter(|_| settings.chatgpt.account == Some(id)),
+            ),
+            _ => (
+                None,
+                settings
+                    .openrouter
+                    .body
+                    .get("model")
+                    .and_then(Value::as_str),
+            ),
+        };
+        let marker = match (settings.provider, account) {
+            (Provider::OpenRouter, None) | (Provider::ChatGpt, Some(_)) => " (current)",
+            _ => " (saved)",
+        };
         let items = catalog
             .models
             .into_iter()
             .map(|model| {
-                let is_current = current.as_deref() == Some(model.id.as_str());
+                let is_current = current == Some(model.id.as_str());
                 let context = model
                     .context_length
                     .map(format_context_length)
                     .unwrap_or_else(|| "n/a".to_string());
                 PickerItem {
-                    label: format!("{}{}", model.id, if is_current { " (current)" } else { "" }),
+                    label: format!("{}{}", model.id, if is_current { marker } else { "" }),
                     id: model.id,
                     detail: model.name.map_or_else(
                         || format!("ctx: {context}"),
@@ -100,21 +230,32 @@ impl Application {
             })
             .collect();
         self.interaction = Interaction::Models(
-            PickerState::new(title, items, true).with_selected_id(current.as_deref()),
+            PickerState::new(title, items, true).with_selected_id(current),
+            account,
         );
     }
 
     pub(super) fn finish_model_picker(&mut self, outcome: PickerOutcome) -> io::Result<bool> {
         match outcome {
             PickerOutcome::Submit(model) => {
-                let model_changed = self
-                    .config
-                    .llm_request_settings
-                    .body
-                    .get("model")
-                    .and_then(Value::as_str)
-                    != Some(model.as_str());
-                self.save_config_patch(ConfigPatch::SetModel(model), model_changed)?;
+                let settings = &self.config.llm_request_settings;
+                let (patch, model_changed) =
+                    if let Interaction::Models(_, Some(id)) = &self.interaction {
+                        let changed = settings.provider != Provider::ChatGpt
+                            || settings.chatgpt.account != Some(*id)
+                            || settings.chatgpt.model.as_ref() != Some(&model);
+                        (ConfigPatch::ChatGpt(*id, model), changed)
+                    } else {
+                        let changed = settings.provider != Provider::OpenRouter
+                            || settings
+                                .openrouter
+                                .body
+                                .get("model")
+                                .and_then(Value::as_str)
+                                != Some(model.as_str());
+                        (ConfigPatch::OpenRouterModel(model), changed)
+                    };
+                self.save_config_patch(patch, model_changed)?;
                 self.return_to_command_editor();
                 Ok(true)
             }
@@ -134,25 +275,18 @@ impl Application {
         patch: ConfigPatch,
         model_changed: bool,
     ) -> io::Result<()> {
-        if self.config_path.exists() {
-            self.config = patch_config_jsonc_file(&self.config_path, patch)?;
-        } else {
-            match patch {
-                ConfigPatch::SetModel(model) => {
-                    self.config
-                        .llm_request_settings
-                        .body
-                        .insert("model".to_string(), json!(model));
-                }
-                ConfigPatch::SetAuthorization(authorization) => {
-                    self.config
-                        .llm_request_settings
-                        .header
-                        .insert("Authorization".to_string(), authorization);
-                }
-            }
+        if !self.config_path.exists() {
             self.config.save_at(&self.config_path)?;
         }
+        self.config = match patch_config_jsonc_file(&self.config_path, patch) {
+            Ok(config) => config,
+            Err(error) => {
+                self.append_text(&format!("Could not save configuration: {error}\n"));
+                self.last_command_status = 1;
+                self.finish_pending_command_log();
+                return Ok(());
+            }
+        };
         if model_changed {
             self.logger = AppLogger::start_session()?;
         }
@@ -181,10 +315,11 @@ impl Application {
 }
 fn model_catalog_source_label(source: &model_catalog::ModelCatalogSource) -> &'static str {
     match source {
+        model_catalog::ModelCatalogSource::ChatGpt(_) => "(ChatGPT plan)",
         model_catalog::ModelCatalogSource::Fresh => "(OpenRouter)",
-        model_catalog::ModelCatalogSource::Cache => "(cache)",
-        model_catalog::ModelCatalogSource::StaleCache => "(stale cache)",
-        model_catalog::ModelCatalogSource::Fallback => "(fallback)",
+        model_catalog::ModelCatalogSource::Cache => "(OpenRouter, cache)",
+        model_catalog::ModelCatalogSource::StaleCache => "(OpenRouter, stale cache)",
+        model_catalog::ModelCatalogSource::Fallback => "(OpenRouter, fallback)",
     }
 }
 

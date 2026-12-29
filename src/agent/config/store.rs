@@ -28,8 +28,7 @@ impl AgentConfig {
             });
         }
 
-        let text = fs::read_to_string(&path)?;
-        let config = Self::from_jsonc(&text)?;
+        let config = super::migration::load(&path)?;
 
         Ok(ConfigInit {
             config,
@@ -44,7 +43,29 @@ impl AgentConfig {
             fs::create_dir_all(parent)?;
         }
 
-        fs::write(path, self.to_jsonc())
+        let mut text = self.to_jsonc();
+        Self::from_jsonc(&text)?;
+        if !path.exists() {
+            return fs::write(path, text);
+        }
+        // A settings snapshot never owns OAuth credentials. Keep the latest
+        // on-disk grant even if this snapshot predates a refresh.
+        let update = ConfigUpdate::start(path)?;
+        let existing = jsonc_parser::parse_to_serde_value::<serde_json::Value>(
+            &update.read_settings()?,
+            &super::jsonc_parse_options(),
+        )
+        .map_err(|_| io::Error::other("Invalid config JSONC"))?;
+        if let Some(auth) = existing.get("chatgpt_auth") {
+            text.insert_str(
+                2,
+                &format!(
+                    "  \"chatgpt_auth\": {},\n",
+                    serde_json::to_string_pretty(auth)?
+                ),
+            );
+        }
+        update.commit(&text).map(|_| ())
     }
 }
 
@@ -56,4 +77,66 @@ pub fn default_config_path() -> io::Result<PathBuf> {
 
 fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(PathBuf::from)
+}
+
+// The target inode changes on rename, so all writers lock the same sibling.
+// Readers see the old or new file without acquiring a lock.
+pub(crate) struct ConfigUpdate {
+    path: PathBuf,
+    _lock: fs::File,
+}
+
+impl ConfigUpdate {
+    pub fn start(path: &Path) -> io::Result<Self> {
+        let path = path.canonicalize()?;
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_added_extension("lock"))?;
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Configuration is being updated. Try again shortly.",
+            ),
+            fs::TryLockError::Error(e) => e,
+        })?;
+        Ok(Self { path, _lock: lock })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn read_settings(&self) -> io::Result<String> {
+        Ok(super::migration::prepare(self, &self.read()?)?.into_owned())
+    }
+
+    pub fn read(&self) -> io::Result<String> {
+        fs::read_to_string(&self.path)
+    }
+
+    pub fn commit(&self, text: &str) -> io::Result<AgentConfig> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let config = AgentConfig::from_jsonc(text)?;
+        let tmp = self
+            .path
+            .with_added_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        let result = (|| {
+            file.write_all(text.as_bytes())?;
+            file.set_permissions(fs::metadata(&self.path)?.permissions())?;
+            file.sync_all()?;
+            fs::rename(&tmp, &self.path)?;
+            Ok(config)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
 }

@@ -56,7 +56,7 @@ impl Application {
                 (lines, cursor, !editor.history_is_browsing())
             }
             Interaction::Config(picker)
-            | Interaction::Models(picker)
+            | Interaction::Models(picker, _)
             | Interaction::Resume(picker, _) => picker.render_lines(
                 terminal_size.height.saturating_sub(5).min(16),
                 terminal_size.width,
@@ -114,7 +114,7 @@ impl Application {
                 input::DEFAULT_MULTILINE_PREFIX.to_string(),
                 input::DEFAULT_MULTILINE_PREFIX.to_string(),
             ),
-            SubmissionKind::ApiKey => ("Openrouter API key: ".to_string(), String::new()),
+            SubmissionKind::ApiKey => ("OpenRouter API key: ".to_string(), String::new()),
         };
         let mut committed = Vec::new();
         for (index, line) in submission.text.split('\n').enumerate() {

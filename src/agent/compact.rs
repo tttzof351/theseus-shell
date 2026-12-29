@@ -56,7 +56,7 @@ impl Agent {
             return Ok(CompactOutcome::AlreadyMinimal);
         }
 
-        if !has_authorization_header_value(self.header.get("Authorization").map(String::as_str)) {
+        if !self.has_authorization() {
             return Ok(CompactOutcome::MissingAuthorization);
         }
 
@@ -315,17 +315,6 @@ fn is_context_window_error(err: &io::Error) -> bool {
         || text.contains("input is too long")
 }
 
-fn has_authorization_header_value(value: Option<&str>) -> bool {
-    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
-        return false;
-    };
-
-    value
-        .strip_prefix("Bearer")
-        .map(str::trim)
-        .is_none_or(|token| !token.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,6 +340,7 @@ mod tests {
                 role: "assistant".to_string(),
                 content: Some(MessageContent::Text("answer".to_string())),
                 reasoning: None,
+                responses_output: None,
                 reasoning_details: None,
                 tool_calls: None,
                 tool_call_id: None,
@@ -385,6 +375,7 @@ mod tests {
                     },
                 ])),
                 reasoning: None,
+                responses_output: None,
                 reasoning_details: None,
                 tool_calls: None,
                 tool_call_id: None,
@@ -451,6 +442,7 @@ mod tests {
                 role: "assistant".to_string(),
                 content: Some(MessageContent::Text("assistant".to_string())),
                 reasoning: None,
+                responses_output: None,
                 reasoning_details: None,
                 tool_calls: None,
                 tool_call_id: None,
@@ -513,6 +505,7 @@ mod tests {
         let mut config = AgentConfig::default_empty();
         config
             .llm_request_settings
+            .openrouter
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
         let mut agent = Agent::new(config);

@@ -59,10 +59,11 @@ fn server(
 }
 fn agent(url: String) -> Agent {
     let mut config = AgentConfig::default_empty();
-    config.llm_request_settings.base_url = url;
-    config.llm_request_settings.retries = 1;
+    config.llm_request_settings.openrouter.base_url = url;
+    config.llm_request_settings.openrouter.retries = 1;
     config
         .llm_request_settings
+        .openrouter
         .body
         .insert("stream".into(), json!(true));
     Agent::new(config)
@@ -246,11 +247,15 @@ fn active_streaming_requests_outlive_the_configured_total_timeout() {
             assert_closed(stream);
         });
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.base_url = url;
-        config.llm_request_settings.retries = 1;
-        config.llm_request_settings.request_timeout_seconds = 1;
+        config.llm_request_settings.openrouter.base_url = url;
+        config.llm_request_settings.openrouter.retries = 1;
         config
             .llm_request_settings
+            .openrouter
+            .request_timeout_seconds = 1;
+        config
+            .llm_request_settings
+            .openrouter
             .body
             .insert("stream".into(), json!(true));
         // Construct the real client with this config too: changing only the

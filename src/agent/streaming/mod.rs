@@ -4,7 +4,7 @@ mod accumulator;
 mod decoder;
 mod reasoning;
 
-pub(super) use accumulator::Accumulator;
+pub(super) use accumulator::{Accumulator, Delta, FrameMetadata, StreamCompletion};
 pub(super) use decoder::Decoder;
 
 use std::fmt;

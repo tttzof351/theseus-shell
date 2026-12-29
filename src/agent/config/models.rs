@@ -1,3 +1,4 @@
+pub(crate) const CHATGPT_RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 pub(crate) const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 pub(crate) const DEFAULT_MODEL: &str = "openrouter/free";
 pub(crate) const DEFAULT_MAX_COMPLETION_TOKENS: usize = 16_384;

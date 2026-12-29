@@ -87,30 +87,83 @@ main-screen output before and after a pager/TUI remains in the application histo
 Agent bash output is saved in full to its tool log. The on-screen preview is
 limited to 256 KiB per command and shows the log path when that limit is reached.
 
-### Streaming responses
+### Use a ChatGPT plan
 
-New configurations enable streaming for Chat Completions endpoints by default
-with `llm_request_settings.body.stream: true` and explicitly set
-`llm_request_settings.stream_idle_timeout_seconds: 60`. To enable it in an existing
-`~/.theseus/config.jsonc`, merge these settings while preserving the model, headers
-and other fields, then restart Theseus:
+OpenRouter remains the default. Eligible accounts can use
+[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
+without an OpenAI API key or a Codex installation.
+
+1. Run `/config` and select **ChatGPT accounts → Continue with ChatGPT**.
+2. In the browser on the same machine, authorize Theseus Shell to use your plan.
+   If the browser does not open, follow the local link in the terminal.
+3. Select a model from the account's catalog. This starts a fresh agent context.
+   The selection also applies to subsequent `theseus -p` calls.
+
+Under `/config`, **ChatGPT accounts** lets you select a model for a signed-in
+account, sign in again or sign out. **OpenRouter accounts** lets you set the
+API key, select a model or switch back to the saved OpenRouter model. Browsing
+a catalog or updating a key keeps the active provider unchanged. Signing out
+clears the selected account's tokens and keeps its registration for reuse.
+There is no automatic fallback to API-key billing. Check `/status` for the
+provider and [ChatGPT usage settings](https://chatgpt.com/settings/usage) for
+plan limits and any available credits.
+
+Theseus stores OAuth tokens in **plain text** under `chatgpt_auth` in
+`~/.theseus/config.jsonc`. Keep this file private and omit it from support logs.
+Token refresh uses a temporary write lock and preserves existing file permissions.
+
+### Provider settings and migration
+
+`llm_request_settings.provider` selects `openrouter` or `chatgpt`. Each has its
+own endpoint, retry count, connection timeout and stream idle timeout. The
+following excerpt shows the default layout. Keep your existing headers and body
+options when editing it.
 
 ```jsonc
 "llm_request_settings": {
-  "stream_idle_timeout_seconds": 60,
-  "body": {
-    "stream": true
+  "provider": "openrouter",
+  "openrouter": {
+    "base_url": "https://openrouter.ai/api/v1/chat/completions",
+    "retries": 3,
+    "connect_timeout_seconds": 30,
+    "request_timeout_seconds": 180,
+    "stream_idle_timeout_seconds": 60,
+    "body": { "model": "openrouter/free", "stream": true },
+    "header": { "Authorization": "", "Content-Type": "application/json" }
+  },
+  "chatgpt": {
+    "base_url": "https://api.openai.com/v1/responses",
+    "retries": 3,
+    "connect_timeout_seconds": 30,
+    "stream_idle_timeout_seconds": 60
   }
 }
 ```
+
+Selecting a ChatGPT model in `/config` adds `account` and `model` under
+`chatgpt`. Theseus accepts only the exact [Responses API URL](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+shown above for OAuth requests. ChatGPT always streams with `store: false`.
+OpenRouter supports custom Chat Completions endpoints, headers and request bodies.
+
+**Upgrading** — Close older Theseus sessions first. The first startup with a
+flat config validates the conversion, saves the original as
+`~/.theseus/config.jsonc.pre-providers.bak` and atomically replaces the config.
+The backup contains credentials. Keep it private and remove it when you no
+longer need to roll back.
+
+### Streaming responses
+
+New configurations enable `llm_request_settings.openrouter.body.stream` and set
+both providers’ `stream_idle_timeout_seconds` to 60. For OpenRouter, edit
+`body.stream` under `openrouter`, then restart Theseus or run `/reset`.
 
 With `stream` absent or `false`, requests retain the JSON response path. Streaming
 supports one choice (`n` absent or `1`); explicit `stream_options` are passed through.
 An endpoint returning JSON to a streaming request is handled without a second request.
 
 In the terminal, reasoning and formatted Markdown appear as they arrive, above the
-existing spinner and editor. Tools execute only after `[DONE]` and validation of
-the complete assistant message. Cancelled or interrupted streams retain their
+existing spinner and editor. Tools run after Theseus validates the complete assistant
+message at `[DONE]` for OpenRouter or `response.completed` for ChatGPT. Cancelled or interrupted streams retain their
 visible prefix; they are not retried after semantic data has arrived.
 
 For `stream: true`, there is no total request-duration limit.

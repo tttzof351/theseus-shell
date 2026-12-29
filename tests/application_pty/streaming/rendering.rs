@@ -96,7 +96,14 @@ fn late_reference_code_table_and_unicode_publish_once_across_resize() -> io::Res
     let boundary = data.find('界').unwrap() + 1;
     ui.server.bytes(&data.as_bytes()[..boundary])?;
     ui.server.bytes(&data.as_bytes()[boundary..])?;
-    ui.wait(|screen| screen.contents().contains("UNICODE_界🙂"))?;
+    // A PTY read may end after the Unicode marker but halfway through
+    // repainting the draft. Capture only a completed frame with both visible.
+    ui.wait(|screen| {
+        !screen.hide_cursor()
+            && screen.contents().contains("UNICODE_界🙂")
+            && screen.contents().contains("RESIZE_DRAFT")
+            && spinner(screen).is_some()
+    })?;
     ui.xterm_checkpoint("narrow-preview");
     ui.server.finish("stop")?;
     ui.wait(|screen| spinner(screen).is_none())?;

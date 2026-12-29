@@ -5,9 +5,13 @@ use serde_json::{Map, Value, json};
 use crate::input::{ShellHighlightPalette, default_shell_highlight_palette};
 
 mod jsonc;
+mod migration;
+use migration::normalize;
 pub(crate) mod model_catalog;
 pub(crate) mod models;
 mod store;
+pub(crate) use jsonc::jsonc_parse_options;
+pub(crate) use store::{ConfigUpdate, default_config_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
@@ -46,12 +50,53 @@ pub struct ShellSettings {
     pub shell_highlight: ShellHighlightPalette,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    OpenRouter,
+    ChatGpt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LlmRequestSettings {
+    pub provider: Provider,
+    pub openrouter: RequestSettings,
+    pub chatgpt: ChatGptSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChatGptSettings {
+    pub base_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub retries: usize,
+    pub connect_timeout_seconds: usize,
+    pub stream_idle_timeout_seconds: usize,
+}
+
+impl Default for ChatGptSettings {
+    fn default() -> Self {
+        Self {
+            base_url: models::CHATGPT_RESPONSES_URL.into(),
+            account: None,
+            model: None,
+            retries: models::DEFAULT_LLM_REQUEST_RETRIES,
+            connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
+            stream_idle_timeout_seconds: models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RequestSettings {
     pub base_url: String,
     pub retries: usize,
-    pub request_timeout_seconds: usize,
     pub connect_timeout_seconds: usize,
+    pub request_timeout_seconds: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_idle_timeout_seconds: Option<usize>,
     pub body: Map<String, Value>,
     pub header: BTreeMap<String, String>,
@@ -67,7 +112,7 @@ pub(crate) fn validate_stream_settings(
         Some(Value::Bool(value)) => *value,
         Some(_) => {
             return Err(invalid(
-                "llm_request_settings.body.stream must be a boolean",
+                "llm_request_settings.openrouter.body.stream must be a boolean",
             ));
         }
     };
@@ -142,13 +187,17 @@ impl AgentConfig {
             },
             shell_settings: ShellSettings::default(),
             llm_request_settings: LlmRequestSettings {
-                base_url: models::DEFAULT_BASE_URL.to_string(),
-                retries: models::DEFAULT_LLM_REQUEST_RETRIES,
-                request_timeout_seconds: models::DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS,
-                connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
-                stream_idle_timeout_seconds: Some(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS),
-                body,
-                header,
+                provider: Provider::OpenRouter,
+                chatgpt: Default::default(),
+                openrouter: RequestSettings {
+                    base_url: models::DEFAULT_BASE_URL.to_string(),
+                    retries: models::DEFAULT_LLM_REQUEST_RETRIES,
+                    request_timeout_seconds: models::DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS,
+                    connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
+                    stream_idle_timeout_seconds: Some(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS),
+                    body,
+                    header,
+                },
             },
             mcp_servers: BTreeMap::new(),
         }
@@ -218,7 +267,8 @@ mod tests {
 
     use super::{
         AgentConfig, AgentSettings, ImageInputSettings, LlmRequestSettings, McpServerConfig,
-        McpTransport, ShellSettings, default_compact_prompt, default_system_prompt, models,
+        McpTransport, Provider, RequestSettings, ShellSettings, default_compact_prompt,
+        default_system_prompt, models,
     };
 
     #[test]
@@ -227,24 +277,38 @@ mod tests {
         let parsed = AgentConfig::from_jsonc(&defaults.to_jsonc()).unwrap();
         assert_eq!(parsed, defaults);
         assert_eq!(
-            parsed.llm_request_settings.stream_idle_timeout_seconds,
+            parsed
+                .llm_request_settings
+                .openrouter
+                .stream_idle_timeout_seconds,
             Some(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS)
         );
-        assert!(super::validate_stream_settings(&parsed.llm_request_settings.body, None).unwrap());
+        assert!(
+            super::validate_stream_settings(&parsed.llm_request_settings.openrouter.body, None)
+                .unwrap()
+        );
         for stream in [None, Some(json!(false))] {
             let mut legacy = defaults.clone();
-            legacy.llm_request_settings.stream_idle_timeout_seconds = None;
-            legacy.llm_request_settings.body.remove("stream");
+            legacy
+                .llm_request_settings
+                .openrouter
+                .stream_idle_timeout_seconds = None;
+            legacy.llm_request_settings.openrouter.body.remove("stream");
             if let Some(stream) = stream {
                 legacy
                     .llm_request_settings
+                    .openrouter
                     .body
                     .insert("stream".into(), stream);
             }
             let parsed = AgentConfig::from_jsonc(&legacy.to_jsonc()).unwrap();
             assert_eq!(parsed, legacy);
             assert!(
-                !super::validate_stream_settings(&parsed.llm_request_settings.body, None).unwrap()
+                !super::validate_stream_settings(
+                    &parsed.llm_request_settings.openrouter.body,
+                    None
+                )
+                .unwrap()
             );
             assert_eq!(
                 crate::agent::Agent::new(parsed).stream_idle_timeout,
@@ -252,13 +316,18 @@ mod tests {
             );
         }
         let mut config = defaults;
-        config.llm_request_settings.stream_idle_timeout_seconds = Some(17);
         config
             .llm_request_settings
+            .openrouter
+            .stream_idle_timeout_seconds = Some(17);
+        config
+            .llm_request_settings
+            .openrouter
             .body
             .insert("stream".into(), json!(true));
         config
             .llm_request_settings
+            .openrouter
             .body
             .insert("stream_options".into(), json!({"include_usage":true}));
         let parsed = AgentConfig::from_jsonc(&config.to_jsonc()).unwrap();
@@ -275,22 +344,32 @@ mod tests {
             let mut config = AgentConfig::default_empty();
             config
                 .llm_request_settings
+                .openrouter
                 .body
                 .insert("stream".into(), json!(true));
-            config.llm_request_settings.body.insert("n".into(), value);
+            config
+                .llm_request_settings
+                .openrouter
+                .body
+                .insert("n".into(), value);
             assert!(AgentConfig::from_jsonc(&config.to_jsonc()).is_err());
         }
         let mut config = AgentConfig::default_empty();
         config
             .llm_request_settings
+            .openrouter
             .body
             .insert("stream".into(), json!("true"));
         assert!(AgentConfig::from_jsonc(&config.to_jsonc()).is_err());
         config
             .llm_request_settings
+            .openrouter
             .body
             .insert("stream".into(), json!(false));
-        config.llm_request_settings.stream_idle_timeout_seconds = Some(0);
+        config
+            .llm_request_settings
+            .openrouter
+            .stream_idle_timeout_seconds = Some(0);
         assert!(AgentConfig::from_jsonc(&config.to_jsonc()).is_err());
     }
 
@@ -306,24 +385,37 @@ mod tests {
 
         assert!(init.created);
         assert_eq!(
-            init.config.llm_request_settings.base_url,
+            init.config.llm_request_settings.openrouter.base_url,
             models::DEFAULT_BASE_URL
         );
         assert_eq!(
-            init.config.llm_request_settings.body.get("model"),
+            init.config
+                .llm_request_settings
+                .openrouter
+                .body
+                .get("model"),
             Some(&json!(models::DEFAULT_MODEL))
         );
         assert_eq!(
-            init.config.llm_request_settings.body.get("stream"),
+            init.config
+                .llm_request_settings
+                .openrouter
+                .body
+                .get("stream"),
             Some(&json!(true))
         );
         assert_eq!(
-            init.config.llm_request_settings.body.get("tool_choice"),
+            init.config
+                .llm_request_settings
+                .openrouter
+                .body
+                .get("tool_choice"),
             Some(&json!("auto"))
         );
         assert_eq!(
             init.config
                 .llm_request_settings
+                .openrouter
                 .body
                 .get("parallel_tool_calls"),
             Some(&json!(true))
@@ -331,20 +423,33 @@ mod tests {
         assert_eq!(
             init.config
                 .llm_request_settings
+                .openrouter
                 .body
                 .get("include_reasoning"),
             Some(&json!(true))
         );
         assert_eq!(
-            init.config.llm_request_settings.body.get("max_tokens"),
+            init.config
+                .llm_request_settings
+                .openrouter
+                .body
+                .get("max_tokens"),
             Some(&json!(models::DEFAULT_MAX_COMPLETION_TOKENS))
         );
         assert_eq!(
-            init.config.llm_request_settings.header.get("Authorization"),
+            init.config
+                .llm_request_settings
+                .openrouter
+                .header
+                .get("Authorization"),
             Some(&String::new())
         );
         assert_eq!(
-            init.config.llm_request_settings.header.get("Content-Type"),
+            init.config
+                .llm_request_settings
+                .openrouter
+                .header
+                .get("Content-Type"),
             Some(&"application/json".to_string())
         );
         assert_eq!(
@@ -407,19 +512,28 @@ mod tests {
             Some(&None)
         );
         assert_eq!(
-            init.config.llm_request_settings.retries,
+            init.config.llm_request_settings.openrouter.retries,
             models::DEFAULT_LLM_REQUEST_RETRIES
         );
         assert_eq!(
-            init.config.llm_request_settings.request_timeout_seconds,
+            init.config
+                .llm_request_settings
+                .openrouter
+                .request_timeout_seconds,
             models::DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS
         );
         assert_eq!(
-            init.config.llm_request_settings.connect_timeout_seconds,
+            init.config
+                .llm_request_settings
+                .openrouter
+                .connect_timeout_seconds,
             models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS
         );
         assert_eq!(
-            init.config.llm_request_settings.stream_idle_timeout_seconds,
+            init.config
+                .llm_request_settings
+                .openrouter
+                .stream_idle_timeout_seconds,
             Some(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS)
         );
         assert!(init.config.mcp_servers.is_empty());
@@ -539,19 +653,23 @@ mod tests {
         let config = AgentConfig::from_jsonc(text).unwrap();
 
         assert_eq!(
-            config.llm_request_settings.base_url,
+            config.llm_request_settings.openrouter.base_url,
             "https://example.test/chat"
         );
         assert_eq!(
-            config.llm_request_settings.body.get("model"),
+            config.llm_request_settings.openrouter.body.get("model"),
             Some(&json!("test/model"))
         );
         assert_eq!(
-            config.llm_request_settings.body.get("provider"),
+            config.llm_request_settings.openrouter.body.get("provider"),
             Some(&json!({ "allow_fallbacks": true }))
         );
         assert_eq!(
-            config.llm_request_settings.header.get("Authorization"),
+            config
+                .llm_request_settings
+                .openrouter
+                .header
+                .get("Authorization"),
             Some(&"Bearer secret".to_string())
         );
         assert_eq!(
@@ -604,9 +722,21 @@ mod tests {
             config.agent_settings.compact_prompt,
             default_compact_prompt()
         );
-        assert_eq!(config.llm_request_settings.retries, 4);
-        assert_eq!(config.llm_request_settings.request_timeout_seconds, 240);
-        assert_eq!(config.llm_request_settings.connect_timeout_seconds, 45);
+        assert_eq!(config.llm_request_settings.openrouter.retries, 4);
+        assert_eq!(
+            config
+                .llm_request_settings
+                .openrouter
+                .request_timeout_seconds,
+            240
+        );
+        assert_eq!(
+            config
+                .llm_request_settings
+                .openrouter
+                .connect_timeout_seconds,
+            45
+        );
         let filesystem = config.mcp_servers.get("filesystem").unwrap();
         assert!(filesystem.enabled);
         assert_eq!(filesystem.transport, McpTransport::Stdio);
@@ -623,7 +753,7 @@ mod tests {
         let config = AgentConfig::from_jsonc(text).unwrap();
 
         assert_eq!(
-            config.llm_request_settings.base_url,
+            config.llm_request_settings.openrouter.base_url,
             "https://example.test/a//b"
         );
     }
@@ -660,7 +790,7 @@ mod tests {
         let config = AgentConfig::from_jsonc(text).unwrap();
 
         assert_eq!(
-            config.llm_request_settings.body.get("model"),
+            config.llm_request_settings.openrouter.body.get("model"),
             Some(&json!("test/model"))
         );
         assert_eq!(config.agent_settings.build_in_tools, ["read_file"]);
@@ -1158,19 +1288,23 @@ mod tests {
             },
             shell_settings: ShellSettings::default(),
             llm_request_settings: LlmRequestSettings {
-                base_url: "https://example.test/chat".to_string(),
-                retries: 5,
-                request_timeout_seconds: 300,
-                connect_timeout_seconds: 60,
-                stream_idle_timeout_seconds: None,
-                body: serde_json::Map::from_iter([
-                    ("model".to_string(), json!("minimax/minimax-m2.7")),
-                    ("temperature".to_string(), json!(0.2)),
-                ]),
-                header: std::collections::BTreeMap::from([
-                    ("Authorization".to_string(), "Bearer secret".to_string()),
-                    ("Content-Type".to_string(), "application/json".to_string()),
-                ]),
+                provider: Provider::OpenRouter,
+                chatgpt: Default::default(),
+                openrouter: RequestSettings {
+                    base_url: "https://example.test/chat".to_string(),
+                    retries: 5,
+                    request_timeout_seconds: 300,
+                    connect_timeout_seconds: 60,
+                    stream_idle_timeout_seconds: None,
+                    body: serde_json::Map::from_iter([
+                        ("model".to_string(), json!("minimax/minimax-m2.7")),
+                        ("temperature".to_string(), json!(0.2)),
+                    ]),
+                    header: std::collections::BTreeMap::from([
+                        ("Authorization".to_string(), "Bearer secret".to_string()),
+                        ("Content-Type".to_string(), "application/json".to_string()),
+                    ]),
+                },
             },
             mcp_servers: BTreeMap::from([(
                 "docs".to_string(),

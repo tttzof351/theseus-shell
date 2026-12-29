@@ -29,6 +29,10 @@ pub(crate) enum Operation {
     Compact,
     Mcp,
     Resume(PathBuf),
+    ChatGpt {
+        action: super::chatgpt::Action,
+        reply: Sender<super::config::model_catalog::ModelCatalog>,
+    },
     ModelCatalog {
         reply: Sender<super::config::model_catalog::ModelCatalog>,
     },
@@ -288,6 +292,14 @@ pub(crate) fn execute(
         Operation::Configure { config, logger } => {
             let _ = output.activity("Applying configuration", "");
             *agent = Agent::new(*config).with_logger(logger);
+            Ok(String::new())
+        }
+        Operation::ChatGpt { action, reply } => {
+            if let Some(catalog) = super::chatgpt::run(action, output, cancellation)? {
+                reply.send(catalog).map_err(|_| {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "model picker closed")
+                })?;
+            }
             Ok(String::new())
         }
         Operation::ModelCatalog { reply } => {

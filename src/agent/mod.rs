@@ -1,3 +1,4 @@
+pub(crate) mod chatgpt;
 mod compact;
 mod completion_output;
 pub(crate) mod config;

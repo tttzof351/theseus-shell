@@ -7,8 +7,8 @@ use serde_json::{Map, Value, json};
 use crate::input::{ShellHighlightStyle, is_known_color_tag};
 
 use super::{
-    AgentConfig, AgentSettings, ImageInputSettings, LlmRequestSettings, McpServerConfig,
-    McpTransport, ShellSettings, default_compact_prompt, models,
+    AgentConfig, AgentSettings, ChatGptSettings, ImageInputSettings, LlmRequestSettings,
+    McpServerConfig, McpTransport, RequestSettings, ShellSettings, default_compact_prompt, models,
 };
 
 const DEFAULT_MCP_TIMEOUT_SECONDS: usize = 60;
@@ -25,6 +25,11 @@ impl AgentConfig {
     }
 
     pub(super) fn from_jsonc(text: &str) -> io::Result<Self> {
+        let normalized = super::normalize(text)?;
+        Self::parse_normalized(&normalized)
+    }
+
+    pub(super) fn parse_normalized(text: &str) -> io::Result<Self> {
         let value = parse_to_serde_value::<Value>(text, &jsonc_parse_options()).map_err(|err| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -44,7 +49,7 @@ impl AgentConfig {
     }
 }
 
-pub(super) fn jsonc_parse_options() -> ParseOptions {
+pub(crate) fn jsonc_parse_options() -> ParseOptions {
     ParseOptions {
         allow_comments: true,
         allow_loose_object_property_names: false,
@@ -57,19 +62,8 @@ pub(super) fn jsonc_parse_options() -> ParseOptions {
 }
 
 fn llm_request_settings_jsonc(settings: &LlmRequestSettings) -> String {
-    format!(
-        "{{\n    \"base_url\": {},\n    \"retries\": {},\n    \"connect_timeout_seconds\": {},\n    \"request_timeout_seconds\": {},\n{}    \"body\": {},\n    \"header\": {}\n  }}",
-        pretty_json(&json!(settings.base_url)),
-        settings.retries,
-        settings.connect_timeout_seconds,
-        settings.request_timeout_seconds,
-        settings
-            .stream_idle_timeout_seconds
-            .map(|seconds| format!("    \"stream_idle_timeout_seconds\": {seconds},\n"))
-            .unwrap_or_default(),
-        pretty_json_indented(&Value::Object(settings.body.clone()), "      "),
-        pretty_json_indented(&json!(settings.header), "      "),
-    )
+    let json = serde_json::to_string_pretty(settings).expect("settings serialize");
+    pretty_json_indented_string(&json, "  ")
 }
 
 fn agent_settings_jsonc(settings: &AgentSettings) -> String {
@@ -436,18 +430,80 @@ fn validate_build_in_tools(build_in_tools: &[String]) -> io::Result<()> {
 fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmRequestSettings> {
     let settings = read_object_ref(object, "llm_request_settings")?;
 
-    let body = read_object_field(settings, "body")?;
+    let provider = serde_json::from_value(settings.get("provider").cloned().unwrap_or_default())
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "llm_request_settings.provider must be openrouter or chatgpt",
+            )
+        })?;
+    let router = read_object_ref(settings, "openrouter")?;
+    let body = read_object_field(router, "body")?;
     let stream_idle_timeout_seconds =
-        read_optional_usize_field(settings, "stream_idle_timeout_seconds")?;
+        read_optional_usize_field(router, "stream_idle_timeout_seconds")?;
     super::validate_stream_settings(&body, stream_idle_timeout_seconds)?;
-    Ok(LlmRequestSettings {
-        base_url: read_string_field(settings, "base_url")?,
-        retries: read_usize_field(settings, "retries")?,
-        request_timeout_seconds: read_usize_field(settings, "request_timeout_seconds")?,
-        connect_timeout_seconds: read_usize_field(settings, "connect_timeout_seconds")?,
+    let openrouter = RequestSettings {
+        base_url: read_string_field(router, "base_url")?,
+        retries: read_usize_field(router, "retries")?,
+        request_timeout_seconds: read_usize_field(router, "request_timeout_seconds")?,
+        connect_timeout_seconds: read_usize_field(router, "connect_timeout_seconds")?,
         stream_idle_timeout_seconds,
         body,
-        header: read_string_map_field(settings, "header")?,
+        header: read_string_map_field(router, "header")?,
+    };
+
+    let plan = read_object_ref(settings, "chatgpt")?;
+    let base_url = read_string_field(plan, "base_url")?;
+    if base_url != models::CHATGPT_RESPONSES_URL {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "llm_request_settings.chatgpt.base_url must be {} for ChatGPT OAuth",
+                models::CHATGPT_RESPONSES_URL
+            ),
+        ));
+    }
+    let account = plan
+        .get("account")
+        .map(|_| {
+            read_string_field(plan, "account")?
+                .parse::<uuid::Uuid>()
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Invalid ChatGPT account ID")
+                })
+        })
+        .transpose()?;
+    let model = plan
+        .get("model")
+        .map(|_| read_string_field(plan, "model"))
+        .transpose()?;
+    if provider == super::Provider::ChatGpt
+        && (account.is_none() || model.as_deref().is_none_or(|m| m.trim().is_empty()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Select a ChatGPT account and model via /config",
+        ));
+    }
+    let idle = read_usize_field(plan, "stream_idle_timeout_seconds")?;
+    if idle == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "llm_request_settings.chatgpt.stream_idle_timeout_seconds must be positive",
+        ));
+    }
+    let chatgpt = ChatGptSettings {
+        base_url,
+        account,
+        model,
+        retries: read_usize_field(plan, "retries")?,
+        connect_timeout_seconds: read_usize_field(plan, "connect_timeout_seconds")?,
+        stream_idle_timeout_seconds: idle,
+    };
+    Ok(LlmRequestSettings {
+        provider,
+        openrouter,
+        chatgpt,
     })
 }
 

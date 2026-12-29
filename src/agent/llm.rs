@@ -3,6 +3,7 @@ use std::{io, thread, time::Duration};
 use super::completion_output::{CompletionOutput, CompletionResponse};
 #[cfg(test)]
 mod http_tests;
+mod responses;
 mod transport;
 use transport::{Attempt, AttemptError, next_request_id};
 
@@ -209,12 +210,22 @@ impl Agent {
         messages: Vec<messages::ChatMessage>,
         include_tools: bool,
     ) -> io::Result<Value> {
+        let mut tools = Vec::new();
+        if include_tools {
+            tools = tool_schemas(&self.build_in_tools, &self.image_input);
+            tools.extend(self.mcp.tool_schemas()?);
+        }
+        if self.chatgpt.is_some() {
+            return responses::request(self.model_name(), messages, tools);
+        }
+        let mut messages = messages;
+        for message in &mut messages {
+            message.responses_output = None;
+        }
         let mut request = self.body.clone();
         request.insert("messages".to_string(), json!(messages));
         if include_tools {
-            let mut tools = tool_schemas(&self.build_in_tools, &self.image_input);
-            tools.extend(self.mcp.tool_schemas()?);
-            request.insert("tools".to_string(), json!(tools));
+            request.insert("tools".to_string(), Value::Array(tools));
         } else {
             request.remove("tools");
             request.remove("tool_choice");
@@ -522,10 +533,12 @@ mod tests {
         config.agent_settings.build_in_tools = vec!["read_file".to_string()];
         config
             .llm_request_settings
+            .openrouter
             .body
             .insert("temperature".to_string(), json!(0.2));
         config
             .llm_request_settings
+            .openrouter
             .body
             .insert("tool_choice".to_string(), json!("none"));
         let agent = Agent::new(config);
@@ -568,7 +581,11 @@ mod tests {
     #[test]
     fn completion_request_does_not_add_tool_choice_when_config_omits_it() {
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.body.remove("tool_choice");
+        config
+            .llm_request_settings
+            .openrouter
+            .body
+            .remove("tool_choice");
         let agent = Agent::new(config);
 
         let request = agent
@@ -673,10 +690,11 @@ mod tests {
     fn preserves_tools_when_retrying_provider_network_error() {
         let (base_url, requests, server) = tool_network_error_chat_server();
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.base_url = base_url;
-        config.llm_request_settings.retries = 2;
+        config.llm_request_settings.openrouter.base_url = base_url;
+        config.llm_request_settings.openrouter.retries = 2;
         config
             .llm_request_settings
+            .openrouter
             .header
             .insert("Authorization".to_string(), "Bearer test".to_string());
         config.agent_settings.build_in_tools = vec!["read_file".to_string()];
@@ -768,7 +786,7 @@ mod tests {
                 assert!(started.elapsed() < Duration::from_secs(1));
             });
             let mut config = AgentConfig::default_empty();
-            config.llm_request_settings.base_url = format!("http://{address}/chat");
+            config.llm_request_settings.openrouter.base_url = format!("http://{address}/chat");
             let agent = Agent::new(config);
             let error = agent
                 .request_completion_once_cancellable(

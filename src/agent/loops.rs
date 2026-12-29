@@ -44,7 +44,7 @@ impl Agent {
         context.max_tool_output_bytes = self.max_tool_output_bytes;
         context.max_tool_bash_bytes = self.max_tool_bash_bytes;
 
-        if !has_authorization_header_value(self.header.get("Authorization").map(String::as_str)) {
+        if !self.has_authorization() {
             return Ok("LLM Authorization header is empty. Run /config first.\n"
                 .to_string()
                 .into());
@@ -220,17 +220,6 @@ fn format_assistant_tool_message(content: &str) -> String {
     colorize_tag("bright-black", &colorize_tag("italic", content))
 }
 
-fn has_authorization_header_value(value: Option<&str>) -> bool {
-    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
-        return false;
-    };
-
-    value
-        .strip_prefix("Bearer")
-        .map(str::trim)
-        .is_none_or(|token| !token.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,9 +266,10 @@ mod tests {
         config.agent_settings.max_context_tokens = 10;
         config
             .llm_request_settings
+            .openrouter
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
-        config.llm_request_settings.base_url = "http://127.0.0.1:1/chat".to_string();
+        config.llm_request_settings.openrouter.base_url = "http://127.0.0.1:1/chat".to_string();
         let mut agent = Agent::new(config);
         agent.push_trajectory_message(TrajectoryMessage::with_usage(
             ChatMessage::user("previous answer"),
@@ -376,11 +366,15 @@ mod tests {
             requests
         });
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.base_url = url;
-        config.llm_request_settings.retries = 1;
-        config.llm_request_settings.request_timeout_seconds = 2;
+        config.llm_request_settings.openrouter.base_url = url;
+        config.llm_request_settings.openrouter.retries = 1;
         config
             .llm_request_settings
+            .openrouter
+            .request_timeout_seconds = 2;
+        config
+            .llm_request_settings
+            .openrouter
             .header
             .insert("Authorization".into(), "Bearer fixture".into());
         let mut agent = Agent::new(config);
@@ -503,9 +497,10 @@ mod tests {
             ]
         }));
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.base_url = base_url;
+        config.llm_request_settings.openrouter.base_url = base_url;
         config
             .llm_request_settings
+            .openrouter
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
         config.agent_settings.max_turns = 1;

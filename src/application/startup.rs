@@ -181,19 +181,30 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
             Interaction::Config(picker) => {
                 println!("{}", picker.title);
                 for item in &picker.items {
-                    println!("{} — {}", item.label, item.detail);
+                    if item.detail.is_empty() {
+                        println!("{}", item.label);
+                    } else {
+                        println!("{} — {}", item.label, item.detail);
+                    }
                 }
                 let selected = read_plain_line(input)?
                     .and_then(|value| value.trim().parse::<usize>().ok())
-                    .and_then(|index| picker.items.get(index.saturating_sub(1)))
-                    .or_else(|| picker.items.first())
+                    .and_then(|index| picker.items.get(index.checked_sub(1)?))
                     .map(|item| item.id.clone());
                 app.finish_config_picker(
                     selected.map_or(PickerOutcome::Cancel, PickerOutcome::Submit),
                 )?;
+                app.wait_for_operation()?;
             }
-            Interaction::Models(picker) => {
-                let query = read_plain_line(input)?.unwrap_or_default();
+            Interaction::Models(picker, _) => {
+                println!("{}", picker.title);
+                for item in &picker.items {
+                    println!("{} — {}", item.label, item.detail);
+                }
+                let Some(query) = read_plain_line(input)? else {
+                    app.finish_model_picker(PickerOutcome::Cancel)?;
+                    continue;
+                };
                 let selected = picker
                     .items
                     .iter()

@@ -1,0 +1,475 @@
+//! Upgrade the old flat llm_request_settings object without reserializing
+//! credentials, opaque request bodies, or unrelated sections of the file.
+use super::{AgentConfig, ConfigUpdate, jsonc_parse_options, models};
+use jsonc_parser::{CollectOptions, ast::Object, common::Ranged, parse_to_ast, tokens::Token};
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    fs,
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn unique_keys(object: &Object<'_>, path: &str) -> io::Result<()> {
+    let mut names = HashSet::new();
+    for property in &object.properties {
+        if !names.insert(property.name.as_str()) {
+            return Err(invalid(format!("Duplicate key in {path}")));
+        }
+    }
+    Ok(())
+}
+
+const ROUTER: &[&str] = &[
+    "base_url",
+    "retries",
+    "connect_timeout_seconds",
+    "request_timeout_seconds",
+    "stream_idle_timeout_seconds",
+    "body",
+    "header",
+];
+const PLAN: &[&str] = &["chatgpt_account", "chatgpt_model"];
+
+/// A borrowed result means the file already uses the provider sections.
+pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
+    let parsed = parse_to_ast(
+        text,
+        &CollectOptions {
+            tokens: true,
+            ..Default::default()
+        },
+        &jsonc_parse_options(),
+    )
+    .map_err(|e| invalid(format!("config must be valid JSONC: {e}")))?;
+    let root = parsed
+        .value
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| invalid("config root must be an object"))?;
+    unique_keys(root, "config")?;
+    let settings = root
+        .get_object("llm_request_settings")
+        .ok_or_else(|| invalid("config field `llm_request_settings` must be an object"))?;
+    unique_keys(settings, "llm_request_settings")?;
+    if settings.get("openrouter").is_some() || settings.get("chatgpt").is_some() {
+        if ROUTER
+            .iter()
+            .chain(PLAN)
+            .any(|key| settings.get(key).is_some())
+        {
+            return Err(invalid(
+                "Mixed flat and nested provider fields in llm_request_settings. Resolve the conflict before starting Theseus.",
+            ));
+        }
+        for key in ["openrouter", "chatgpt"] {
+            let section = settings
+                .get_object(key)
+                .ok_or_else(|| invalid(format!("llm_request_settings.{key} must be an object")))?;
+            unique_keys(section, key)?;
+        }
+        return Ok(Cow::Borrowed(text));
+    }
+
+    // Move whole properties including their leading comments. Locate commas by
+    // token range so commas in strings, URLs and comments remain untouched.
+    let tokens = parsed.tokens.expect("token collection enabled");
+    let mut outer = Vec::new();
+    let mut router = Vec::new();
+    let mut plan = vec![format!(
+        r#""base_url": "{}""#,
+        models::CHATGPT_RESPONSES_URL
+    )];
+    let mut start = settings.start() + 1;
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    if settings.get("provider").is_none() {
+        outer.push(r#""provider": "openrouter""#.to_string());
+    }
+    for prop in &settings.properties {
+        let key = prop.name.as_str();
+        let mut field = text[start..prop.start()].trim().to_owned();
+        if !field.is_empty() {
+            field.push_str(newline);
+            field.push_str("    ");
+        }
+        match key {
+            "chatgpt_account" | "chatgpt_model" => {
+                field.push_str(&format!(r#""{}""#, key.trim_start_matches("chatgpt_")));
+                field.push_str(&text[prop.name.end()..prop.end()]);
+            }
+            _ => field.push_str(prop.text(text)),
+        }
+        let next = tokens.partition_point(|t| t.start() < prop.end());
+        start = prop.end();
+        if let Some(comma) = tokens.get(next).filter(|t| matches!(t.token, Token::Comma)) {
+            field.push_str(&text[start..comma.start()]);
+            start = comma.end();
+        }
+        if ROUTER.contains(&key) {
+            router.push(field);
+        } else if PLAN.contains(&key) {
+            plan.push(field);
+        } else {
+            outer.push(field);
+        }
+    }
+    for key in [
+        "retries",
+        "connect_timeout_seconds",
+        "stream_idle_timeout_seconds",
+    ] {
+        if let Some(prop) = settings.get(key) {
+            plan.push(format!(r#""{key}": {}"#, prop.value.text(text)));
+        } else if key == "stream_idle_timeout_seconds" {
+            plan.push(format!(
+                r#""{key}": {}"#,
+                models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
+            ));
+        }
+    }
+    let tail = &text[start..settings.end() - 1];
+    let section = |fields: Vec<String>, indent: &str| {
+        let lines = fields
+            .into_iter()
+            .map(|field| {
+                let extra = if indent.len() > 4 { "  " } else { "" };
+                format!("{indent}{}", field.replace('\n', &format!("\n{extra}")))
+            })
+            .collect::<Vec<_>>()
+            .join(&format!(",{newline}"));
+        format!("{{{newline}{lines}{newline}{}}}", &indent[2..])
+    };
+    outer.push(format!(r#""openrouter": {}"#, section(router, "      ")));
+    outer.push(format!(r#""chatgpt": {}"#, section(plan, "      ")));
+    let mut result = text.to_owned();
+    let mut replacement = section(outer, "    ");
+    if !tail.trim().is_empty() {
+        replacement.insert_str(replacement.len() - 1, tail);
+    }
+    result.replace_range(settings.start()..settings.end(), &replacement);
+    Ok(Cow::Owned(result))
+}
+
+pub(super) fn load(path: &Path) -> io::Result<AgentConfig> {
+    let original = fs::read_to_string(path)?;
+    if let Cow::Borrowed(current) = normalize(&original)? {
+        return AgentConfig::parse_normalized(current);
+    }
+
+    migrate_locked(path)
+}
+
+// Re-read under the same short-lived lock used by /config and OAuth refresh.
+fn migrate_locked(path: &Path) -> io::Result<AgentConfig> {
+    let update = ConfigUpdate::start(path)?;
+    let latest = update.read()?;
+    match prepare(&update, &latest)? {
+        Cow::Borrowed(current) => AgentConfig::parse_normalized(current),
+        Cow::Owned(migrated) => update.commit(&migrated),
+    }
+}
+
+pub(super) fn prepare<'a>(update: &ConfigUpdate, latest: &'a str) -> io::Result<Cow<'a, str>> {
+    let normalized = normalize(latest)?;
+    if let Cow::Owned(migrated) = &normalized {
+        AgentConfig::parse_normalized(migrated)?;
+        let backup = update.path().with_added_extension("pre-providers.bak");
+        backup_original(&backup, latest)?;
+    }
+    Ok(normalized)
+}
+
+fn backup_original(backup: &Path, latest: &str) -> io::Result<()> {
+    // A crash after syncing the backup may leave the flat original in place.
+    // Only reuse a byte-identical backup, never overwrite one.
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(backup)
+    {
+        Ok(file) => file,
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(backup)?.is_file()
+                && fs::read(backup)? == latest.as_bytes() =>
+        {
+            return Ok(());
+        }
+        Err(e) => {
+            let hint = if e.kind() == io::ErrorKind::AlreadyExists {
+                " Move the existing backup before retrying."
+            } else {
+                ""
+            };
+            return Err(io::Error::new(
+                e.kind(),
+                format!(
+                    "Cannot back up config to {} ({e}). Original unchanged.{hint}",
+                    backup.display()
+                ),
+            ));
+        }
+    };
+    if let Err(e) = file
+        .write_all(latest.as_bytes())
+        .and_then(|_| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(backup);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{Agent, config::Provider};
+    use serde_json::Value;
+    use std::{
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        path::PathBuf,
+        time::Duration,
+    };
+
+    const LEGACY: &str = r#"{
+  // global comment
+  "llm_request_settings": {
+    "base_url": "https://proxy.test/a//b",
+    "retries": 7, // custom budget
+    "request_timeout_seconds": 123,
+    "connect_timeout_seconds": 9,
+    "body": { /* nested */ "model": "router/model", "provider": {"order":["a","b"]}, "custom":"x, // y", },
+    "header": {"Authorization": "Bearer fixture", "X-Other": "v"},
+    "extension": [1,2], /* end */
+  },
+  "agent_settings": {"max_turns": 5, "max_context_tokens": 8192, "max_tool_output_bytes": 512,
+    "max_resume_traj": 5, "build_in_tools": [], "system_prompt": ["example"]},
+  "mcp_servers": {},
+  "other": {"base_url": "keep", "header": 1}
+}"#;
+
+    struct File(PathBuf);
+    impl File {
+        fn new(text: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("theseus-config-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&dir).unwrap();
+            let path = dir.join("config.jsonc");
+            fs::write(&path, text).unwrap();
+            Self(path)
+        }
+        fn backup(&self) -> PathBuf {
+            self.0.with_added_extension("pre-providers.bak")
+        }
+    }
+    impl Drop for File {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn flat_config_migrates_once_preserving_comments_mode_and_original() {
+        let file = File::new(LEGACY);
+        fs::set_permissions(&file.0, fs::Permissions::from_mode(0o640)).unwrap();
+        let init = AgentConfig::load_or_create_at(&file.0).unwrap();
+        assert!(!init.created);
+        let settings = &init.config.llm_request_settings;
+        assert_eq!(settings.provider, Provider::OpenRouter);
+        let router = &settings.openrouter;
+        assert_eq!(router.base_url, "https://proxy.test/a//b");
+        assert_eq!(router.header["Authorization"], "Bearer fixture");
+        assert_eq!(router.header["X-Other"], "v");
+        assert_eq!(router.body["provider"]["order"][1], "b");
+        assert_eq!(router.body["custom"], "x, // y");
+        assert!(!router.body.contains_key("stream"));
+        assert_eq!(router.stream_idle_timeout_seconds, None);
+        assert_eq!(router.request_timeout_seconds, 123);
+        assert_eq!(settings.chatgpt.retries, 7);
+        assert_eq!(settings.chatgpt.connect_timeout_seconds, 9);
+        assert_eq!(settings.chatgpt.stream_idle_timeout_seconds, 60);
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        for comment in [
+            "// global comment",
+            "// custom budget",
+            "/* nested */",
+            "/* end */",
+        ] {
+            assert_eq!(migrated.matches(comment).count(), 1);
+        }
+        assert!(migrated.contains(r#""extension": [1,2]"#));
+        assert_eq!(
+            LEGACY.split_once("\"agent_settings\"").unwrap().1,
+            migrated.split_once("\"agent_settings\"").unwrap().1
+        );
+        assert_eq!(fs::read_to_string(file.backup()).unwrap(), LEGACY);
+        assert_eq!(fs::metadata(file.backup()).unwrap().mode() & 0o777, 0o600);
+        let meta = fs::metadata(&file.0).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o640);
+        let _lock = ConfigUpdate::start(&file.0).unwrap();
+        assert_eq!(
+            AgentConfig::load_or_create_at(&file.0).unwrap().config,
+            init.config
+        );
+        assert_eq!(fs::metadata(&file.0).unwrap().ino(), meta.ino());
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), migrated);
+    }
+
+    #[test]
+    fn migrates_chatgpt_registration_without_touching_tokens_or_router_options() {
+        let id = uuid::Uuid::new_v4();
+        let source = LEGACY.replace("\"base_url\": \"https://", &format!(r#""provider":"chatgpt",
+    "chatgpt_account": "{id}", /* модель, // */
+    "chatgpt_model": "gpt-6-luna",
+    "stream_idle_timeout_seconds": 77,
+    "base_url": "https://"#)).replace("\"other\":", r#""chatgpt_auth": {"accounts":[{"credentials":{"refresh_token":"fixture"}}]}, "other":"#).replace('\n',"\r\n");
+        let file = File::new(&source);
+        let mut config = load(&file.0).unwrap();
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        assert!(!migrated.replace("\r\n", "").contains('\n'));
+        assert_eq!(
+            migrated.split_once("\"chatgpt_auth\"").unwrap().1,
+            source.split_once("\"chatgpt_auth\"").unwrap().1
+        );
+        assert!(migrated.contains("/* модель, // */"));
+        let settings = &mut config.llm_request_settings;
+        assert_eq!(settings.provider, Provider::ChatGpt);
+        assert_eq!(settings.chatgpt.account, Some(id));
+        assert_eq!(settings.chatgpt.model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(settings.openrouter.stream_idle_timeout_seconds, Some(77));
+        assert_eq!(settings.chatgpt.stream_idle_timeout_seconds, 77);
+        settings.chatgpt.retries = 2;
+        settings.chatgpt.connect_timeout_seconds = 3;
+        settings.chatgpt.stream_idle_timeout_seconds = 4;
+        let plan = Agent::new(config.clone());
+        assert_eq!(plan.base_url, models::CHATGPT_RESPONSES_URL);
+        assert!(plan.header.is_empty());
+        assert_eq!(plan.body.len(), 2);
+        assert_eq!(plan.body["stream"], true);
+        assert_eq!(plan.llm_request_retries, 2);
+        assert_eq!(plan.llm_connect_timeout, Duration::from_secs(3));
+        assert_eq!(plan.stream_idle_timeout, Duration::from_secs(4));
+        config.llm_request_settings.provider = Provider::OpenRouter;
+        let router = Agent::new(config);
+        assert_eq!(router.llm_request_retries, 7);
+        assert_eq!(router.llm_connect_timeout, Duration::from_secs(9));
+        assert_eq!(router.stream_idle_timeout, Duration::from_secs(77));
+        assert_eq!(router.body["model"], "router/model");
+        assert_eq!(router.header["Authorization"], "Bearer fixture");
+    }
+
+    #[test]
+    fn invalid_or_ambiguous_configs_are_never_rewritten() {
+        let new = AgentConfig::default_empty().to_jsonc();
+        for text in [
+            LEGACY.replace("\"retries\": 7", "\"retries\": -1"),
+            LEGACY.replace("\"retries\": 7", "\"retries\": 7, \"retries\": 8"),
+            LEGACY.replace("\"retries\": 7", "\"retries\": 7, \"provider\":\"chatgpt\""),
+            LEGACY.replace("\"retries\": 7", "\"openrouter\":{}, \"retries\": 7"),
+            LEGACY.replace("\"max_turns\": 5", "\"max_turns\": false"),
+            LEGACY[..LEGACY.len() - 1].to_owned(),
+            new.replace("\"chatgpt\": {", "\"wrong\": {"),
+            new.replace(
+                models::CHATGPT_RESPONSES_URL,
+                "https://other.test/v1/responses",
+            ),
+            new.replace(
+                models::CHATGPT_RESPONSES_URL,
+                "https://api.openai.com@other.test/v1/responses",
+            ),
+            new.replace(
+                "\"chatgpt\": {",
+                "\"provider\":\"openrouter\", \"chatgpt\": {",
+            ),
+            new.replace("\"chatgpt\": {", "\"header\":{}, \"chatgpt\": {"),
+            new.replace(
+                "\"stream_idle_timeout_seconds\": 60",
+                "\"stream_idle_timeout_seconds\": 0",
+            ),
+        ] {
+            let file = File::new(&text);
+            assert_eq!(
+                load(&file.0).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), text);
+            assert!(!file.backup().exists());
+        }
+    }
+
+    #[test]
+    fn migration_never_clobbers_a_busy_file_or_an_older_backup() {
+        let file = File::new(LEGACY);
+        let lock = ConfigUpdate::start(&file.0).unwrap();
+        assert_eq!(load(&file.0).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!file.backup().exists());
+        drop(lock);
+        fs::write(file.backup(), "keep").unwrap();
+        assert_eq!(
+            load(&file.0).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(file.backup()).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), LEGACY);
+    }
+
+    #[test]
+    fn migration_recovers_after_backup_and_preserves_symlink() {
+        let file = File::new(LEGACY);
+        let link = file.0.with_file_name("link.jsonc");
+        std::os::unix::fs::symlink(&file.0, &link).unwrap();
+        backup_original(&file.backup(), LEGACY).unwrap();
+        let previous = fs::metadata(file.backup()).unwrap().ino();
+        load(&link).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(fs::metadata(file.backup()).unwrap().ino(), previous);
+        assert_eq!(fs::read_to_string(file.backup()).unwrap(), LEGACY);
+        assert!(
+            fs::read_to_string(&link)
+                .unwrap()
+                .contains(models::CHATGPT_RESPONSES_URL)
+        );
+    }
+
+    #[test]
+    fn stale_snapshot_does_not_replace_newer_settings_before_migration() {
+        let file = File::new(LEGACY);
+        let initial = fs::read_to_string(&file.0).unwrap();
+        assert!(matches!(normalize(&initial).unwrap(), Cow::Owned(_)));
+        let newer = LEGACY.replace("router/model", "latest/model");
+        fs::write(&file.0, &newer).unwrap();
+        let settings = migrate_locked(&file.0).unwrap().llm_request_settings;
+        assert_eq!(settings.openrouter.body["model"], "latest/model");
+        assert_eq!(fs::read_to_string(file.backup()).unwrap(), newer);
+        assert_eq!(
+            migrate_locked(&file.0).unwrap().llm_request_settings,
+            settings
+        );
+    }
+
+    #[test]
+    fn new_files_start_with_both_endpoints_and_need_no_migration() {
+        let file = File::new("");
+        fs::remove_file(&file.0).unwrap();
+        assert!(AgentConfig::load_or_create_at(&file.0).unwrap().created);
+        let json: Value = serde_json::from_str(&fs::read_to_string(&file.0).unwrap()).unwrap();
+        let settings = &json["llm_request_settings"];
+        assert_eq!(settings["provider"], "openrouter");
+        assert_eq!(settings["openrouter"]["base_url"], models::DEFAULT_BASE_URL);
+        assert_eq!(
+            settings["chatgpt"]["base_url"],
+            models::CHATGPT_RESPONSES_URL
+        );
+        assert!(settings.get("base_url").is_none());
+        assert!(settings["chatgpt"].get("header").is_none());
+        assert!(settings["chatgpt"].get("body").is_none());
+        assert_eq!(load(&file.0).unwrap(), AgentConfig::default_empty());
+        assert!(!file.backup().exists());
+    }
+}

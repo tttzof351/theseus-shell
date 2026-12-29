@@ -47,7 +47,7 @@ const SHELL_PROMPT: &str = "user> ";
 enum Interaction {
     Editor(UnifiedEditor),
     Config(PickerState),
-    Models(PickerState),
+    Models(PickerState, Option<uuid::Uuid>),
     Resume(PickerState, Vec<ResumeSession>),
 }
 

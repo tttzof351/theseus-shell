@@ -90,13 +90,15 @@ fn real_sse_usage_and_outcomes_reuse_source_cache_origins_and_prepared_lines() {
             }
         });
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.base_url = url;
+        config.llm_request_settings.openrouter.base_url = url;
         config
             .llm_request_settings
+            .openrouter
             .body
             .insert("stream".into(), json!(true));
         config
             .llm_request_settings
+            .openrouter
             .header
             .insert("Authorization".into(), "Bearer fixture".into());
         config.agent_settings.build_in_tools.clear();

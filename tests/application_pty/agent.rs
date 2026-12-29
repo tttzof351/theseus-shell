@@ -492,3 +492,62 @@ fn interrupted_agent_preserves_output_written_before_ctrl_c() -> io::Result<()> 
     server.join().unwrap();
     shell.exit()
 }
+
+#[test]
+fn legacy_chatgpt_config_migrates_before_status_and_openrouter_key_edit() -> io::Result<()> {
+    let home = temp_home()?;
+    fs::create_dir_all(home.join(".theseus"))?;
+    let path = home.join(".theseus/config.jsonc");
+    let account = uuid::Uuid::new_v4();
+    let original = serde_json::to_vec_pretty(&serde_json::json!({
+        "llm_request_settings": {
+            "provider":"chatgpt", "chatgpt_account":account, "chatgpt_model":"fixture-plan-model",
+            "base_url":"http://127.0.0.1:1/chat", "retries":2, "connect_timeout_seconds":8,
+            "request_timeout_seconds":30, "stream_idle_timeout_seconds":17,
+            "body":{"model":"fixture-router"}, "header":{"Authorization":"Bearer old-key"}
+        },
+        "agent_settings":{"max_turns":2, "max_tool_output_bytes":32768,"max_context_tokens":200000,
+            "max_resume_traj":100, "build_in_tools":[], "system_prompt":["test"]},
+        "mcp_servers":{},
+        "chatgpt_auth":{"host":uuid::Uuid::new_v4(),"accounts":[{
+            "id":account,"subject":"test","client_id":"issued","credentials":{
+                "access_token":"sample-access","refresh_token":"sample-refresh","id_token":"sample-id",
+                "expires_at":0,"earliest_refresh_at":0,"scope":"chatgpt.tokens.use.direct"
+            }
+        }]}
+    }))?;
+    fs::write(&path, &original)?;
+    let mut app =
+        ApplicationPty::start_with_home_and_cwd(home, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    app.write("/status\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("fixture-plan-model"))?;
+    app.write("/config\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("ChatGPT accounts — Active"))?;
+    app.write("\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Set API key"))?;
+    app.write("\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("OpenRouter API key:"))?;
+    app.write("updated-router-key\r")?;
+    let screen = app.wait_until(|bytes| screen_text(bytes).contains("Config saved"))?;
+    let transcript = String::from_utf8_lossy(&screen);
+    assert!(!transcript.contains("sample-refresh"));
+    assert!(!transcript.contains("updated-router-key"));
+    let updated: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let settings = &updated["llm_request_settings"];
+    assert_eq!(settings["provider"], "chatgpt");
+    assert_eq!(settings["chatgpt"]["account"], account.to_string());
+    assert_eq!(settings["chatgpt"]["stream_idle_timeout_seconds"], 17);
+    assert_eq!(
+        settings["openrouter"]["header"]["Authorization"],
+        "Bearer updated-router-key"
+    );
+    assert_eq!(
+        updated["chatgpt_auth"],
+        serde_json::from_slice::<serde_json::Value>(&original)?["chatgpt_auth"]
+    );
+    assert_eq!(
+        fs::read(path.with_added_extension("pre-providers.bak"))?,
+        original
+    );
+    app.exit()
+}

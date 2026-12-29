@@ -1,0 +1,516 @@
+//! OpenAI Sign in with ChatGPT for local, open-source clients.
+//! https://developers.openai.com/siwc/token-sharing-open-source
+mod login;
+mod store;
+mod tokens;
+
+use super::config::default_config_path;
+use super::config::model_catalog::{ModelCatalog, ModelCatalogSource, ModelOption};
+use crate::common::{
+    cancellation::CancellationEvent,
+    events::{BlockKind, EventSink},
+};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
+use serde_json::Value;
+use std::{io, path::PathBuf, time::Duration};
+use store::{Locked, Store};
+use uuid::Uuid;
+
+const RESOURCE: &str = "https://api.openai.com/v1";
+const ISSUER: &str = "https://auth.openai.com";
+const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
+pub(crate) const USAGE: &str = "https://chatgpt.com/settings/usage";
+
+fn sign_in_required() -> io::Error {
+    io::Error::other("Sign in with ChatGPT via /config")
+}
+
+fn client(timeout: Duration) -> io::Result<Client> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(timeout)
+        .build()
+        .map_err(io::Error::other)
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Session {
+    account: Option<Uuid>,
+    #[cfg(test)]
+    fixture: Option<(PathBuf, String)>,
+}
+
+impl Session {
+    pub fn new(account: Option<Uuid>) -> Self {
+        Self {
+            account,
+            #[cfg(test)]
+            fixture: None,
+        }
+    }
+
+    fn config_path(&self) -> io::Result<PathBuf> {
+        #[cfg(test)]
+        if let Some((path, _)) = &self.fixture {
+            return Ok(path.clone());
+        }
+        default_config_path()
+    }
+
+    fn endpoint(&self, base: &str, path: &str) -> String {
+        #[cfg(test)]
+        if let Some((_, url)) = &self.fixture {
+            return format!("{url}{path}");
+        }
+        format!("{base}{path}")
+    }
+
+    pub async fn request(
+        &self,
+        timeout: Duration,
+        inference: Option<(&str, &Value)>,
+    ) -> io::Result<RequestBuilder> {
+        // Also enforce the OAuth destination for programmatically built configs.
+        if let Some((url, _)) = inference
+            && url != super::config::models::CHATGPT_RESPONSES_URL
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid ChatGPT Responses URL",
+            ));
+        }
+        let client = client(timeout)?;
+        let token = self.access_token(&client).await?;
+        let request = match inference {
+            Some((url, body)) => {
+                #[cfg(test)]
+                let url = self
+                    .fixture
+                    .as_ref()
+                    .map(|(_, base)| format!("{base}/responses"))
+                    .unwrap_or_else(|| url.to_owned());
+                client.post(url).json(body)
+            }
+            None => client
+                .get(self.endpoint(RESOURCE, "/models"))
+                .timeout(Duration::from_secs(20)),
+        };
+        Ok(request.bearer_auth(token))
+    }
+}
+
+pub(crate) struct AccountLabel {
+    pub id: Uuid,
+    pub label: String,
+    pub signed_in: bool,
+}
+
+pub(crate) fn accounts() -> io::Result<Vec<AccountLabel>> {
+    Ok(Store::read(&default_config_path()?)?
+        .accounts
+        .into_iter()
+        .map(|a| {
+            let label = format!(
+                "{} ({:.8})",
+                a.email.as_deref().unwrap_or("ChatGPT"),
+                a.id.to_string()
+            );
+            AccountLabel {
+                id: a.id,
+                label,
+                signed_in: a.credentials.is_some(),
+            }
+        })
+        .collect())
+}
+
+pub(crate) enum Action {
+    Login(Option<Uuid>),
+    Models(Uuid),
+    Logout(Uuid),
+}
+
+pub(super) fn run(
+    action: Action,
+    output: &EventSink,
+    cancel: &CancellationEvent,
+) -> io::Result<Option<ModelCatalog>> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
+                result = configure(action,output) => result,
+            }
+        })
+}
+
+async fn configure(action: Action, output: &EventSink) -> io::Result<Option<ModelCatalog>> {
+    let id = match action {
+        Action::Login(existing) => login::authorize(existing, output).await?,
+        Action::Models(id) => id,
+        Action::Logout(id) => {
+            tokens::logout(id, output).await?;
+            return Ok(None);
+        }
+    };
+    output.activity("Loading models", "ChatGPT plan")?;
+    let response = Session::new(Some(id))
+        .request(Duration::from_secs(15), None)
+        .await?
+        .send()
+        .await
+        .map_err(io::Error::other)?;
+    let status = response.status();
+    let body = json_body(response).await?;
+    if !status.is_success() {
+        return Err(io::Error::other(api_error(status, &body)));
+    }
+    catalog(id, &body).map(Some)
+}
+
+async fn json_body(mut response: Response) -> io::Result<Value> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(io::Error::other)? {
+        if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
+            return Err(io::Error::other("ChatGPT response too large"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|_| io::Error::other(format!("Invalid ChatGPT response ({})", response.status())))
+}
+
+fn catalog(id: Uuid, body: &Value) -> io::Result<ModelCatalog> {
+    let models: Vec<_> = body["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| {
+            Some(ModelOption {
+                id: m["slug"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())?
+                    .to_owned(),
+                name: m["display_name"].as_str().map(str::to_owned),
+                context_length: m["context_window"].as_u64(),
+            })
+        })
+        .collect();
+    if models.is_empty() {
+        return Err(io::Error::other(
+            "No models available for this ChatGPT account",
+        ));
+    }
+    Ok(ModelCatalog {
+        models,
+        source: ModelCatalogSource::ChatGpt(id),
+    })
+}
+
+pub(super) fn api_error(status: StatusCode, body: &Value) -> String {
+    let error = &body["error"];
+    let code = error["code"].as_str().unwrap_or("request failed");
+    let message = if status == StatusCode::TOO_MANY_REQUESTS
+        || code == "subscription_sharing_usage_limit_exceeded"
+    {
+        format!("Check plan and app limits at {USAGE}")
+    } else if status == StatusCode::UNAUTHORIZED {
+        "Check plan permission or sign in again via /config".into()
+    } else {
+        error["message"]
+            .as_str()
+            .or_else(|| body["detail"].as_str())
+            .unwrap_or("Check your account and model in /config")
+            .to_owned()
+    };
+    format!("ChatGPT HTTP {status} ({code}): {message}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{Agent, AgentConfig, config::Provider};
+    use serde_json::json;
+    use std::{
+        fs,
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        os::unix::fs::PermissionsExt,
+        thread,
+    };
+
+    fn fixture(url: String, expires_at: u64) -> (Agent, PathBuf) {
+        let path = std::env::temp_dir()
+            .join(format!("theseus-chatgpt-{}", Uuid::new_v4()))
+            .join("config.jsonc");
+        let mut config = AgentConfig::default_empty();
+        let id = Uuid::new_v4();
+        let settings = &mut config.llm_request_settings;
+        settings.provider = Provider::ChatGpt;
+        settings.chatgpt.account = Some(id);
+        settings.chatgpt.model = Some("fixture".into());
+        settings
+            .openrouter
+            .body
+            .insert("stream".into(), json!(false));
+        settings
+            .openrouter
+            .header
+            .insert("Authorization".into(), "Bearer router-secret".into());
+        settings.openrouter.base_url = "http://127.0.0.1:1/never".into();
+        config.save_at(&path).unwrap();
+        let mut root: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        root["chatgpt_auth"] = json!({"host":Uuid::new_v4(),"accounts":[{
+            "id":id,"subject":"fixture-user","client_id":"issued",
+            "credentials":{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":"fixture-id",
+                "expires_at":expires_at,"earliest_refresh_at":0,"scope":"chatgpt.tokens.use.direct"}
+        }]});
+        fs::write(&path, format!("// keep this\n{root}")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut agent = Agent::new(AgentConfig::load_or_create_at(&path).unwrap().config);
+        agent.chatgpt.as_mut().unwrap().fixture = Some((path.clone(), url));
+        (agent, path)
+    }
+
+    fn receive(listener: &TcpListener) -> (TcpStream, String, String) {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            headers.push(byte[0]);
+        }
+        let headers = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+        let size = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut body = vec![0; size];
+        stream.read_exact(&mut body).unwrap();
+        (stream, headers, String::from_utf8(body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn chatgpt_refresh_rotates_once_preserves_config_and_releases_lock() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (agent, path) = fixture(format!("http://{}", server.local_addr().unwrap()), 0);
+        let worker = thread::spawn(move || {
+            let (mut stream, headers, body) = receive(&server);
+            assert!(headers.starts_with("post /api/accounts/oauth/token "));
+            assert!(body.contains("client_id=issued"));
+            assert!(body.contains("refresh_token=fixture-refresh"));
+            assert!(!body.contains("scope="));
+            write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",json!({
+                "token_type":"Bearer","expires_in":3600,"access_token":"rotated-access","refresh_token":"rotated-refresh"
+            })).unwrap();
+        });
+        let session = agent.chatgpt.unwrap();
+        let client = client(Duration::from_secs(1)).unwrap();
+        let (first, second) =
+            tokio::join!(session.access_token(&client), session.access_token(&client));
+        assert_eq!(first.unwrap(), "rotated-access");
+        assert_eq!(second.unwrap(), "rotated-access");
+        worker.join().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        for field in [
+            "// keep this",
+            "rotated-refresh",
+            "router-secret",
+            "fixture-id",
+        ] {
+            assert!(text.contains(field));
+        }
+        assert!(!text.contains("fixture-refresh"));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        let snapshot = AgentConfig::load_or_create_at(&path).unwrap().config;
+        snapshot.save_at(&path).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("rotated-refresh")
+        );
+        let guard = Locked::open(&path).await.unwrap();
+        assert!(Store::read(&path).is_ok());
+        drop(guard);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn chatgpt_refresh_keeps_temporary_failures_and_clears_revoked_tokens() {
+        for (status, code, keep) in [(503, "server_error", true), (400, "invalid_grant", false)] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let (agent, path) = fixture(format!("http://{}", server.local_addr().unwrap()), 0);
+            let worker = thread::spawn(move || {
+                let (mut stream, _, _) = receive(&server);
+                let body = json!({"error":code,"error_description":"private-details"});
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Error\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+            });
+            let session = agent.chatgpt.unwrap();
+            let client = client(Duration::from_secs(1)).unwrap();
+            let err = session.access_token(&client).await.unwrap_err();
+            assert!(!err.to_string().contains("private-details"));
+            worker.join().unwrap();
+            let record = Store::read(&path).unwrap().accounts.pop().unwrap();
+            assert_eq!(record.credentials.is_some(), keep);
+            assert_eq!(record.client_id, "issued");
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn programmatic_endpoint_override_is_rejected_before_token_lookup() {
+        let session = Session::new(None);
+        let error = session
+            .request(
+                Duration::from_secs(1),
+                Some(("https://other.test/v1/responses", &Value::Null)),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn chatgpt_without_permission_never_falls_back_to_openrouter() {
+        let (agent, path) = fixture("http://127.0.0.1:1".into(), u64::MAX);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("chatgpt.tokens.use.direct", "openid")).unwrap();
+        let session = agent.chatgpt.as_ref().unwrap();
+        assert!(
+            session
+                .request(Duration::from_secs(1), None)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Enable ChatGPT")
+        );
+        assert!(agent.header.is_empty());
+        assert!(agent.status_text().contains("ChatGPT plan"));
+        assert!(!agent.status_text().contains("router-secret"));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn chatgpt_accepts_sse_without_content_type_but_rejects_explicit_html() {
+        for header in ["", "Content-Type: text/html\r\n"] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let (mut agent, path) =
+                fixture(format!("http://{}", server.local_addr().unwrap()), u64::MAX);
+            let worker = thread::spawn(move || {
+                let (mut stream, _, _) = receive(&server);
+                let delta = json!({"type":"response.output_text.delta","delta":"OK"});
+                let done = json!({"type":"response.completed","response":{"status":"completed"}});
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\n{header}Connection: close\r\n\r\n\
+                    event: response.output_text.delta\ndata: {delta}\n\n\
+                    event: response.completed\ndata: {done}\n\n"
+                )
+                .unwrap();
+            });
+            let answer = agent.run("test");
+            worker.join().unwrap();
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            if header.is_empty() {
+                assert_eq!(answer.unwrap(), "OK\n");
+            } else {
+                assert!(answer.unwrap_err().to_string().contains("Content-Type"));
+            }
+        }
+    }
+
+    #[test]
+    fn chatgpt_real_http_runs_tool_then_streams_answer_and_compacts() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut agent, path) =
+            fixture(format!("http://{}", server.local_addr().unwrap()), u64::MAX);
+        let file = path.with_file_name("read-me");
+        fs::write(&file, "fixture result").unwrap();
+        let worker = thread::spawn(move || {
+            for step in 0..3 {
+                let (mut stream, headers, body) = receive(&server);
+                assert!(headers.starts_with("post /responses "));
+                assert!(headers.contains("authorization: bearer fixture-access"));
+                assert!(!headers.contains("router-secret"));
+                assert!(!body.contains("fixture-access"));
+                let request: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(request["model"], "fixture");
+                assert_eq!(request["stream"], true);
+                assert_eq!(request["store"], false);
+                assert!(request.get("max_tokens").is_none());
+                assert!(request.get("messages").is_none());
+                assert_eq!(request["input"][0]["role"], "developer");
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+                let item = match step {
+                    0 => {
+                        assert_eq!(request["tools"][0]["type"], "namespace");
+                        json!({"type":"function_call","namespace":"theseus","name":"read_file","arguments":json!({"path":file}).to_string(),"call_id":"call_1"})
+                    }
+                    _ => {
+                        if step == 1 {
+                            let output = request["input"].as_array().unwrap().last().unwrap();
+                            assert_eq!(output["call_id"], "call_1");
+                            assert!(
+                                output["output"]
+                                    .as_str()
+                                    .unwrap()
+                                    .contains("fixture result")
+                            );
+                        } else {
+                            assert!(request.get("tools").is_none());
+                        }
+                        write!(
+                            stream,
+                            "data: {}\n\n",
+                            json!({"type":"response.output_text.delta","delta":"ok"})
+                        )
+                        .unwrap();
+                        json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})
+                    }
+                };
+                write!(stream,"data: {}\n\n",json!({"type":"response.completed","response":{"status":"completed","output":[item],"usage":{"input_tokens":42}}})).unwrap();
+            }
+        });
+        assert_eq!(agent.run("test").unwrap(), "ok\n");
+        assert_eq!(agent.latest_context_tokens(), Some(42));
+        assert!(matches!(
+            agent.compact_context().unwrap(),
+            crate::agent::CompactOutcome::Compacted(_)
+        ));
+        worker.join().unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn chatgpt_catalog_preserves_visible_account_order_and_limit_guidance() {
+        let result = catalog(
+            Uuid::new_v4(),
+            &json!({"models":[
+                {"slug":"z","display_name":"Z","visibility":"list"},
+                {"slug":"hidden","visibility":"hide"},
+                {"slug":"a","visibility":"list"}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(result.models[0].id, "z");
+        assert_eq!(result.models[1].id, "a");
+        assert_eq!(result.models.len(), 2);
+        assert!(api_error(StatusCode::TOO_MANY_REQUESTS, &Value::Null).contains(USAGE));
+    }
+}

@@ -27,6 +27,25 @@ pub(super) fn run_fixture() {
                 run_script(&script_directory, output, cancellation)
                     .map(crate::agent::worker::RunResult::from)
             }
+            crate::agent::worker::Operation::ChatGpt {
+                action: crate::agent::chatgpt::Action::Models(id),
+                reply,
+            } => {
+                use crate::agent::config::model_catalog::{
+                    ModelCatalog, ModelCatalogSource, ModelOption,
+                };
+                reply
+                    .send(ModelCatalog {
+                        models: vec![ModelOption {
+                            id: "fixture-chatgpt".into(),
+                            name: Some("Plan model".into()),
+                            context_length: None,
+                        }],
+                        source: ModelCatalogSource::ChatGpt(id),
+                    })
+                    .unwrap();
+                Ok(String::new().into())
+            }
             operation @ crate::agent::worker::Operation::ModelCatalog { .. } => {
                 if script_directory.join("hold-model-catalog").exists() {
                     output.activity("Loading models", "held fixture")?;

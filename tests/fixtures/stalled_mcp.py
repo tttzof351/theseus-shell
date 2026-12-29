@@ -11,7 +11,10 @@ for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
     if method == phase:
-        Path(marker).write_text(str(os.getpid()))
+        # The parent reads the PID as soon as the marker appears.
+        pending = Path(marker + ".tmp")
+        pending.write_text(str(os.getpid()))
+        pending.replace(marker)
         time.sleep(30)  # A broken test still has a bounded peer lifetime.
         break
     if method == "initialize":

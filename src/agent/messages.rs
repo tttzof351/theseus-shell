@@ -18,6 +18,9 @@ pub(super) struct ChatMessage {
     pub(super) reasoning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reasoning_details: Option<Vec<Value>>,
+    // Preserve ordered, stateless Responses items (including phase and encrypted reasoning).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) responses_output: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tool_calls: Option<Vec<ToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -149,6 +152,7 @@ impl ChatMessage {
             role: "system".to_string(),
             content: Some(MessageContent::Text(content.into())),
             reasoning: None,
+            responses_output: None,
             reasoning_details: None,
             tool_calls: None,
             tool_call_id: None,
@@ -160,6 +164,7 @@ impl ChatMessage {
             role: "user".to_string(),
             content: Some(MessageContent::Text(content.into())),
             reasoning: None,
+            responses_output: None,
             reasoning_details: None,
             tool_calls: None,
             tool_call_id: None,
@@ -171,6 +176,7 @@ impl ChatMessage {
             role: "tool".to_string(),
             content: Some(MessageContent::Text(content.into())),
             reasoning: None,
+            responses_output: None,
             reasoning_details: None,
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
@@ -193,6 +199,7 @@ impl ChatMessage {
                 },
             ])),
             reasoning: None,
+            responses_output: None,
             reasoning_details: None,
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
@@ -590,6 +597,7 @@ mod tests {
                 role: "assistant".to_string(),
                 content: Some(MessageContent::Text("done".to_string())),
                 reasoning: None,
+                responses_output: None,
                 reasoning_details: None,
                 tool_calls: None,
                 tool_call_id: None,

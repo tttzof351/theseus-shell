@@ -339,6 +339,7 @@ impl Accumulator {
             role: "assistant".into(),
             content: (!self.content.is_empty()).then_some(MessageContent::Text(self.content)),
             reasoning: (!self.reasoning.is_empty()).then_some(self.reasoning),
+            responses_output: None,
             reasoning_details: self.details.into_values(),
             tool_calls: (!tools.is_empty()).then_some(tools),
             tool_call_id: None,

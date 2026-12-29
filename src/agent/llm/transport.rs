@@ -164,6 +164,11 @@ impl Agent {
         }
         let idle = stream.then_some(self.stream_idle_timeout);
         let mut started = state.telemetry();
+        started["provider"] = json!(if self.chatgpt.is_some() {
+            "chatgpt"
+        } else {
+            "openrouter"
+        });
         started["model"] = json!(self.body.get("model"));
         started["messages"] = json!(message_count);
         started["request_timeout_seconds"] =
@@ -171,15 +176,17 @@ impl Agent {
         started["stream_idle_timeout_seconds"] = json!(idle.map(|timeout| timeout.as_secs()));
         started["connect_timeout_seconds"] = json!(self.llm_connect_timeout.as_secs());
         self.log_event("info", "llm_request_start", started);
+        let builder = if let Some(session) = &self.chatgpt {
+            state.phase = "authorization";
+            session
+                .request(self.llm_connect_timeout, Some((&self.base_url, request)))
+                .await?
+        } else {
+            self.apply_headers(self.client.post(&self.base_url))?
+                .json(request)
+        };
         state.phase = "headers";
-        let mut response = state
-            .network(
-                idle,
-                self.apply_headers(self.client.post(&self.base_url))?
-                    .json(request)
-                    .send(),
-            )
-            .await?;
+        let mut response = state.network(idle, builder.send()).await?;
         let status = response.status();
         let mut headers = state.telemetry();
         headers["status"] = json!(status.as_u16());
@@ -191,6 +198,13 @@ impl Agent {
             state.provider_error = true;
             state.retryable = matches!(status.as_u16(), 408 | 429 | 500..=599);
             let value = serde_json::from_slice::<Value>(&body).ok();
+            if self.chatgpt.is_some() {
+                state.retryable = matches!(status.as_u16(), 408 | 500..=599);
+                return Err(io::Error::other(crate::agent::chatgpt::api_error(
+                    status,
+                    &value.unwrap_or_default(),
+                )));
+            }
             let message = value
                 .as_ref()
                 .and_then(llm_error_message)
@@ -207,11 +221,18 @@ impl Agent {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        if stream && content_type == "text/event-stream" {
+        // ChatGPT plan responses can omit Content-Type even for valid SSE.
+        // The Responses decoder still requires a completed terminal event.
+        let untyped_responses_stream = self.chatgpt.is_some()
+            && !response
+                .headers()
+                .contains_key(reqwest::header::CONTENT_TYPE);
+        if stream && (content_type == "text/event-stream" || untyped_responses_stream) {
             state.format = "sse";
             self.log_event("info", "llm_stream_started", state.telemetry());
             let mut decoder = Decoder::default();
             let mut accumulator = Accumulator::default();
+            let mut responses = self.chatgpt.as_ref().map(|_| responses::Stream::default());
             let mut first_text_enqueued = false;
             'network: loop {
                 state.phase = "body";
@@ -230,15 +251,18 @@ impl Agent {
                         else {
                             break;
                         };
-                        let delta = accumulator
-                            .push_async(&data, |metadata| {
-                                state.finish_reason = metadata.finish_reason.map(str::to_owned);
-                                state.usage_known = metadata.usage_known;
-                                if metadata.semantic {
-                                    state.semantic(self);
-                                }
-                            })
-                            .await;
+                        let observe = |metadata: crate::agent::streaming::FrameMetadata| {
+                            state.finish_reason = metadata.finish_reason.map(str::to_owned);
+                            state.usage_known = metadata.usage_known;
+                            if metadata.semantic {
+                                state.semantic(self);
+                            }
+                        };
+                        let delta = if let Some(responses) = &mut responses {
+                            responses.push(&data, observe)
+                        } else {
+                            accumulator.push_async(&data, observe).await
+                        };
                         let delta = delta.map_err(|e| state.stream_error(e))?;
                         state.phase = "enqueue";
                         output.reasoning(&delta.reasoning).await?;
@@ -254,7 +278,7 @@ impl Agent {
                             first_text_enqueued = true;
                             self.log_event("info", "llm_first_text_enqueued", state.telemetry());
                         }
-                        if accumulator.done {
+                        if accumulator.done || responses.as_ref().is_some_and(|s| s.done()) {
                             break 'network;
                         }
                     }
@@ -262,10 +286,11 @@ impl Agent {
                 }
             }
             state.phase = "validate";
-            let result = accumulator
-                .finish_async()
-                .await
-                .map_err(|e| state.stream_error(e))?;
+            let result = match responses {
+                Some(stream) => stream.finish(),
+                None => accumulator.finish_async().await,
+            }
+            .map_err(|e| state.stream_error(e))?;
             state.finish_reason = Some(result.finish_reason);
             state.usage_known = result.trajectory.usage().is_some();
             if result.truncated {
@@ -273,9 +298,11 @@ impl Agent {
             }
             Ok(result.trajectory)
         } else {
-            if stream
-                && content_type != "application/json"
-                && !(content_type.starts_with("application/") && content_type.ends_with("+json"))
+            if self.chatgpt.is_some()
+                || stream
+                    && content_type != "application/json"
+                    && !(content_type.starts_with("application/")
+                        && content_type.ends_with("+json"))
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

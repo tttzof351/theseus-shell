@@ -23,6 +23,7 @@ pub(crate) struct ModelOption {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModelCatalogSource {
+    ChatGpt(uuid::Uuid),
     Fresh,
     Cache,
     StaleCache,
