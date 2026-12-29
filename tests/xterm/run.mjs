@@ -18,7 +18,11 @@ try {
     mkdirSync(parent, { recursive: true });
     directory = mkdtempSync(join(parent, 'run-'));
     console.log(`Recording real PTY scenarios in ${directory}`);
-    const result = spawnSync('cargo', ['test', '--locked', '--test', 'application_pty', 'streaming::'], {
+    // Record one PTY at a time so other fixtures don't contend with timed
+    // input, resize and publication. The normal Rust suite still runs in parallel.
+    const result = spawnSync('cargo', [
+      'test', '--locked', '--test', 'application_pty', 'streaming::', '--', '--test-threads=1',
+    ], {
       cwd: root, stdio: 'inherit', timeout: 180_000,
       env: { ...process.env, THESEUS_XTERM_TRACE_DIR: directory },
     });

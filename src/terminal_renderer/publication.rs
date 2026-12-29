@@ -110,9 +110,9 @@ impl PartialPublication {
         let mut column = 0;
         let mut character = layout.row_text_ranges[row].start;
         let mut prefix_character = 0;
-        let mut keys = Vec::new();
+        let mut keys = Vec::with_capacity(physical.cells.len());
         let mut fresh = false;
-        for (old_column, cell) in physical.cells.iter().enumerate() {
+        for (old_column, cell) in physical.cells.into_iter().enumerate() {
             let PhysicalCell::Glyph { text, width, style } = cell else {
                 continue;
             };
@@ -152,11 +152,7 @@ impl PartialPublication {
                 column = old_column;
             }
             if !consumed {
-                next.cells[column] = PhysicalCell::Glyph {
-                    text: text.clone(),
-                    width: *width,
-                    style: *style,
-                };
+                next.cells[column] = PhysicalCell::Glyph { text, width, style };
                 for cell in &mut next.cells[column + 1..column + width] {
                     *cell = PhysicalCell::Continuation {
                         leading_column: column,

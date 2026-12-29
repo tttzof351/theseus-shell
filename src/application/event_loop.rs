@@ -57,23 +57,8 @@ pub(super) fn run_interactive_application(
             if let Some(layout) = app.prepared_layout.take() {
                 renderer.install_layout(layout);
             }
-            let publication = app.publication.clone();
-            let footer_start = app.transcript.len();
             let screen = committed_screen(&mut app, size);
-            renderer.follow_output();
-            loop {
-                renderer.render(
-                    &mut stdout,
-                    &screen,
-                    &publication,
-                    footer_start,
-                    false,
-                    size,
-                )?;
-                if !renderer.publication_pending() {
-                    break;
-                }
-            }
+            renderer.render_final(&mut stdout, &screen, &app.publication, size)?;
             return Ok(app.last_command_status);
         }
         if let Some(command) = app.pending_shell.take() {

@@ -368,6 +368,31 @@ impl ManagedRenderer {
         pin_footer: bool,
         size: TerminalSize,
     ) -> io::Result<()> {
+        self.render_frame::<false>(output, screen, publication, footer_start, pin_footer, size)
+    }
+
+    /// At exit the document and geometry are frozen. Drain the same publication
+    /// cursor in one pass, without repainting the viewport every 128 rows.
+    pub(crate) fn render_final(
+        &mut self,
+        output: &mut impl Write,
+        screen: &VirtualScreen,
+        publication: &[PublicationUnit],
+        size: TerminalSize,
+    ) -> io::Result<()> {
+        self.follow_output();
+        self.render_frame::<true>(output, screen, publication, screen.lines.len(), false, size)
+    }
+
+    fn render_frame<const FINAL: bool>(
+        &mut self,
+        output: &mut impl Write,
+        screen: &VirtualScreen,
+        publication: &[PublicationUnit],
+        footer_start: usize,
+        pin_footer: bool,
+        size: TerminalSize,
+    ) -> io::Result<()> {
         let mut next = self.layout.layout(screen, size);
         let absolute_cursor_row = next.cursor.position.row + next.viewport_top;
         let footer_row = self.layout.heights.prefix_sum(footer_start);
@@ -423,7 +448,11 @@ impl ManagedRenderer {
                 .unwrap_or(0);
             viewport_top = viewport_top.max(self.layout.heights.prefix_sum(floor_lines));
         }
-        let mut budget = PUBLICATION_ROWS_PER_FRAME;
+        let mut budget = if FINAL {
+            usize::MAX
+        } else {
+            PUBLICATION_ROWS_PER_FRAME
+        };
         let mut wrote = false;
         self.publication_pending = false;
         if self.view_top.is_none() {
@@ -1126,6 +1155,36 @@ mod tests {
                     "{marker}:\n{rendered}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn final_frame_drains_a_partially_published_group_without_replaying_rows() {
+        let mut renderer = ManagedRenderer::default();
+        let size = TerminalSize::new(30, 8);
+        let mut terminal = vt100::Parser::new(8, 30, 1000);
+        let expected: Vec<_> = (0..600).map(|i| format!("ROW_{i:04}")).collect();
+        let scene = screen(expected.iter().map(RenderLine::plain).collect());
+        let mut group = publication(1);
+        group[0].end = expected.len();
+        let mut bytes = Vec::new();
+        renderer
+            .render(&mut bytes, &scene, &group, expected.len(), false, size)
+            .unwrap();
+        assert!(renderer.publication_pending());
+        terminal.process(&bytes);
+
+        bytes.clear();
+        renderer
+            .render_final(&mut bytes, &scene, &group, size)
+            .unwrap();
+        assert!(!renderer.publication_pending());
+        terminal.process(&bytes);
+        let mut rows = history(&mut terminal);
+        rows.extend(terminal.screen().rows(0, 30));
+        assert_eq!(rows.len(), expected.len());
+        for (row, marker) in rows.iter().zip(expected) {
+            assert_eq!(row.trim_end(), marker);
         }
     }
 

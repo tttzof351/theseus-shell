@@ -416,13 +416,14 @@ mod tests {
                 let (mut stream, _, _) = receive(&server);
                 let delta = json!({"type":"response.output_text.delta","delta":"OK"});
                 let done = json!({"type":"response.completed","response":{"status":"completed"}});
-                write!(
-                    stream,
+                // A client rejecting HTML can close as soon as it sees the
+                // headers. Don't stream formatting fragments after that point.
+                let response = format!(
                     "HTTP/1.1 200 OK\r\n{header}Connection: close\r\n\r\n\
                     event: response.output_text.delta\ndata: {delta}\n\n\
                     event: response.completed\ndata: {done}\n\n"
-                )
-                .unwrap();
+                );
+                stream.write_all(response.as_bytes()).unwrap();
             });
             let answer = agent.run("test");
             worker.join().unwrap();

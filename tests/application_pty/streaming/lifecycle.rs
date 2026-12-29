@@ -198,7 +198,11 @@ fn compact_sse_keeps_summary_private_and_commits_context_only_on_success() -> io
         ui.server.headers()?;
         ui.server.content("OLD_CONTEXT")?;
         ui.server.finish("stop")?;
-        ui.wait(|screen| screen.contents().contains("OLD_CONTEXT") && spinner(screen).is_none())?;
+        ui.wait(|screen| {
+            !screen.hide_cursor()
+                && screen.contents().contains("OLD_CONTEXT")
+                && spinner(screen).is_none()
+        })?;
         ui.app.write("/compact\r")?;
         let compact = ui.server.request()?;
         assert!(compact.get("tools").is_none());
@@ -209,20 +213,33 @@ fn compact_sse_keeps_summary_private_and_commits_context_only_on_success() -> io
             screen.contents().contains("COMPACT_DRAFT") && spinner(screen).is_some()
         })?;
         assert!(!held.screen().contents().contains("PRIVATE_SUMMARY"));
-        match outcome {
-            "finish" => ui.server.finish("stop")?,
+        let completion = match outcome {
+            "finish" => {
+                ui.server.finish("stop")?;
+                "Agent context compacted"
+            }
             "cancel" => {
                 ui.app.write("\x03")?;
                 ui.server.action(Action::ExpectClosed)?;
+                "agent: interrupted by user"
             }
             "provider" => {
                 ui.server
                     .event(json!({"error":{"code":503,"message":"compact fixture failure"}}))?;
                 ui.server.action(Action::ExpectClosed)?;
+                "agent: compact fixture failure"
             }
             _ => unreachable!(),
-        }
-        ui.wait(|screen| screen.contents().contains("COMPACT_DRAFT") && spinner(screen).is_none())?;
+        };
+        // The spinner-only row also disappears during "Cancelling", when
+        // Enter is still handled as draft input. Wait for the actual result.
+        ui.wait(|screen| {
+            let text = screen.contents();
+            !screen.hide_cursor()
+                && text.contains(completion)
+                && text.contains("COMPACT_DRAFT")
+                && spinner(screen).is_none()
+        })?;
         assert!(
             !ui.history().contains("PRIVATE_SUMMARY"),
             "service summary leaked into presentation"
