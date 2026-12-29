@@ -2088,7 +2088,7 @@ dependencies = [
 
 [[package]]
 name = "theseus"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
