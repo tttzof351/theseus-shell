@@ -8,7 +8,8 @@ use crate::input::{ShellHighlightStyle, is_known_color_tag};
 
 use super::{
     AgentConfig, AgentSettings, ChatGptSettings, ImageInputSettings, LlmRequestSettings,
-    McpServerConfig, McpTransport, RequestSettings, ShellSettings, default_compact_prompt, models,
+    McpServerConfig, McpTransport, RequestSettings, ShellSettings, WebSearchSettings,
+    default_compact_prompt, models,
 };
 
 const DEFAULT_MCP_TIMEOUT_SECONDS: usize = 60;
@@ -16,10 +17,11 @@ const DEFAULT_MCP_TIMEOUT_SECONDS: usize = 60;
 impl AgentConfig {
     pub(super) fn to_jsonc(&self) -> String {
         format!(
-            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"shell_settings\": {},\n  \"mcp_servers\": {}\n}}\n",
+            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"shell_settings\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
             llm_request_settings_jsonc(&self.llm_request_settings),
             agent_settings_jsonc(&self.agent_settings),
             shell_settings_jsonc(&self.shell_settings),
+            pretty_json_indented(&json!(self.web_search), "  "),
             mcp_servers_jsonc(&self.mcp_servers),
         )
     }
@@ -44,6 +46,17 @@ impl AgentConfig {
             agent_settings: read_agent_settings(object)?,
             shell_settings: read_shell_settings(object)?,
             llm_request_settings: read_llm_request_settings(object)?,
+            web_search: if object.contains_key("web_search") {
+                let settings = read_object_ref(object, "web_search")?;
+                WebSearchSettings {
+                    tavily_api_key: match settings.get("tavily_api_key") {
+                        None => String::new(),
+                        Some(_) => read_string_field(settings, "tavily_api_key")?,
+                    },
+                }
+            } else {
+                WebSearchSettings::default()
+            },
             mcp_servers: read_mcp_servers(object)?,
         })
     }

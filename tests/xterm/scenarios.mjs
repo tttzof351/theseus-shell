@@ -10,6 +10,17 @@ const tablePreview = i => ({
 });
 
 export const scenarios = {
+  'web-search': {
+    'masked-key': {
+      screenContains: ['https://app.tavily.com/', 'Tavily API key: ****'],
+      normalExcludes: ['tvly-fixture-secret'],
+    },
+    final: {
+      normalOnce: ['WEB_TURN_0', 'WebSearch enabled', 'WEB_TURN_1', 'WebSearch disabled', 'WEB_TURN_2'],
+      normalExcludes: ['tvly-fixture-secret', 'mcp_discover'],
+      cursorAfter: 'tester theseus-shell> ', spinner: false,
+    },
+  },
   'long-bash-table': {
     // The tail can be visible before the UI consumes BlockFinished. Earlier
     // rows are still a mutable preview then; check their publication below.

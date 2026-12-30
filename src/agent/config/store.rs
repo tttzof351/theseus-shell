@@ -83,7 +83,15 @@ fn home_dir() -> Option<PathBuf> {
 // Readers see the old or new file without acquiring a lock.
 pub(crate) struct ConfigUpdate {
     path: PathBuf,
-    _lock: fs::File,
+    lock: fs::File,
+}
+
+impl Drop for ConfigUpdate {
+    fn drop(&mut self) {
+        // A concurrent PTY fork can hold a copy until exec. Release the lock
+        // when the update ends even if that descriptor is still open.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl ConfigUpdate {
@@ -101,7 +109,7 @@ impl ConfigUpdate {
             ),
             fs::TryLockError::Error(e) => e,
         })?;
-        Ok(Self { path, _lock: lock })
+        Ok(Self { path, lock })
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -138,5 +146,26 @@ impl ConfigUpdate {
             let _ = fs::remove_file(tmp);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_releases_lock_even_when_a_descriptor_is_duplicated() {
+        let path = env::temp_dir().join(format!("theseus-lock-{}", uuid::Uuid::new_v4()));
+        fs::write(&path, "{}").unwrap();
+        let update = ConfigUpdate::start(&path).unwrap();
+        let duplicate = update.lock.try_clone().unwrap();
+        assert!(
+            matches!(ConfigUpdate::start(&path), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+        );
+        drop(update);
+        drop(ConfigUpdate::start(&path).unwrap());
+        drop(duplicate);
+        fs::remove_file(path.with_added_extension("lock")).unwrap();
+        fs::remove_file(path).unwrap();
     }
 }

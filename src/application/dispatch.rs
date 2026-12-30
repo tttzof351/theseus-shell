@@ -2,7 +2,7 @@
 use super::{
     Application, Interaction,
     config_edit::ConfigPatch,
-    editor::{EditorSubmission, SubmissionKind, UnifiedEditor},
+    editor::{ApiKeyKind, EditorSubmission, SubmissionKind, UnifiedEditor},
     history::{HistoryEntry, HistoryKind, HistoryMode},
     interaction::interaction_needs_input,
 };
@@ -44,7 +44,15 @@ impl Application {
                 self.return_to_command_editor();
                 Ok(())
             }
-            SubmissionKind::ApiKey => {
+            SubmissionKind::ApiKey(ApiKeyKind::Tavily) => {
+                self.save_config_patch(
+                    ConfigPatch::TavilyKey(submission.text.trim().into()),
+                    false,
+                )?;
+                self.return_to_command_editor();
+                Ok(())
+            }
+            SubmissionKind::ApiKey(ApiKeyKind::OpenRouter) => {
                 let key = submission.text.trim();
                 let authorization = if key.starts_with("Bearer ") {
                     key.to_string()

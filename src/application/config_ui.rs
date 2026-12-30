@@ -2,7 +2,7 @@
 use super::{
     Application, Interaction,
     config_edit::{ConfigPatch, patch_config_jsonc_file},
-    editor::UnifiedEditor,
+    editor::{ApiKeyKind, UnifiedEditor},
     picker::{PickerItem, PickerOutcome, PickerState},
 };
 use crate::agent::{
@@ -14,10 +14,14 @@ use crate::logging::AppLogger;
 use serde_json::Value;
 use std::io;
 
+pub(super) const WEB_SEARCH_HELP: &str = "WebSearch sends search queries and page URLs to Tavily.\n\
+    Get a key at https://app.tavily.com/ and paste it below.\n\
+    Leave blank to disable WebSearch. Esc or Ctrl+C cancels.";
+
 impl Application {
     pub(super) fn open_config(&mut self) {
         let active = self.config.llm_request_settings.provider;
-        let items = [
+        let mut items: Vec<_> = [
             (Provider::OpenRouter, "openrouter", "1. OpenRouter accounts"),
             (Provider::ChatGpt, "chatgpt", "2. ChatGPT accounts"),
         ]
@@ -32,6 +36,15 @@ impl Application {
             },
         })
         .collect();
+        items.push(PickerItem {
+            id: "web_search".into(),
+            label: "3. WebSearch".into(),
+            detail: if self.config.web_search.api_key().is_some() {
+                "Tavily enabled".into()
+            } else {
+                "Set Tavily API key".into()
+            },
+        });
         self.interaction = Interaction::Config(PickerState::new(
             "What would you like to configure?",
             items,
@@ -176,8 +189,16 @@ impl Application {
                 self.return_to_command_editor();
                 Ok(true)
             }
+            PickerOutcome::Submit(id) if id == "web_search" => {
+                if self.terminal.is_some() {
+                    self.append_text(&format!("{WEB_SEARCH_HELP}\n"));
+                }
+                self.interaction = Interaction::Editor(UnifiedEditor::api_key(ApiKeyKind::Tavily));
+                Ok(true)
+            }
             PickerOutcome::Submit(id) if id == "api_key" => {
-                self.interaction = Interaction::Editor(UnifiedEditor::api_key());
+                self.interaction =
+                    Interaction::Editor(UnifiedEditor::api_key(ApiKeyKind::OpenRouter));
                 Ok(true)
             }
             PickerOutcome::Submit(id) => {
@@ -306,6 +327,7 @@ impl Application {
         if !self.config_path.exists() {
             self.config.save_at(&self.config_path)?;
         }
+        let web_only = matches!(patch, ConfigPatch::TavilyKey(_));
         self.config = match patch_config_jsonc_file(&self.config_path, patch) {
             Ok(config) => config,
             Err(error) => {
@@ -317,6 +339,19 @@ impl Application {
         };
         if model_changed {
             self.logger = AppLogger::start_session()?;
+        }
+        if web_only {
+            self.start_operation(
+                Operation::WebSearch(self.config.web_search.clone()),
+                "/config".into(),
+            )?;
+            let status = if self.config.web_search.api_key().is_some() {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            self.pending_config_confirmation = Some(format!("Config saved. WebSearch {status}.\n"));
+            return Ok(());
         }
         self.apply_configuration(
             format!("Config saved to {}\n", self.config_path.display()),

@@ -10,6 +10,7 @@ pub(super) enum ConfigPatch {
     ChatGpt(uuid::Uuid, String),
     OpenRouter,
     SetAuthorization(String),
+    TavilyKey(String),
 }
 
 pub(super) fn patch_config_jsonc_file(path: &Path, patch: ConfigPatch) -> io::Result<AgentConfig> {
@@ -28,6 +29,12 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
     let settings = config_object_field(&object, "llm_request_settings", "llm_request_settings")?;
     let router = config_object_field(&settings, "openrouter", "llm_request_settings.openrouter")?;
     match patch {
+        ConfigPatch::TavilyKey(key) => {
+            let web = object
+                .object_value_or_create("web_search")
+                .ok_or_else(|| invalid_config("config field `web_search` must be an object"))?;
+            set_or_insert_config_string(&web, "tavily_api_key", key, &[]);
+        }
         ConfigPatch::OpenRouter => {
             set_or_insert_config_string(&settings, "provider", "openrouter".into(), &["openrouter"])
         }
@@ -102,6 +109,45 @@ mod tests {
     use crate::application::temporary_test_path;
     use serde_json::Value;
     use std::fs;
+
+    #[test]
+    fn web_search_patch_upgrades_missing_section_without_changing_other_settings() {
+        let path = temporary_test_path("web-search-config");
+        AgentConfig::load_or_create_at(&path).unwrap();
+        let mut old: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("web_search");
+        old["chatgpt_auth"] = serde_json::json!({"accounts":[{"client_id":"existing"}]});
+        let text = format!("// Keep this comment\n{old}");
+        fs::write(&path, &text).unwrap();
+        assert!(
+            AgentConfig::load_or_create_at(&path)
+                .unwrap()
+                .config
+                .web_search
+                .api_key()
+                .is_none()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        for key in ["tvly-first", "tvly-replaced", ""] {
+            let config =
+                patch_config_jsonc_file(&path, ConfigPatch::TavilyKey(key.into())).unwrap();
+            assert_eq!(config.web_search.tavily_api_key, key);
+            assert!(!format!("{config:?}").contains("tvly-"));
+            let text = fs::read_to_string(&path).unwrap();
+            let mut updated: Value =
+                serde_json::from_str(text.strip_prefix("// Keep this comment\n").unwrap()).unwrap();
+            assert_eq!(
+                updated
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("web_search")
+                    .unwrap(),
+                serde_json::json!({"tavily_api_key":key})
+            );
+            assert_eq!(old, updated);
+        }
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn config_patch_preserves_jsonc_comments_and_validates_result() {

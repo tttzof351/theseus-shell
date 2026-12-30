@@ -15,11 +15,26 @@ use buffer::EditorBuffer;
 use completion::CompletionCycle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ApiKeyKind {
+    OpenRouter,
+    Tavily,
+}
+
+impl ApiKeyKind {
+    pub(super) fn prompt(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "OpenRouter API key: ",
+            Self::Tavily => "Tavily API key: ",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EditorMode {
     Command,
     Ask,
     Shell,
-    ApiKey,
+    ApiKey(ApiKeyKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +42,7 @@ pub(super) enum SubmissionKind {
     Command,
     Ask,
     Shell,
-    ApiKey,
+    ApiKey(ApiKeyKind),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,13 +97,8 @@ impl UnifiedEditor {
         editor
     }
 
-    pub(super) fn api_key() -> Self {
-        Self::new(
-            EditorMode::ApiKey,
-            "OpenRouter API key: ".to_string(),
-            "",
-            &[],
-        )
+    pub(super) fn api_key(kind: ApiKeyKind) -> Self {
+        Self::new(EditorMode::ApiKey(kind), kind.prompt().into(), "", &[])
     }
 
     pub(super) fn new(
@@ -104,7 +114,7 @@ impl UnifiedEditor {
                 EditorMode::Command => true,
                 EditorMode::Ask => entry.kind == HistoryKind::Agent,
                 EditorMode::Shell => entry.kind == HistoryKind::Shell,
-                EditorMode::ApiKey => false,
+                EditorMode::ApiKey(_) => false,
             })
             .map(|(index, _)| index)
             .collect();
@@ -177,7 +187,7 @@ impl UnifiedEditor {
                 } else {
                     self.continuation_prompt.clone()
                 };
-                let text = if self.mode == EditorMode::ApiKey {
+                let text = if matches!(self.mode, EditorMode::ApiKey(_)) {
                     "*".repeat(char_len(text))
                 } else {
                     text.clone()
@@ -205,7 +215,7 @@ impl UnifiedEditor {
                 EditorMode::Command if self.buffer.is_empty() => EditorOutcome::Exit,
                 EditorMode::Ask => self.submit(SubmissionKind::Ask),
                 EditorMode::Shell => self.submit(SubmissionKind::Shell),
-                EditorMode::ApiKey if self.buffer.is_empty() => EditorOutcome::Cancel,
+                EditorMode::ApiKey(_) if self.buffer.is_empty() => EditorOutcome::Cancel,
                 _ => EditorOutcome::Unchanged,
             };
         }
@@ -213,6 +223,9 @@ impl UnifiedEditor {
             return EditorOutcome::Redraw;
         }
         if key.code == KeyCode::Esc {
+            if matches!(self.mode, EditorMode::ApiKey(_)) {
+                return EditorOutcome::Cancel;
+            }
             return EditorOutcome::Unchanged;
         }
 
@@ -315,7 +328,7 @@ impl UnifiedEditor {
             KeyCode::End => {
                 self.buffer.move_end();
             }
-            KeyCode::Tab if self.mode != EditorMode::ApiKey => {
+            KeyCode::Tab if !matches!(self.mode, EditorMode::ApiKey(_)) => {
                 self.advance_completion();
                 return EditorOutcome::Changed;
             }
@@ -365,7 +378,7 @@ impl UnifiedEditor {
                     EditorOutcome::Changed
                 }
             }
-            EditorMode::ApiKey => self.submit(SubmissionKind::ApiKey),
+            EditorMode::ApiKey(kind) => self.submit(SubmissionKind::ApiKey(kind)),
         }
     }
 
@@ -382,7 +395,7 @@ impl UnifiedEditor {
             return EditorOutcome::Changed;
         }
         self.prepare_edit();
-        if self.mode == EditorMode::ApiKey {
+        if matches!(self.mode, EditorMode::ApiKey(_)) {
             let filtered = text
                 .chars()
                 .filter(|ch| !matches!(ch, '\r' | '\n'))
@@ -607,7 +620,7 @@ mod tests {
 
     #[test]
     fn api_key_editor_masks_rendered_text_but_submits_original() {
-        let mut editor = UnifiedEditor::api_key();
+        let mut editor = UnifiedEditor::api_key(ApiKeyKind::OpenRouter);
         editor.buffer.replace_with("secret");
         let (lines, _) = editor.render_lines();
 
@@ -615,7 +628,7 @@ mod tests {
         assert_eq!(
             editor.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             EditorOutcome::Submit(EditorSubmission {
-                kind: SubmissionKind::ApiKey,
+                kind: SubmissionKind::ApiKey(ApiKeyKind::OpenRouter),
                 text: "secret".to_string(),
             })
         );
@@ -623,7 +636,7 @@ mod tests {
 
     #[test]
     fn api_key_paste_discards_line_breaks() {
-        let mut editor = UnifiedEditor::api_key();
+        let mut editor = UnifiedEditor::api_key(ApiKeyKind::OpenRouter);
 
         editor.handle_event(Event::Paste("first\r\nsecond\n".to_string()));
 

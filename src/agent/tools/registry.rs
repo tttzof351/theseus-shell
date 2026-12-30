@@ -4,7 +4,11 @@ use serde_json::json;
 
 use crate::common::terminal_output;
 
-use super::super::{config::ImageInputSettings, core::AgentRunContext, messages::ToolCall};
+use super::super::{
+    config::{ImageInputSettings, WebSearchSettings},
+    core::AgentRunContext,
+    messages::ToolCall,
+};
 use super::{
     AgentTool, ToolOutput, args::parse_arguments, bash::BashTool, edit_file::EditFileTool,
     read_file::ReadFileTool, write_file::WriteFileTool,
@@ -17,7 +21,7 @@ pub(super) fn tool_names() -> Vec<&'static str> {
         .collect()
 }
 
-pub(super) fn tools(image_input: &ImageInputSettings) -> Vec<Box<dyn AgentTool>> {
+fn tools(image_input: &ImageInputSettings) -> Vec<Box<dyn AgentTool>> {
     vec![
         Box::new(ReadFileTool::new(image_input.clone())),
         Box::new(WriteFileTool),
@@ -26,20 +30,38 @@ pub(super) fn tools(image_input: &ImageInputSettings) -> Vec<Box<dyn AgentTool>>
     ]
 }
 
+// Local tools use the existing allowlist. Both web tools are opt-in via the
+// Tavily key, including in old configurations with an explicit local tool list.
+pub(super) fn enabled_tools<'a>(
+    local: &[String],
+    image_input: &ImageInputSettings,
+    web: &'a WebSearchSettings,
+) -> Vec<Box<dyn AgentTool + 'a>> {
+    let mut enabled: Vec<Box<dyn AgentTool + 'a>> = tools(image_input);
+    enabled.retain(|tool| local.iter().any(|name| name == tool.name()));
+    if let Some(key) = web.api_key() {
+        enabled.push(Box::new(super::web::WebTool::Search(key)));
+        enabled.push(Box::new(super::web::WebTool::Extract(key)));
+    }
+    enabled
+}
+
 pub(super) fn execute_tool_call(
     tool_call: &ToolCall,
-    enabled_tools: &[String],
+    local: &[String],
+    web: &WebSearchSettings,
     context: &AgentRunContext,
 ) -> io::Result<ToolOutput> {
     match parse_arguments(&tool_call.function.arguments) {
-        Ok(arguments) => execute_tool(&tool_call.function.name, enabled_tools, &arguments, context),
+        Ok(arguments) => execute_tool(&tool_call.function.name, local, web, &arguments, context),
         Err(err) => Ok(ToolOutput::text(format!("Tool arguments error: {err}"))),
     }
 }
 
 fn execute_tool(
     name: &str,
-    enabled_tools: &[String],
+    local: &[String],
+    web: &WebSearchSettings,
     arguments: &serde_json::Value,
     context: &AgentRunContext,
 ) -> io::Result<ToolOutput> {
@@ -50,16 +72,10 @@ fn execute_tool(
         ));
     }
 
-    if !enabled_tools.iter().any(|tool_name| tool_name == name) {
-        return Ok(ToolOutput::text(format!(
-            "Tool `{name}` failed: tool `{name}` is disabled"
-        )));
-    }
-
-    let tools = tools(&context.image_input);
+    let tools = enabled_tools(local, &context.image_input, web);
     let Some(tool) = tools.iter().find(|tool| tool.name() == name) else {
         return Ok(ToolOutput::text(format!(
-            "Tool `{name}` failed: unknown tool `{name}`"
+            "Tool `{name}` failed: tool `{name}` is disabled"
         )));
     };
 
@@ -154,6 +170,28 @@ mod tests {
     use crate::agent::messages::{ToolCall, ToolFunctionCall};
 
     #[test]
+    fn web_tools_cannot_run_without_a_key_even_if_requested_by_name() {
+        for name in ["web_search", "web_extract"] {
+            let call = ToolCall {
+                id: "call".into(),
+                kind: "function".into(),
+                function: ToolFunctionCall {
+                    name: name.into(),
+                    arguments: "{}".into(),
+                },
+            };
+            let output = execute_tool_call(
+                &call,
+                &[name.into()],
+                &WebSearchSettings::default(),
+                &AgentRunContext::default(),
+            )
+            .unwrap();
+            assert!(output.text.contains("disabled"));
+        }
+    }
+
+    #[test]
     fn disabled_tool_call_is_not_executed() {
         let tool_call = ToolCall {
             id: "call_1".to_string(),
@@ -167,6 +205,7 @@ mod tests {
         let output = execute_tool_call(
             &tool_call,
             &["read_file".to_string()],
+            &WebSearchSettings::default(),
             &AgentRunContext::default(),
         )
         .unwrap();

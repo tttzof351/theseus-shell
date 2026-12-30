@@ -53,6 +53,9 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
         .and_then(|v| v.as_object())
         .ok_or_else(|| invalid("config root must be an object"))?;
     unique_keys(root, "config")?;
+    if let Some(web) = root.get_object("web_search") {
+        unique_keys(web, "web_search")?;
+    }
     let settings = root
         .get_object("llm_request_settings")
         .ok_or_else(|| invalid("config field `llm_request_settings` must be an object"))?;
@@ -374,6 +377,11 @@ mod tests {
             LEGACY.replace("\"retries\": 7", "\"openrouter\":{}, \"retries\": 7"),
             LEGACY.replace("\"max_turns\": 5", "\"max_turns\": false"),
             LEGACY[..LEGACY.len() - 1].to_owned(),
+            new.replace(r#""tavily_api_key": """#, r#""tavily_api_key": 1"#),
+            new.replace(
+                r#""web_search": {"#,
+                r#""web_search": {"tavily_api_key":"duplicate","#,
+            ),
             new.replace("\"chatgpt\": {", "\"wrong\": {"),
             new.replace(
                 models::CHATGPT_RESPONSES_URL,

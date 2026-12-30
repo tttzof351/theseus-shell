@@ -18,7 +18,28 @@ pub struct AgentConfig {
     pub agent_settings: AgentSettings,
     pub shell_settings: ShellSettings,
     pub llm_request_settings: LlmRequestSettings,
+    pub web_search: WebSearchSettings,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct WebSearchSettings {
+    pub tavily_api_key: String,
+}
+
+impl WebSearchSettings {
+    pub fn api_key(&self) -> Option<&str> {
+        let key = self.tavily_api_key.trim();
+        (!key.is_empty()).then_some(key)
+    }
+}
+
+impl std::fmt::Debug for WebSearchSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebSearchSettings")
+            .field("enabled", &self.api_key().is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +220,7 @@ impl AgentConfig {
                     header,
                 },
             },
+            web_search: WebSearchSettings::default(),
             mcp_servers: BTreeMap::new(),
         }
     }
@@ -267,8 +289,8 @@ mod tests {
 
     use super::{
         AgentConfig, AgentSettings, ImageInputSettings, LlmRequestSettings, McpServerConfig,
-        McpTransport, Provider, RequestSettings, ShellSettings, default_compact_prompt,
-        default_system_prompt, models,
+        McpTransport, Provider, RequestSettings, ShellSettings, WebSearchSettings,
+        default_compact_prompt, default_system_prompt, models,
     };
 
     #[test]
@@ -536,6 +558,7 @@ mod tests {
                 .stream_idle_timeout_seconds,
             Some(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS)
         );
+        assert!(init.config.web_search.api_key().is_none());
         assert!(init.config.mcp_servers.is_empty());
         assert!(path.exists());
 
@@ -551,6 +574,8 @@ mod tests {
                 "\"llm_request_settings\"",
                 "\"agent_settings\"",
                 "\"shell_settings\"",
+                "\"web_search\"",
+                "\"tavily_api_key\"",
                 "\"mcp_servers\"",
             ],
         );
@@ -1306,6 +1331,7 @@ mod tests {
                     ]),
                 },
             },
+            web_search: WebSearchSettings::default(),
             mcp_servers: BTreeMap::from([(
                 "docs".to_string(),
                 McpServerConfig {

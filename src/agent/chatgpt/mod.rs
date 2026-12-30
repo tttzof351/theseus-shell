@@ -245,15 +245,9 @@ pub(super) fn api_error(status: StatusCode, body: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{Agent, AgentConfig, config::Provider};
+    use crate::agent::{Agent, AgentConfig, config::Provider, test_http::receive};
     use serde_json::json;
-    use std::{
-        fs,
-        io::{Read, Write},
-        net::{TcpListener, TcpStream},
-        os::unix::fs::PermissionsExt,
-        thread,
-    };
+    use std::{fs, io::Write, net::TcpListener, os::unix::fs::PermissionsExt, thread};
 
     fn fixture(url: String, expires_at: u64) -> (Agent, PathBuf) {
         let path = std::env::temp_dir()
@@ -286,29 +280,6 @@ mod tests {
         let mut agent = Agent::new(AgentConfig::load_or_create_at(&path).unwrap().config);
         agent.chatgpt.as_mut().unwrap().fixture = Some((path.clone(), url));
         (agent, path)
-    }
-
-    fn receive(listener: &TcpListener) -> (TcpStream, String, String) {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut headers = Vec::new();
-        while !headers.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            stream.read_exact(&mut byte).unwrap();
-            headers.push(byte[0]);
-        }
-        let headers = String::from_utf8(headers).unwrap().to_ascii_lowercase();
-        let size = headers
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length: "))
-            .unwrap()
-            .parse()
-            .unwrap();
-        let mut body = vec![0; size];
-        stream.read_exact(&mut body).unwrap();
-        (stream, headers, String::from_utf8(body).unwrap())
     }
 
     #[tokio::test]

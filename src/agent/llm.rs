@@ -212,7 +212,7 @@ impl Agent {
     ) -> io::Result<Value> {
         let mut tools = Vec::new();
         if include_tools {
-            tools = tool_schemas(&self.build_in_tools, &self.image_input);
+            tools = tool_schemas(&self.build_in_tools, &self.image_input, &self.web_search);
             tools.extend(self.mcp.tool_schemas()?);
         }
         if self.chatgpt.is_some() {
@@ -525,6 +525,46 @@ mod tests {
                 "content-type":"text/event-stream", "x-request-id":"request-123", "retry-after":"1"
             })
         );
+    }
+
+    #[test]
+    fn web_tools_are_opt_in_on_both_providers_and_omitted_from_compaction() {
+        use crate::agent::config::Provider;
+        for provider in [Provider::OpenRouter, Provider::ChatGpt] {
+            for key in ["", "   ", "tvly-fixture-secret"] {
+                let mut config = AgentConfig::default_empty();
+                config.llm_request_settings.provider = provider;
+                config.llm_request_settings.chatgpt.model = Some("test".into());
+                config.web_search.tavily_api_key = key.into();
+                config.agent_settings.build_in_tools = vec!["read_file".into()];
+                let agent = Agent::new(config);
+                let request = agent.build_completion_request(vec![]).unwrap();
+                assert!(!request.to_string().contains("tvly-fixture-secret"));
+                let tools = match provider {
+                    Provider::OpenRouter => &request["tools"],
+                    Provider::ChatGpt => &request["tools"][0]["tools"],
+                };
+                let names = tools
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|tool| {
+                        tool.get("function").unwrap_or(tool)["name"]
+                            .as_str()
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                if key.trim().is_empty() {
+                    assert_eq!(names, ["read_file"]);
+                } else {
+                    assert_eq!(names, ["read_file", "web_search", "web_extract"]);
+                }
+                let compact = agent
+                    .build_completion_request_with_tools(vec![], false)
+                    .unwrap();
+                assert!(compact.get("tools").is_none());
+            }
+        }
     }
 
     #[test]

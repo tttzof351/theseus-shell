@@ -115,11 +115,11 @@ impl Application {
                 input::DEFAULT_MULTILINE_PREFIX.to_string(),
                 input::DEFAULT_MULTILINE_PREFIX.to_string(),
             ),
-            SubmissionKind::ApiKey => ("OpenRouter API key: ".to_string(), String::new()),
+            SubmissionKind::ApiKey(kind) => (kind.prompt().into(), String::new()),
         };
         let mut committed = Vec::new();
         for (index, line) in submission.text.split('\n').enumerate() {
-            let shown = if submission.kind == SubmissionKind::ApiKey {
+            let shown = if matches!(submission.kind, SubmissionKind::ApiKey(_)) {
                 "*".repeat(char_len(line))
             } else {
                 line.to_string()

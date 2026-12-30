@@ -33,6 +33,7 @@ pub(crate) enum Operation {
         action: super::chatgpt::Action,
         reply: Sender<super::config::model_catalog::ModelCatalog>,
     },
+    WebSearch(super::config::WebSearchSettings),
     ModelCatalog {
         reply: Sender<super::config::model_catalog::ModelCatalog>,
     },
@@ -142,8 +143,10 @@ impl AgentWorker {
                             // Configuration has already been persisted by the UI.
                             // Applying it is a commit: acknowledge only after the
                             // worker and its status snapshot agree with that file.
-                            let configuration_commit =
-                                matches!(operation, Operation::Configure { .. });
+                            let configuration_commit = matches!(
+                                operation,
+                                Operation::Configure { .. } | Operation::WebSearch(_)
+                            );
                             *worker_cancel.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some(cancellation.clone());
                             agent.mcp.set_cancellation(cancellation.clone());
@@ -289,6 +292,10 @@ pub(crate) fn execute(
     cancellation: &CancellationEvent,
 ) -> io::Result<RunResult> {
     match operation {
+        Operation::WebSearch(settings) => {
+            agent.web_search = settings;
+            Ok(String::new())
+        }
         Operation::Configure { config, logger } => {
             let _ = output.activity("Applying configuration", "");
             *agent = Agent::new(*config).with_logger(logger);

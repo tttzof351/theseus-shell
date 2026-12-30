@@ -245,3 +245,84 @@ fn sse_shell_leases_stdin_and_real_vim_return_to_streaming_without_replay() -> i
     ui.export_xterm("vim-handoff")?;
     ui.app.exit()
 }
+
+#[test]
+fn web_search_config_updates_live_tools_without_leaking_keys_or_resetting_chat() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    let config = ui.app.home.join(".theseus/config.jsonc");
+    let read_key = || -> io::Result<Value> {
+        Ok(
+            serde_json::from_slice::<Value>(&fs::read(&config)?)?["web_search"]["tavily_api_key"]
+                .clone(),
+        )
+    };
+    assert!(read_key()?.is_null());
+    for (step, enabled) in [false, true, false].into_iter().enumerate() {
+        if step > 0 {
+            ui.app.write("/config\r")?;
+            let label = if enabled {
+                "Set Tavily API key"
+            } else {
+                "Tavily enabled"
+            };
+            ui.wait(|s| s.contents().contains(label))?;
+            ui.app.write("\x1b[B\x1b[B\r")?;
+            ui.wait(|s| {
+                s.contents().contains("https://app.tavily.com/")
+                    && s.contents().contains("Tavily API key:")
+            })?;
+            if enabled {
+                ui.app.write("\x1b[200~tvly-fixture-secret\n\x1b[201~")?;
+                ui.wait(|s| s.contents().contains("Tavily API key: ****"))?;
+                ui.xterm_checkpoint("masked-key");
+            }
+            ui.app.write("\r")?;
+            let confirmation = if enabled {
+                "Config saved. WebSearch enabled"
+            } else {
+                "Config saved. WebSearch disabled"
+            };
+            ui.wait(|s| s.contents().contains(confirmation))?;
+            assert_eq!(
+                read_key()?,
+                if enabled { "tvly-fixture-secret" } else { "" }
+            );
+        }
+        ui.app.write("/ask fixture\r")?;
+        let request = ui.server.request()?;
+        let names: Vec<_> = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap())
+            .collect();
+        if enabled {
+            assert_eq!(names, ["bash", "web_search", "web_extract"]);
+        } else {
+            assert_eq!(names, ["bash"]);
+        }
+        assert!(!request.to_string().contains("tvly-fixture-secret"));
+        if step > 0 {
+            assert!(request["messages"].to_string().contains("WEB_TURN_0"));
+        }
+        ui.server.headers()?;
+        let marker = format!("WEB_TURN_{step}");
+        ui.server.content(&marker)?;
+        ui.server.finish("stop")?;
+        ui.wait(|s| s.contents().contains(&marker) && spinner(s).is_none())?;
+    }
+    let transcript = String::from_utf8_lossy(&ui.app.transcript()).into_owned();
+    assert!(!transcript.contains("tvly-fixture-secret"));
+    assert!(!transcript.contains("mcp_discover"));
+    assert!(
+        !fs::read_to_string(ui.app.home.join(".theseus/persist/history_command_v2.json"))?
+            .contains("tvly-fixture-secret")
+    );
+    assert!(
+        !json!(log_events(&ui.app.home)?)
+            .to_string()
+            .contains("tvly-fixture-secret")
+    );
+    ui.export_xterm("web-search")?;
+    ui.app.exit()
+}

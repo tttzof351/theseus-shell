@@ -242,10 +242,15 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                 )?;
             }
             Interaction::Editor(editor) => match editor.mode {
-                EditorMode::ApiKey => {
+                EditorMode::ApiKey(kind) => {
+                    if kind == super::editor::ApiKeyKind::Tavily {
+                        println!("{}", super::config_ui::WEB_SEARCH_HELP);
+                        print!("{}", kind.prompt());
+                        io::stdout().flush()?;
+                    }
                     if let Some(text) = read_plain_line(input)? {
                         app.execute_submission(EditorSubmission {
-                            kind: SubmissionKind::ApiKey,
+                            kind: SubmissionKind::ApiKey(kind),
                             text,
                         })?;
                     } else {

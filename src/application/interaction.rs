@@ -169,7 +169,7 @@ impl Application {
                             EditorMode::Command => SubmissionKind::Command,
                             EditorMode::Ask => SubmissionKind::Ask,
                             EditorMode::Shell => SubmissionKind::Shell,
-                            EditorMode::ApiKey => SubmissionKind::ApiKey,
+                            EditorMode::ApiKey(kind) => SubmissionKind::ApiKey(kind),
                         },
                         text: editor.buffer.text(),
                     }),
@@ -187,7 +187,7 @@ impl Application {
                     }
                     Some(SubmissionKind::Ask) => self.append_text("\nAsk cancelled.\n"),
                     Some(SubmissionKind::Shell) => self.append_text("\nShell cancelled.\n"),
-                    Some(SubmissionKind::ApiKey) => self.append_text("Config cancelled.\n"),
+                    Some(SubmissionKind::ApiKey(_)) => self.append_text("Config cancelled.\n"),
                     None => self.append_text("Cancelled.\n"),
                 }
                 self.return_to_command_editor();

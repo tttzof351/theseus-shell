@@ -2,7 +2,11 @@ use std::{io, path::PathBuf};
 
 use serde_json::Value;
 
-use super::{config::ImageInputSettings, core::AgentRunContext, messages::ToolCall};
+use super::{
+    config::{ImageInputSettings, WebSearchSettings},
+    core::AgentRunContext,
+    messages::ToolCall,
+};
 
 mod args;
 mod bash;
@@ -11,6 +15,7 @@ mod edit_file;
 mod paths;
 mod read_file;
 mod registry;
+mod web;
 mod write_file;
 
 const DEFAULT_READ_FILE_START_LINE: usize = 1;
@@ -64,10 +69,10 @@ pub(super) fn built_in_tool_names() -> Vec<String> {
 pub(super) fn tool_schemas(
     enabled_tools: &[String],
     image_input: &ImageInputSettings,
+    web: &WebSearchSettings,
 ) -> Vec<Value> {
-    registry::tools(image_input)
+    registry::enabled_tools(enabled_tools, image_input, web)
         .iter()
-        .filter(|tool| enabled_tools.iter().any(|name| name == tool.name()))
         .map(|tool| tool.schema())
         .collect()
 }
@@ -75,9 +80,10 @@ pub(super) fn tool_schemas(
 pub(super) fn execute_tool_call(
     tool_call: &ToolCall,
     enabled_tools: &[String],
+    web: &WebSearchSettings,
     context: &AgentRunContext,
 ) -> io::Result<ToolOutput> {
-    registry::execute_tool_call(tool_call, enabled_tools, context)
+    registry::execute_tool_call(tool_call, enabled_tools, web, context)
 }
 
 pub(super) fn format_tool_call_name(name: &str) -> String {

@@ -187,7 +187,7 @@ impl Agent {
             return result.map(ToolOutput::text);
         }
 
-        execute_tool_call(tool_call, &self.build_in_tools, context)
+        execute_tool_call(tool_call, &self.build_in_tools, &self.web_search, context)
     }
 
     fn push_tool_output_message(&mut self, tool_call_id: String, output: ToolOutput) {

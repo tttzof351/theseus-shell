@@ -10,6 +10,8 @@ mod messages;
 mod spinner;
 mod status;
 mod streaming;
+#[cfg(test)]
+mod test_http;
 mod tools;
 pub(crate) mod worker;
 
