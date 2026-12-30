@@ -5,6 +5,7 @@
 use crate::commands::{VERSION, slash_commands};
 use crate::common::system_tools::{SearchToolAvailability, search_tool_availability};
 use crate::input::{BoxOptions, colorize_nested, wrap_in_box};
+use unicode_width::UnicodeWidthStr;
 
 const INFO_BOX_MAX_WIDTH: usize = 58;
 const INFO_BOX_BORDER_COLOR: &str = "orange";
@@ -12,6 +13,22 @@ const INFO_BOX_BORDER_COLOR: &str = "orange";
 /// Build the colored, boxed info screen. The returned string ends with a
 /// trailing blank line so the next prompt or output starts on its own line.
 pub fn render_info() -> String {
+    render_info_with_config("~/.theseus/config.jsonc")
+}
+
+pub(crate) fn render_info_with_config(path: &str) -> String {
+    let mut path = path.replace(|c: char| c.is_control() || c == '<', "?");
+    // A long path without spaces would widen every line of the welcome box.
+    if path.width() > INFO_BOX_MAX_WIDTH {
+        let mut start = path.len();
+        for (index, _) in path.char_indices().rev() {
+            if path[index..].width() >= INFO_BOX_MAX_WIDTH {
+                break;
+            }
+            start = index;
+        }
+        path = format!("…{}", &path[start..]);
+    }
     let command_help = slash_commands()
         .iter()
         .map(|command| format!("<bold>{:<8}</bold> — {}", command.name, command.description))
@@ -24,7 +41,7 @@ pub fn render_info() -> String {
             VERSION
         ),
         command_help,
-        "<cyan>~/.theseus/config.jsonc</cyan>\n<cyan>~/.theseus/logs</cyan>".to_string(),
+        format!("<cyan>{path}</cyan>\n<cyan>~/.theseus/logs</cyan>"),
     ];
 
     if let Some(tips) = missing_search_tool_tips(search_tool_availability()) {
@@ -93,6 +110,17 @@ mod tests {
             rendered.contains(&format!("(v{VERSION})")),
             "render_info output should embed the package version"
         );
+    }
+
+    #[test]
+    fn long_config_path_keeps_filename_inside_the_info_box() {
+        let path = format!("/home/{}/project.jsonc", "界".repeat(80));
+        let rendered = render_info_with_config(&path);
+        assert!(rendered.contains("…") && rendered.contains("/project.jsonc"));
+        assert!(!rendered.contains("~/.theseus/config.jsonc"));
+        for line in rendered.lines() {
+            assert!(crate::input::strip_ansi_codes(line).width() <= INFO_BOX_MAX_WIDTH + 4);
+        }
     }
 
     #[test]

@@ -1,5 +1,58 @@
 use super::*;
 
+#[test]
+fn interactive_shell_reports_startup_and_changed_directories_to_the_terminal() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    let subdir = "папка #1%";
+    fs::create_dir_all(cwd.join(subdir))?;
+    let cwd = cwd.canonicalize()?;
+    let mut app = ApplicationPty::start_with_shell(home, &cwd, Some(Path::new("/bin/sh")))?;
+    let initial = app.transcript();
+    let raw = String::from_utf8_lossy(&initial);
+    let system = rustix::system::uname();
+    let host = system.nodename().to_str().unwrap();
+    let prefix = format!(
+        "\x1b]7;file://{host}{}",
+        reqwest::Url::from_file_path(&cwd).unwrap().path()
+    );
+    assert!(raw.contains(&format!("{prefix}\x1b\\")));
+
+    // The directory can change even if the command ultimately fails.
+    app.write(&format!("cd '{subdir}' && false\r"))?;
+    let changed = app.wait_until(|bytes| screen_text(bytes).contains("tester папка #1%>"))?;
+    let report = format!("{prefix}/%D0%BF%D0%B0%D0%BF%D0%BA%D0%B0%20%231%25\x1b\\");
+    assert!(find_bytes(&changed, report.as_bytes()).is_some());
+    assert!(!screen_text(&changed).contains("file://"));
+
+    app.write("cd missing-directory\r")?;
+    app.wait_until(|bytes| {
+        let screen = screen_text(bytes);
+        screen.contains("cd missing-directory") && screen.matches("tester папка #1%>").count() >= 2
+    })?;
+    app.write("cd ..\r")?;
+    let bytes = app.wait_until(|bytes| {
+        settled_prompt_is_visible(bytes) && screen_text(bytes).contains("cd ..")
+    })?;
+    let raw = String::from_utf8_lossy(&bytes);
+    assert_eq!(raw.matches("\x1b]7;").count(), 3);
+    assert_eq!(raw.matches(&format!("{prefix}\x1b\\")).count(), 2);
+    app.exit()
+}
+
+#[test]
+fn redirected_shell_output_excludes_directory_reports() -> io::Result<()> {
+    let home = temp_home()?;
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_theseus"))
+        .env("HOME", &home)
+        .env("SHELL", "/bin/sh")
+        .args(["cd", "/"])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert!(find_bytes(&output.stdout, b"\x1b]7;").is_none());
+    fs::remove_dir_all(home)
+}
+
 fn run_git(repo: &Path, arguments: &[&str]) -> io::Result<()> {
     let output = ProcessCommand::new("git")
         .arg("-C")

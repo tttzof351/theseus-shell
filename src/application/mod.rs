@@ -110,11 +110,14 @@ struct Application {
 }
 
 impl Application {
-    fn new() -> io::Result<Self> {
-        let init = AgentConfig::load_or_create_default()?;
+    fn new(init: crate::agent::ConfigInit) -> io::Result<Self> {
         cleanup_expired_tmp_files_async(init.config.agent_settings.tmp_files_ttl_min);
         let logger = AppLogger::start_session()?;
-        let agent = crate::agent::worker::AgentWorker::new(init.config.clone(), logger.clone())?;
+        let agent = crate::agent::worker::AgentWorker::new(
+            init.config.clone(),
+            init.path.clone(),
+            logger.clone(),
+        )?;
         let working_dir = env::current_dir().ok();
         let history_path = home_dir().map(|home| {
             home.join(".theseus")
@@ -167,8 +170,22 @@ impl Application {
             prepared_layout: None,
             layout_feedback: None,
         };
-        app.append_text(&common::info::render_info());
+        app.append_text(&app.render_info());
         Ok(app)
+    }
+
+    fn render_info(&self) -> String {
+        let path = home_dir()
+            .and_then(|home| {
+                self.config_path.strip_prefix(&home).ok().or_else(|| {
+                    self.config_path
+                        .strip_prefix(home.canonicalize().ok()?)
+                        .ok()
+                })
+            })
+            .map(|relative| PathBuf::from("~").join(relative))
+            .unwrap_or_else(|| self.config_path.clone());
+        common::info::render_info_with_config(&path.to_string_lossy())
     }
 }
 

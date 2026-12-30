@@ -98,7 +98,7 @@ impl Application {
             detail: "Add account or workspace".into(),
         }];
         let settings = &self.config.llm_request_settings;
-        for account in chatgpt::accounts()? {
+        for account in chatgpt::accounts(&self.config_path)? {
             let active = settings.provider == Provider::ChatGpt
                 && settings.chatgpt.account == Some(account.id);
             let mut add = |action: &str, label: &str| {

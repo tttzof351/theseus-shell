@@ -11,7 +11,7 @@ use super::{
     plain,
 };
 use crate::{
-    agent::{AgentConfig, AgentRunContext},
+    agent::{AgentConfig, AgentRunContext, ConfigInit},
     commands,
     common::{self, tmp_files::cleanup_expired_tmp_files_async},
     input,
@@ -21,6 +21,7 @@ use crate::{
 use std::{
     env,
     io::{self, BufRead, IsTerminal, Write},
+    path::PathBuf,
 };
 
 pub fn run() {
@@ -34,11 +35,14 @@ pub fn run() {
             print_cli_help();
             Ok(0)
         }
-        Ok(Cli::Headless(prompt)) => run_headless(&prompt),
-        Ok(Cli::Shell(args)) => run_application(args),
+        Ok(Cli::Headless(prompt, path)) => {
+            load_config(path).and_then(|init| run_headless(&prompt, init))
+        }
+        Ok(Cli::Shell(args, path)) => {
+            load_config(path).and_then(|init| run_application(args, init))
+        }
         Err(error) => {
-            eprintln!("theseus: {error}\n");
-            print_cli_help();
+            eprintln!("theseus: {error}\nRun theseus --help for usage.");
             Ok(2)
         }
     };
@@ -54,55 +58,97 @@ pub fn run() {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Cli {
-    Shell(Vec<String>),
-    Headless(String),
+    Shell(Vec<String>, Option<PathBuf>),
+    Headless(String, Option<PathBuf>),
     Version,
     Help,
 }
 
-fn parse_cli(args: &[String]) -> Result<Cli, String> {
-    let mut iter = args.iter();
-    let mut shell_args = Vec::new();
-    while let Some(arg) = iter.next() {
+fn parse_cli(mut args: &[String]) -> Result<Cli, String> {
+    let mut config = None;
+    let mut prompt = None;
+    while let Some((arg, rest)) = args.split_first() {
         match arg.as_str() {
+            option if option == "--config" || option.starts_with("--config=") => {
+                if config.is_some() {
+                    return Err("`--config` may only be specified once".into());
+                }
+                let (path, tail) = match option.strip_prefix("--config=") {
+                    Some(value) => (value, rest),
+                    None => {
+                        let Some((value, tail)) = rest.split_first() else {
+                            return Err("`--config` requires a file path".into());
+                        };
+                        (value.as_str(), tail)
+                    }
+                };
+                if path.is_empty() || (option == "--config" && path.starts_with('-')) {
+                    return Err("`--config` requires a file path".into());
+                }
+                config = Some(PathBuf::from(path));
+                args = tail;
+            }
+            _ if prompt.is_some() => return Err("unexpected argument after the prompt".into()),
             "-v" | "--version" => return Ok(Cli::Version),
             "-h" | "--help" => return Ok(Cli::Help),
-            "-p" | "--prompt" => {
-                let prompt = iter
-                    .next()
-                    .ok_or_else(|| format!("`{arg}` requires a prompt argument"))?
-                    .clone();
-                if iter.next().is_some() {
-                    return Err(format!(
-                        "`{arg}` does not accept additional arguments after the prompt"
-                    ));
-                }
-                return Ok(Cli::Headless(prompt));
+            "-p" | "--p" | "--prompt" => {
+                let Some((text, tail)) = rest.split_first() else {
+                    return Err(format!("`{arg}` requires a prompt argument"));
+                };
+                prompt = Some(text.clone());
+                args = tail;
             }
-            _ => shell_args.push(arg.clone()),
+            // Options after a shell command belong to that command.
+            "--" => return Ok(Cli::Shell(rest.to_vec(), config)),
+            _ => return Ok(Cli::Shell(args.to_vec(), config)),
         }
     }
-    Ok(Cli::Shell(shell_args))
+    Ok(match prompt {
+        Some(prompt) => Cli::Headless(prompt, config),
+        None => Cli::Shell(Vec::new(), config),
+    })
+}
+
+fn load_config(path: Option<PathBuf>) -> io::Result<ConfigInit> {
+    let Some(path) = path else {
+        return AgentConfig::load_or_create_default();
+    };
+    // Resolve once. Shell commands can change the process working directory.
+    let path = match path.strip_prefix("~") {
+        Ok(rest) => super::home_dir()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?
+            .join(rest),
+        Err(_) => path,
+    };
+    let path = std::path::absolute(path)?;
+    AgentConfig::load_existing(&path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("Cannot load config {}: {e}", path.display()),
+        )
+    })
 }
 
 fn print_cli_help() {
     println!(
         "Theseus shell wrapper (v{})\n\n\
-         -p --prompt 'Say Hello'   run the agent non-interactively\n\
+         --config <path>           use an existing JSON or JSONC file\n\
+         -p, --p, --prompt <text>  run the agent non-interactively\n\
          -v --version              print the version and exit\n\
          -h --help                 print this help and exit\n\n\
-         ~/.theseus/config.jsonc\n\
-         ~/.theseus/logs",
+         Example: theseus --config ./ci.jsonc -p 'Review the diff'\n\n\
+         Default config: ~/.theseus/config.jsonc\n\
+         Logs: ~/.theseus/logs",
         commands::VERSION
     );
 }
 
-fn run_application(args: Vec<String>) -> io::Result<i32> {
+fn run_application(args: Vec<String>, init: ConfigInit) -> io::Result<i32> {
     common::cancellation::install_sigint_handler();
-    let mut app = Application::new()?;
+    let mut app = Application::new(init)?;
     if !args.is_empty() {
         let command = args.join(" ");
-        print_plain_transcript(&ansi_render_lines(&common::info::render_info()), false)?;
+        print_plain_transcript(&ansi_render_lines(&app.render_info()), false)?;
         app.clear_output();
         app.execute_command(&command)?;
         if app.active_operation.is_some() && io::stdin().is_terminal() && io::stdout().is_terminal()
@@ -112,7 +158,7 @@ fn run_application(args: Vec<String>) -> io::Result<i32> {
         app.wait_for_operation()?;
         if interaction_needs_input(&app.interaction) {
             if io::stdin().is_terminal() && io::stdout().is_terminal() {
-                let mut transcript = ansi_render_lines(&common::info::render_info());
+                let mut transcript = ansi_render_lines(&app.render_info());
                 app.refresh_document(80)?;
                 transcript.append(&mut app.transcript);
                 app.document = output_document::OutputDocument::default();
@@ -314,12 +360,11 @@ fn print_plain_transcript(lines: &[RenderLine], only_unprefixed: bool) -> io::Re
     stdout.flush()
 }
 
-fn run_headless(prompt: &str) -> io::Result<i32> {
+fn run_headless(prompt: &str, init: ConfigInit) -> io::Result<i32> {
     common::cancellation::install_sigint_handler();
-    let init = AgentConfig::load_or_create_default()?;
     cleanup_expired_tmp_files_async(init.config.agent_settings.tmp_files_ttl_min);
     let logger = AppLogger::start_session()?;
-    let worker = crate::agent::worker::AgentWorker::new(init.config, logger.clone())?;
+    let worker = crate::agent::worker::AgentWorker::new(init.config, init.path, logger.clone())?;
     // Declared after worker: consumer drops (and cancels) before the worker joins.
     let mut active = worker.start(
         crate::agent::worker::Operation::Run {
@@ -392,10 +437,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn config_can_precede_or_follow_the_prompt() {
+        for flag in ["-p", "--p", "--prompt"] {
+            for args in [
+                vec!["--config", "my config.jsonc", flag, "hello"],
+                vec![flag, "hello", "--config=my config.jsonc"],
+            ] {
+                assert_eq!(
+                    parse_cli(&args.into_iter().map(String::from).collect::<Vec<_>>()),
+                    Ok(Cli::Headless(
+                        "hello".into(),
+                        Some("my config.jsonc".into())
+                    ))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn config_requires_one_nonempty_path() {
+        for args in [
+            vec!["--config"],
+            vec!["--config="],
+            vec!["--config", ""],
+            vec!["--config", "-p", "hello"],
+            vec!["--config=one", "--config", "two"],
+        ] {
+            assert!(parse_cli(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
+        }
+    }
+
+    #[test]
+    fn config_after_shell_command_belongs_to_the_command() {
+        let command = ["tool", "--config", "other.json", "-p"].map(String::from);
+        assert_eq!(parse_cli(&command), Ok(Cli::Shell(command.to_vec(), None)));
+    }
+
+    #[test]
     fn cli_matches_main_prompt_and_shell_argument_rules() {
         assert_eq!(
             parse_cli(&["--prompt".to_string(), "hello".to_string()]),
-            Ok(Cli::Headless("hello".to_string()))
+            Ok(Cli::Headless("hello".to_string(), None))
         );
         assert!(parse_cli(&["--prompt".to_string()]).is_err());
         assert!(
@@ -408,7 +490,10 @@ mod tests {
         );
         assert_eq!(
             parse_cli(&["printf".to_string(), "ok".to_string()]),
-            Ok(Cli::Shell(vec!["printf".to_string(), "ok".to_string()]))
+            Ok(Cli::Shell(
+                vec!["printf".to_string(), "ok".to_string()],
+                None
+            ))
         );
     }
 }

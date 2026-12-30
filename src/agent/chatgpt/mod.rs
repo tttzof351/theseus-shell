@@ -12,7 +12,11 @@ use crate::common::{
 };
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use store::{Locked, Store};
 use uuid::Uuid;
 
@@ -36,30 +40,28 @@ fn client(timeout: Duration) -> io::Result<Client> {
 #[derive(Clone, Debug)]
 pub(super) struct Session {
     account: Option<Uuid>,
+    path: Option<PathBuf>,
     #[cfg(test)]
-    fixture: Option<(PathBuf, String)>,
+    fixture: Option<String>,
 }
 
 impl Session {
-    pub fn new(account: Option<Uuid>) -> Self {
+    pub fn new(account: Option<Uuid>, path: Option<PathBuf>) -> Self {
         Self {
             account,
+            path,
             #[cfg(test)]
             fixture: None,
         }
     }
 
     fn config_path(&self) -> io::Result<PathBuf> {
-        #[cfg(test)]
-        if let Some((path, _)) = &self.fixture {
-            return Ok(path.clone());
-        }
-        default_config_path()
+        self.path.clone().map_or_else(default_config_path, Ok)
     }
 
     fn endpoint(&self, base: &str, path: &str) -> String {
         #[cfg(test)]
-        if let Some((_, url)) = &self.fixture {
+        if let Some(url) = &self.fixture {
             return format!("{url}{path}");
         }
         format!("{base}{path}")
@@ -87,7 +89,7 @@ impl Session {
                 let url = self
                     .fixture
                     .as_ref()
-                    .map(|(_, base)| format!("{base}/responses"))
+                    .map(|base| format!("{base}/responses"))
                     .unwrap_or_else(|| url.to_owned());
                 client.post(url).json(body)
             }
@@ -105,8 +107,8 @@ pub(crate) struct AccountLabel {
     pub signed_in: bool,
 }
 
-pub(crate) fn accounts() -> io::Result<Vec<AccountLabel>> {
-    Ok(Store::read(&default_config_path()?)?
+pub(crate) fn accounts(path: &Path) -> io::Result<Vec<AccountLabel>> {
+    Ok(Store::read(path)?
         .accounts
         .into_iter()
         .map(|a| {
@@ -143,6 +145,7 @@ pub(crate) enum Action {
 }
 
 pub(super) fn run(
+    path: &Path,
     action: Action,
     output: &EventSink,
     cancel: &CancellationEvent,
@@ -154,22 +157,26 @@ pub(super) fn run(
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
-                result = configure(action,output) => result,
+                result = configure(path, action, output) => result,
             }
         })
 }
 
-async fn configure(action: Action, output: &EventSink) -> io::Result<Option<ModelCatalog>> {
+async fn configure(
+    path: &Path,
+    action: Action,
+    output: &EventSink,
+) -> io::Result<Option<ModelCatalog>> {
     let id = match action {
-        Action::Login(existing, remote) => login::authorize(existing, remote, output).await?,
+        Action::Login(existing, remote) => login::authorize(path, existing, remote, output).await?,
         Action::Models(id) => id,
         Action::Logout(id) => {
-            tokens::logout(id, output).await?;
+            tokens::logout(path, id, output).await?;
             return Ok(None);
         }
     };
     output.activity("Loading models", "ChatGPT plan")?;
-    let response = Session::new(Some(id))
+    let response = Session::new(Some(id), Some(path.to_owned()))
         .request(Duration::from_secs(15), None)
         .await?
         .send()
@@ -277,8 +284,9 @@ mod tests {
         }]});
         fs::write(&path, format!("// keep this\n{root}")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        let mut agent = Agent::new(AgentConfig::load_or_create_at(&path).unwrap().config);
-        agent.chatgpt.as_mut().unwrap().fixture = Some((path.clone(), url));
+        let init = AgentConfig::load_existing(&path).unwrap();
+        let mut agent = Agent::new_with_config_path(init.config, Some(init.path));
+        agent.chatgpt.as_mut().unwrap().fixture = Some(url);
         (agent, path)
     }
 
@@ -358,7 +366,7 @@ mod tests {
 
     #[tokio::test]
     async fn programmatic_endpoint_override_is_rejected_before_token_lookup() {
-        let session = Session::new(None);
+        let session = Session::new(None, None);
         let error = session
             .request(
                 Duration::from_secs(1),

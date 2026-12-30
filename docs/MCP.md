@@ -1,6 +1,7 @@
 # MCP servers
 
-Theseus reads MCP server configuration from `~/.theseus/config.jsonc`.
+Theseus reads MCP settings from `~/.theseus/config.jsonc` or the file
+[selected with `--config`](CONFIG.md#choose-a-config-file).
 Add servers under the top-level `mcp_servers` object. Each server ID becomes
 part of the public tool name exposed to the agent.
 

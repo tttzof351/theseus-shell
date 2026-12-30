@@ -11,12 +11,36 @@ use crossterm::{
 };
 use std::{
     io::{self, Write},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
+
+// OSC 7 is terminal metadata. Keep it outside the shell transcript and the
+// renderer's document so it never gets replayed as command output.
+pub(super) fn report_working_directory(output: &mut impl Write, path: &Path) -> io::Result<()> {
+    let system = rustix::system::uname();
+    let Ok(host) = system.nodename().to_str() else {
+        return Ok(());
+    };
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return Ok(());
+    }
+    // Preserve hostname case for terminals that compare it to gethostname()
+    // exactly. The URL encoder escapes path delimiters and control bytes.
+    if let Ok(url) = reqwest::Url::from_file_path(path) {
+        write!(output, "\x1b]7;file://{host}{}\x1b\\", url.path())?;
+        output.flush()?;
+    }
+    Ok(())
+}
 
 pub(super) struct TerminalController {
     input: SharedInput,

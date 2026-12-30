@@ -24,6 +24,9 @@ pub(super) fn run_interactive_application(
     app.ensure_shell_session()?;
     app.terminal = Some(terminal::TerminalController::enter()?);
     let mut stdout = io::BufWriter::new(app.terminal.as_ref().unwrap().writer());
+    if let Some(path) = &app.working_dir {
+        terminal::report_working_directory(&mut stdout, path)?;
+    }
     let mut renderer = ManagedRenderer::default();
     let mut last_frame = Instant::now() - FRAME_INTERVAL;
     let mut pending_input = None;
@@ -87,11 +90,17 @@ pub(super) fn run_interactive_application(
                     break;
                 }
             }
+            let previous_dir = app.working_dir.clone();
             let result = app.run_shell_now(&command);
             if let Some(input) = app.pending_command_log.take() {
                 app.log_command_finish(&input, result.as_ref().err());
             }
             let presentation = result?.expect("managed command has a terminal lease");
+            if let Some(path) = &app.working_dir
+                && Some(path) != previous_dir.as_ref()
+            {
+                terminal::report_working_directory(&mut stdout, path)?;
+            }
             let (width, height) = crossterm::terminal::size()?;
             let size = TerminalSize::new(width, height);
             app.return_to_command_editor();

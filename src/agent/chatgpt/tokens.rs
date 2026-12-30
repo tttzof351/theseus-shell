@@ -138,8 +138,8 @@ impl Session {
     }
 }
 
-pub(super) async fn logout(id: Uuid, output: &EventSink) -> io::Result<()> {
-    let mut locked = Locked::open(&default_config_path()?).await?;
+pub(super) async fn logout(path: &Path, id: Uuid, output: &EventSink) -> io::Result<()> {
+    let mut locked = Locked::open(path).await?;
     let account = locked.store.account(id)?;
     let Some(c) = account.credentials.take() else {
         return Ok(());

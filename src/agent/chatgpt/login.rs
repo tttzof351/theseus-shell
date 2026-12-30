@@ -270,14 +270,14 @@ async fn listen(
 }
 
 pub(super) async fn authorize(
+    path: &Path,
     existing: Option<Uuid>,
     remote: Option<RemoteLogin>,
     output: &EventSink,
 ) -> io::Result<Uuid> {
-    let path = default_config_path()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let (pending, url, host) = {
-        let mut locked = Locked::open(&path).await?;
+        let mut locked = Locked::open(path).await?;
         let host = locked.store.host;
         if locked.store.accounts.is_empty() {
             locked.save()?;
@@ -334,7 +334,7 @@ pub(super) async fn authorize(
         &client_id,
         &pending.nonce,
     )?;
-    let mut locked = Locked::open(&path).await?;
+    let mut locked = Locked::open(path).await?;
     if host != locked.store.host {
         return Err(io::Error::other("ChatGPT host changed during sign-in"));
     }

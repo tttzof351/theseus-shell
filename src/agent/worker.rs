@@ -13,7 +13,7 @@ use crate::{
 use serde_json::json;
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, Sender},
@@ -105,15 +105,17 @@ pub(crate) struct AgentWorker {
 }
 
 impl AgentWorker {
-    pub(crate) fn new(config: AgentConfig, logger: AppLogger) -> io::Result<Self> {
-        Self::with_executor(config, logger, execute)
+    pub(crate) fn new(config: AgentConfig, path: PathBuf, logger: AppLogger) -> io::Result<Self> {
+        Self::with_executor(config, path, logger, execute)
     }
 
     pub(crate) fn with_executor(
         config: AgentConfig,
+        path: PathBuf,
         logger: AppLogger,
         mut executor: impl FnMut(
             &mut Agent,
+            &Path,
             Operation,
             &EventSink,
             &CancellationEvent,
@@ -121,7 +123,7 @@ impl AgentWorker {
         + Send
         + 'static,
     ) -> io::Result<Self> {
-        let agent = Agent::new(config).with_logger(logger);
+        let agent = Agent::new_with_config_path(config, Some(path.clone())).with_logger(logger);
         let status = Arc::new(Mutex::new(agent.status_text()));
         let worker_status = Arc::clone(&status);
         let active_cancellation = Arc::new(Mutex::new(None));
@@ -160,7 +162,7 @@ impl AgentWorker {
                                 if cancellation.is_cancelled() && !configuration_commit {
                                     return Err(io::ErrorKind::Interrupted.into());
                                 }
-                                executor(&mut agent, operation, &output, &cancellation)
+                                executor(&mut agent, &path, operation, &output, &cancellation)
                             })
                             .unwrap_or_else(|message| {
                                 Err(io::Error::other(format!(
@@ -287,6 +289,7 @@ impl Drop for AgentWorker {
 
 pub(crate) fn execute(
     agent: &mut Agent,
+    path: &Path,
     operation: Operation,
     output: &EventSink,
     cancellation: &CancellationEvent,
@@ -298,11 +301,12 @@ pub(crate) fn execute(
         }
         Operation::Configure { config, logger } => {
             let _ = output.activity("Applying configuration", "");
-            *agent = Agent::new(*config).with_logger(logger);
+            *agent =
+                Agent::new_with_config_path(*config, Some(path.to_owned())).with_logger(logger);
             Ok(String::new())
         }
         Operation::ChatGpt { action, reply } => {
-            if let Some(catalog) = super::chatgpt::run(action, output, cancellation)? {
+            if let Some(catalog) = super::chatgpt::run(path, action, output, cancellation)? {
                 reply.send(catalog).map_err(|_| {
                     io::Error::new(io::ErrorKind::BrokenPipe, "model picker closed")
                 })?;

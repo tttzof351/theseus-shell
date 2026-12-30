@@ -551,3 +551,59 @@ fn legacy_chatgpt_config_migrates_before_status_and_openrouter_key_edit() -> io:
     );
     app.exit()
 }
+
+#[test]
+fn custom_config_survives_cd_edits_reset_and_account_selection() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    let custom = cwd.join("project.json");
+    let default = home.join(".theseus/config.jsonc");
+    fs::create_dir_all(home.join(".theseus"))?;
+    fs::write(&default, "unrelated default config")?;
+    fs::create_dir_all(cwd.join("other"))?;
+    theseus::agent::AgentConfig::load_or_create_at(&custom)?;
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&custom)?)?;
+    config["llm_request_settings"]["openrouter"]["body"]["model"] = "project-model".into();
+    config["chatgpt_auth"] = serde_json::json!({
+        "host": uuid::Uuid::new_v4(), "accounts": [{
+            "id": uuid::Uuid::new_v4(), "client_id":"issued", "subject":"test",
+            "email":"project@example.test"
+        }]
+    });
+    fs::write(&custom, serde_json::to_vec_pretty(&config)?)?;
+    let mut app = ApplicationPty::start_with_args(
+        home,
+        &cwd,
+        Some(Path::new("/bin/sh")),
+        &["--config", "project.json"],
+    )?;
+    let screen = screen_text(&app.transcript());
+    assert!(screen.contains("~/theseus-shell/project.json"), "{screen}");
+    app.write("cd other\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("tester other>"))?;
+    app.write("/config\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Set Tavily API key"))?;
+    app.write("\x1b[B\x1b[B\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Tavily API key:"))?;
+    app.write("tvly-project-key\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Config saved. WebSearch enabled"))?;
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&custom)?)?;
+    assert_eq!(saved["web_search"]["tavily_api_key"], "tvly-project-key");
+    saved["llm_request_settings"]["openrouter"]["body"]["model"] = "reloaded-model".into();
+    fs::write(&custom, serde_json::to_vec_pretty(&saved)?)?;
+    app.write("/reset\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Agent context has been reset"))?;
+    app.write("/status\r")?;
+    app.wait_until(|bytes| {
+        let screen = screen_text(bytes);
+        screen.contains("reloaded-model") && screen.contains("enabled (Tavily)")
+    })?;
+    app.write("/config\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Tavily enabled"))?;
+    app.write("\x1b[B\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("project@example.test"))?;
+    app.write("\x03")?;
+    assert_eq!(fs::read_to_string(default)?, "unrelated default config");
+    assert!(!cwd.join("other/project.json").exists());
+    app.exit()
+}

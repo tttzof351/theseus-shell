@@ -4,12 +4,13 @@ use super::*;
 
 pub(super) fn run_fixture() {
     let directory = PathBuf::from(env::var_os("THESEUS_UI_FIXTURE").expect("fixture directory"));
-    let mut app = Application::new().unwrap();
+    let mut app = Application::new(AgentConfig::load_or_create_default().unwrap()).unwrap();
     let script_directory = directory.clone();
     app.agent = AgentWorker::with_executor(
         app.config.clone(),
+        app.config_path.clone(),
         app.logger.clone(),
-        move |agent, operation, output, cancellation| match operation {
+        move |agent, path, operation, output, cancellation| match operation {
             operation @ crate::agent::worker::Operation::Configure { .. } => {
                 if script_directory.join("hold-configuration").exists() {
                     let _ = output.activity("Applying configuration", "held fixture");
@@ -21,7 +22,7 @@ pub(super) fn run_fixture() {
                         thread::sleep(Duration::from_millis(2));
                     }
                 }
-                crate::agent::worker::execute(agent, operation, output, cancellation)
+                crate::agent::worker::execute(agent, path, operation, output, cancellation)
             }
             crate::agent::worker::Operation::Run { .. } => {
                 run_script(&script_directory, output, cancellation)
@@ -60,9 +61,11 @@ pub(super) fn run_fixture() {
                         thread::sleep(Duration::from_millis(2));
                     }
                 }
-                crate::agent::worker::execute(agent, operation, output, cancellation)
+                crate::agent::worker::execute(agent, path, operation, output, cancellation)
             }
-            operation => crate::agent::worker::execute(agent, operation, output, cancellation),
+            operation => {
+                crate::agent::worker::execute(agent, path, operation, output, cancellation)
+            }
         },
     )
     .unwrap();

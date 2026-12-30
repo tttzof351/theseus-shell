@@ -1,9 +1,31 @@
 # Configuration
 
 Run `/config` to choose a provider, select a model or set up [WebSearch](#websearch).
-Theseus saves settings in `~/.theseus/config.jsonc`. The examples below show
+Theseus uses `~/.theseus/config.jsonc` by default. The examples below show
 individual sections of that file. Keep your other settings when editing it.
 See [MCP servers](MCP.md) to connect external tools.
+
+## Choose a config file
+
+Pass `--config` with an existing JSON or JSONC file for one invocation.
+
+```sh
+theseus --config ./project.jsonc
+theseus --config ~/.theseus/ci.jsonc -p 'Review the staged changes'
+theseus --prompt 'Summarize this repository' --config=./project.jsonc
+```
+
+The prompt flags `-p`, `--p` and `--prompt` are equivalent. For a shell command,
+put `--config` before the command name. Relative paths resolve from the launch
+directory and stay fixed after `cd`.
+
+The selected file supplies all settings, including WebSearch, MCP and ChatGPT
+accounts. Changes from `/config` and OAuth token refreshes go to that file.
+`/reset` reloads it. Logs and command history remain under `~/.theseus/`.
+
+Theseus creates the default file on first use. If you explicitly select a
+missing or invalid file, it exits with code 2 and reports the error on stderr.
+It never falls back to the default config. Keep files with credentials out of Git.
 
 ## OpenRouter
 
@@ -24,7 +46,7 @@ without an OpenAI API key or a Codex installation.
    If the browser does not open, follow the local link in the terminal.
    For a server without a browser, choose **Sign in on another device** instead.
 3. Select a model from the account's catalog. This starts a fresh agent context.
-   The selection also applies to subsequent `theseus -p` calls.
+   The selection also applies to subsequent `theseus -p` calls using the same file.
 
 For another device, scan the terminal QR code or press **Tab** to show the
 link. Smaller terminals show the link automatically. After signing in, the
@@ -40,8 +62,8 @@ for reuse. There is no automatic fallback to API-key billing. Check
 [ChatGPT usage settings](https://chatgpt.com/settings/usage) for plan limits
 and available credits.
 
-Theseus stores OAuth tokens in **plain text** under `chatgpt_auth` in
-`~/.theseus/config.jsonc`. Keep this file private and omit it from support logs.
+Theseus stores OAuth tokens in **plain text** under `chatgpt_auth` in the active
+config file. Keep this file private and omit it from support logs.
 Token refresh uses a temporary write lock and preserves existing file permissions.
 
 ## Provider settings and migration
@@ -80,8 +102,8 @@ shown above for OAuth requests. ChatGPT always streams with `store: false`.
 OpenRouter supports custom Chat Completions endpoints, headers and request bodies.
 
 **Upgrading** — Close older Theseus sessions first. The first startup with a
-flat config validates the conversion, saves the original as
-`~/.theseus/config.jsonc.pre-providers.bak` and atomically replaces the config.
+flat config validates the conversion, saves a backup next to the selected file
+with the suffix `.pre-providers.bak` and atomically replaces the config.
 The backup contains credentials. Keep it private and remove it when you no
 longer need to roll back.
 
@@ -135,7 +157,7 @@ without contacting Tavily or displaying the key.
 
 Theseus sends search queries and page URLs directly to Tavily. Results enter the
 model context. Keep private data out of queries and URLs. The API key is stored
-in plain text in the optional top-level section of `~/.theseus/config.jsonc`.
+in plain text in the optional top-level `web_search` section of the active config.
 
 ```jsonc
 {

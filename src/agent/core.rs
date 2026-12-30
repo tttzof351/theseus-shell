@@ -78,13 +78,17 @@ pub struct ShellCommandContext {
 
 impl Agent {
     pub fn new(config: AgentConfig) -> Self {
+        Self::new_with_config_path(config, None)
+    }
+
+    pub(crate) fn new_with_config_path(config: AgentConfig, path: Option<PathBuf>) -> Self {
         use super::config::{Provider, RequestSettings, models};
         let settings = config.llm_request_settings;
         let (chatgpt, request) = match settings.provider {
             Provider::OpenRouter => (None, settings.openrouter),
             Provider::ChatGpt => {
                 let plan = settings.chatgpt;
-                let session = super::chatgpt::Session::new(plan.account);
+                let session = super::chatgpt::Session::new(plan.account, path);
                 // Only the selected model enters the streaming Responses body.
                 let request = RequestSettings {
                     base_url: plan.base_url,

@@ -75,3 +75,57 @@ fn closing_headless_stdout_cancels_tool_producer_without_hanging() -> io::Result
     fs::remove_dir_all(home)?;
     Ok(())
 }
+
+#[test]
+fn explicit_invalid_config_fails_before_running_or_creating_files() -> io::Result<()> {
+    let home = temp_home()?;
+    fs::write(home.join("invalid.jsonc"), "broken")?;
+    for path in ["~/missing.jsonc", "~/invalid.jsonc"] {
+        let output = ProcessCommand::new(env!("CARGO_BIN_EXE_theseus"))
+            .args(["--p", "hello", "--config", path])
+            .env("HOME", &home)
+            .output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(home.join(&path[2..]).to_str().unwrap())
+        );
+    }
+    assert!(!home.join("missing.jsonc").exists());
+    assert!(!home.join(".theseus/config.jsonc").exists());
+    assert_eq!(fs::read_to_string(home.join("invalid.jsonc"))?, "broken");
+    fs::remove_dir_all(home)
+}
+
+#[test]
+fn headless_chatgpt_reads_credentials_from_the_selected_file() -> io::Result<()> {
+    let home = temp_home()?;
+    let path = home.join("plan.jsonc");
+    theseus::agent::AgentConfig::load_or_create_at(&path)?;
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let id = uuid::Uuid::new_v4();
+    let settings = &mut config["llm_request_settings"];
+    settings["provider"] = "chatgpt".into();
+    settings["chatgpt"]["account"] = id.to_string().into();
+    settings["chatgpt"]["model"] = "test-plan".into();
+    // An insufficient scope gives a distinctive local error before any HTTP request.
+    config["chatgpt_auth"] = serde_json::json!({
+        "host": uuid::Uuid::new_v4(), "accounts": [{
+            "id":id, "client_id":"issued", "subject":"test",
+            "credentials":{"access_token":"fixture-access","refresh_token":"fixture-refresh",
+                "id_token":"fixture-id","expires_at":0,"earliest_refresh_at":0,"scope":"openid"}
+        }]
+    });
+    fs::write(&path, serde_json::to_vec(&config)?)?;
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_theseus"))
+        .args(["--prompt", "hello", "--config=~/plan.jsonc"])
+        .env("HOME", &home)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Enable ChatGPT plan usage"), "{stderr}");
+    assert!(!stderr.contains("fixture-"));
+    assert!(!home.join(".theseus/config.jsonc").exists());
+    fs::remove_dir_all(home)
+}

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     commands::{SlashCommand, parse_slash_command},
-    common, input,
+    input,
     shell::command_routing::{CommandRoute, classify_command},
 };
 use serde_json::json;
@@ -123,7 +123,7 @@ impl Application {
             Some(SlashCommand::Exit) => self.exit_requested = true,
             Some(SlashCommand::Help) => {
                 self.last_shell_command = None;
-                self.append_text(&common::info::render_info());
+                self.append_text(&self.render_info());
             }
             Some(SlashCommand::Status) => {
                 self.last_shell_command = None;

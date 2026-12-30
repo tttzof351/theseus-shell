@@ -28,11 +28,15 @@ impl AgentConfig {
             });
         }
 
-        let config = super::migration::load(&path)?;
+        Self::load_existing(&path)
+    }
+
+    pub(crate) fn load_existing(path: &Path) -> io::Result<ConfigInit> {
+        let config = super::migration::load(path)?;
 
         Ok(ConfigInit {
             config,
-            path,
+            path: path.to_owned(),
             created: false,
         })
     }
