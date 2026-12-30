@@ -115,6 +115,30 @@ impl Application {
         Ok(())
     }
 
+    fn choose_login(&mut self, account: Option<uuid::Uuid>) -> io::Result<()> {
+        if self.terminal.is_none() {
+            return self.load_models(Some(Action::Login(account, None)));
+        }
+        let suffix = account.map(|id| format!(":{id}")).unwrap_or_default();
+        self.interaction = Interaction::Config(PickerState::new(
+            "Continue with ChatGPT",
+            vec![
+                PickerItem {
+                    id: format!("browser{suffix}"),
+                    label: "1. Sign in with browser".into(),
+                    detail: "This machine".into(),
+                },
+                PickerItem {
+                    id: format!("remote{suffix}"),
+                    label: "2. Sign in on another device".into(),
+                    detail: "QR code or link".into(),
+                },
+            ],
+            false,
+        ));
+        Ok(())
+    }
+
     fn load_models(&mut self, chatgpt: Option<Action>) -> io::Result<()> {
         let (reply, models) = std::sync::mpsc::channel();
         let expect_models = !matches!(chatgpt, Some(Action::Logout(_)));
@@ -152,23 +176,27 @@ impl Application {
                 self.return_to_command_editor();
                 Ok(true)
             }
-            PickerOutcome::Submit(id) if id == "login" => {
-                self.load_models(Some(Action::Login(None)))?;
-                Ok(true)
-            }
-            PickerOutcome::Submit(id) if id.contains(':') => {
-                let (action, id) = id.split_once(':').unwrap();
-                let id = id.parse().map_err(io::Error::other)?;
-                self.load_models(Some(match action {
-                    "use" => Action::Models(id),
-                    "logout" => Action::Logout(id),
-                    "login" => Action::Login(Some(id)),
-                    _ => return Ok(false),
-                }))?;
-                Ok(true)
-            }
             PickerOutcome::Submit(id) if id == "api_key" => {
                 self.interaction = Interaction::Editor(UnifiedEditor::api_key());
+                Ok(true)
+            }
+            PickerOutcome::Submit(id) => {
+                let (action, account) = match id.split_once(':') {
+                    Some((action, id)) => (action, Some(id.parse().map_err(io::Error::other)?)),
+                    None => (id.as_str(), None),
+                };
+                match (action, account) {
+                    ("use", Some(id)) => self.load_models(Some(Action::Models(id)))?,
+                    ("logout", Some(id)) => self.load_models(Some(Action::Logout(id)))?,
+                    ("login", _) => self.choose_login(account)?,
+                    ("browser", _) => self.load_models(Some(Action::Login(account, None)))?,
+                    ("remote", _) => {
+                        let (prompt, channel) = super::chatgpt_login::LoginPrompt::new();
+                        self.load_models(Some(Action::Login(account, Some(channel))))?;
+                        self.interaction = Interaction::ChatGptLogin(Box::new(prompt));
+                    }
+                    _ => return Ok(false),
+                }
                 Ok(true)
             }
             PickerOutcome::Cancel => {

@@ -94,10 +94,19 @@ OpenRouter remains the default. Eligible accounts can use
 without an OpenAI API key or a Codex installation.
 
 1. Run `/config` and select **ChatGPT accounts → Continue with ChatGPT**.
-2. In the browser on the same machine, authorize Theseus Shell to use your plan.
+2. Choose **Sign in with browser** to authorize Theseus Shell on this machine.
    If the browser does not open, follow the local link in the terminal.
+   For a server without a browser, choose **Sign in on another device** instead.
 3. Select a model from the account's catalog. This starts a fresh agent context.
    The selection also applies to subsequent `theseus -p` calls.
+
+For another device, scan the terminal QR code or press **Tab** to show the
+link. Smaller terminals show the link automatically. After signing in, the
+browser may fail to open `http://127.0.0.1:…/auth/callback`. Copy the entire
+address from the address bar, including the query string. Paste it into the
+hidden field in the **original terminal** and press **Enter** within five
+minutes. Keep the link and redirect private. **Esc** or **Ctrl+C** cancels.
+This method needs a way to paste the address back into the terminal.
 
 Under `/config`, **ChatGPT accounts** lets you select a model for a signed-in
 account, sign in again or sign out. **OpenRouter accounts** lets you set the

@@ -284,6 +284,7 @@ pub(super) fn style_interaction_lines(
     palette: &input::ShellHighlightPalette,
 ) {
     match interaction {
+        Interaction::ChatGptLogin(_) => {}
         Interaction::Editor(editor) => {
             let recalled_multiline = editor.history_is_browsing()
                 && matches!(

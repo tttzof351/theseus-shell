@@ -19,6 +19,7 @@ pub use startup::run;
 
 mod ansi;
 mod ansi_decoder;
+mod chatgpt_login;
 mod config_edit;
 mod config_ui;
 mod dispatch;
@@ -43,8 +44,8 @@ mod terminal_motion;
 
 const SHELL_PROMPT: &str = "user> ";
 
-#[derive(Debug, Clone)]
 enum Interaction {
+    ChatGptLogin(Box<chatgpt_login::LoginPrompt>),
     Editor(UnifiedEditor),
     Config(PickerState),
     Models(PickerState, Option<uuid::Uuid>),

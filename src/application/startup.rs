@@ -178,6 +178,7 @@ fn flush_plain_application_transcript(app: &mut Application) -> io::Result<()> {
 fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) -> io::Result<()> {
     while interaction_needs_input(&app.interaction) {
         match &app.interaction {
+            Interaction::ChatGptLogin(_) => unreachable!("remote login requires a terminal"),
             Interaction::Config(picker) => {
                 println!("{}", picker.title);
                 for item in &picker.items {

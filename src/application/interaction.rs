@@ -32,10 +32,11 @@ impl Application {
         }
         if let Some(active) = &self.active_operation {
             if let Event::Key(key) = &event {
-                if is_key_action(key.kind)
-                    && key.code == KeyCode::Char('c')
-                    && key.modifiers.contains(KeyModifiers::CONTROL)
-                {
+                let interrupt =
+                    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+                let cancel_login = key.code == KeyCode::Esc
+                    && matches!(self.interaction, Interaction::ChatGptLogin(_));
+                if is_key_action(key.kind) && (interrupt || cancel_login) {
                     active.cancellation.cancel();
                     return Ok(true);
                 }
@@ -54,6 +55,9 @@ impl Application {
                     self.sync_multiline_draft();
                     return Ok(true);
                 }
+            }
+            if let Interaction::ChatGptLogin(prompt) = &mut self.interaction {
+                return Ok(prompt.input(event));
             }
             if let Event::Paste(text) = &event {
                 if let Interaction::Editor(editor) = &mut self.interaction {
@@ -81,6 +85,7 @@ impl Application {
         }
 
         match &mut self.interaction {
+            Interaction::ChatGptLogin(_) => Ok(false),
             Interaction::Editor(editor) => {
                 let outcome = editor.handle_event(event);
                 self.finish_editor_outcome(outcome)

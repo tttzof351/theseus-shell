@@ -124,8 +124,20 @@ pub(crate) fn accounts() -> io::Result<Vec<AccountLabel>> {
         .collect())
 }
 
+// The login link and callback bypass agent events, history and persistent output.
+pub(crate) enum LoginUpdate {
+    Link(String),
+    Retry,
+    Exchanging,
+}
+
+pub(crate) struct RemoteLogin {
+    pub updates: std::sync::mpsc::Sender<LoginUpdate>,
+    pub redirects: tokio::sync::mpsc::Receiver<String>,
+}
+
 pub(crate) enum Action {
-    Login(Option<Uuid>),
+    Login(Option<Uuid>, Option<RemoteLogin>),
     Models(Uuid),
     Logout(Uuid),
 }
@@ -149,7 +161,7 @@ pub(super) fn run(
 
 async fn configure(action: Action, output: &EventSink) -> io::Result<Option<ModelCatalog>> {
     let id = match action {
-        Action::Login(existing) => login::authorize(existing, output).await?,
+        Action::Login(existing, remote) => login::authorize(existing, remote, output).await?,
         Action::Models(id) => id,
         Action::Logout(id) => {
             tokens::logout(id, output).await?;

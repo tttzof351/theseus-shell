@@ -59,7 +59,10 @@ impl Application {
         if common::cancellation::take_sigint_request() {
             active.cancellation.cancel();
         }
-        let mut changed = false;
+        let mut changed = match &mut self.interaction {
+            Interaction::ChatGptLogin(prompt) => prompt.poll(),
+            _ => false,
+        };
         let mut output_bytes = 0;
         for _ in 0..64 {
             match active.events.try_recv() {
@@ -141,6 +144,9 @@ impl Application {
             }
         });
         let active = self.active_operation.take().unwrap();
+        if matches!(self.interaction, Interaction::ChatGptLogin(_)) {
+            self.return_to_command_editor();
+        }
         if let Some(logger) = completion.logger {
             self.logger = logger;
         }

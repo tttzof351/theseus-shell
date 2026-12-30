@@ -51,6 +51,7 @@ impl Application {
         }
         let base = self.screen_cache.lines.len();
         let (mut active_lines, cursor, cursor_visible) = match &mut self.interaction {
+            Interaction::ChatGptLogin(prompt) => prompt.render(terminal_size),
             Interaction::Editor(editor) => {
                 let (lines, cursor) = editor.render_lines();
                 (lines, cursor, !editor.history_is_browsing())

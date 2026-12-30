@@ -31,7 +31,7 @@ struct Pending {
 }
 
 impl Pending {
-    fn url(&self, host: Uuid, existing: Option<&Account>) -> Url {
+    fn url(&self, host: Uuid, existing: Option<&Account>, local_browser: bool) -> Url {
         let mut url = Url::parse("https://auth.openai.com/api/accounts/authorize").unwrap();
         let challenge =
             URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, self.verifier.as_bytes()));
@@ -49,8 +49,11 @@ impl Pending {
         ]);
         if let Some(account) = existing {
             if let Some(c) = &account.credentials {
-                url.query_pairs_mut()
-                    .append_pair("id_token_hint", &c.id_token);
+                // Only a local browser redirect may carry the saved ID token.
+                if local_browser {
+                    url.query_pairs_mut()
+                        .append_pair("id_token_hint", &c.id_token);
+                }
                 if !c.enabled() {
                     url.query_pairs_mut().append_pair("prompt", "consent");
                 }
@@ -60,6 +63,29 @@ impl Pending {
                 .append_pair("agent_name_hint", "Theseus Shell");
         }
         url
+    }
+
+    async fn pasted_callback(&self, remote: &mut RemoteLogin) -> io::Result<(String, String)> {
+        while let Some(text) = remote.redirects.recv().await {
+            let text = text.trim();
+            // Check the exact loopback destination before URL normalization.
+            if text.len() <= 16384
+                && !text.chars().any(char::is_control)
+                && text
+                    .strip_prefix(&self.redirect)
+                    .is_some_and(|query| query.starts_with('?'))
+                && let Ok(url) = Url::parse(text)
+                && url.fragment().is_none()
+            {
+                match self.callback(&url) {
+                    Ok(result) => return Ok(result),
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(e),
+                    Err(_) => {}
+                }
+            }
+            remote.update(LoginUpdate::Retry)?;
+        }
+        Err(io::ErrorKind::Interrupted.into())
     }
 
     fn callback(&self, url: &Url) -> io::Result<(String, String)> {
@@ -76,7 +102,10 @@ impl Pending {
             return Err(invalid());
         }
         if get("error").is_some() {
-            return Err(io::Error::other("ChatGPT sign-in declined or cancelled"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "ChatGPT sign-in declined or cancelled",
+            ));
         }
         let client = get("client_id")
             .or(self.client_id.as_deref())
@@ -128,6 +157,14 @@ fn verify(token: &str, keys: JwkSet, client_id: &str, nonce: &str) -> io::Result
     Ok(identity)
 }
 
+impl RemoteLogin {
+    fn update(&self, update: LoginUpdate) -> io::Result<()> {
+        self.updates
+            .send(update)
+            .map_err(|_| io::ErrorKind::Interrupted.into())
+    }
+}
+
 // A one-time local link keeps the ID token hint out of shell output, logs
 // and process arguments. Only the system browser receives the redirect.
 async fn browser(
@@ -159,6 +196,15 @@ async fn browser(
             let _ = child.wait().await;
         });
     }
+    listen(listener, pending, Some((&start, &authorize))).await
+}
+
+async fn listen(
+    listener: TcpListener,
+    pending: &Pending,
+    local: Option<(&str, &Url)>,
+) -> io::Result<(String, String)> {
+    let origin = format!("http://{}", listener.local_addr()?);
     loop {
         let (mut socket, _) = listener.accept().await?;
         let mut line = String::new();
@@ -188,7 +234,9 @@ async fn browser(
             continue;
         };
         let mut result = None;
-        let reply = if path == start {
+        let reply = if let Some((start, authorize)) = local
+            && path == start
+        {
             format!("302 Found\r\nLocation: {authorize}\r\n\r\n")
         } else if path.starts_with("/auth/callback?")
             && let Ok(url) = Url::parse(&format!("{origin}{path}"))
@@ -221,7 +269,11 @@ async fn browser(
     }
 }
 
-pub(super) async fn authorize(existing: Option<Uuid>, output: &EventSink) -> io::Result<Uuid> {
+pub(super) async fn authorize(
+    existing: Option<Uuid>,
+    remote: Option<RemoteLogin>,
+    output: &EventSink,
+) -> io::Result<Uuid> {
     let path = default_config_path()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let (pending, url, host) = {
@@ -238,13 +290,22 @@ pub(super) async fn authorize(existing: Option<Uuid>, output: &EventSink) -> io:
             redirect: format!("http://{}/auth/callback", listener.local_addr()?),
             client_id: account.as_ref().map(|a| a.client_id.clone()),
         };
-        let url = pending.url(host, account.as_deref());
+        let url = pending.url(host, account.as_deref(), remote.is_none());
         (pending, url, host)
     };
-    let (code, client_id) = timeout(
-        Duration::from_secs(300),
-        browser(listener, &pending, url, output),
-    )
+    let (code, client_id) = timeout(Duration::from_secs(300), async {
+        if let Some(mut remote) = remote {
+            remote.update(LoginUpdate::Link(url.into()))?;
+            let result = tokio::select! {
+                pasted = pending.pasted_callback(&mut remote) => pasted,
+                callback = listen(listener, &pending, None) => callback,
+            }?;
+            remote.update(LoginUpdate::Exchanging)?;
+            Ok(result)
+        } else {
+            browser(listener, &pending, url, output).await
+        }
+    })
     .await
     .map_err(|_| io::Error::other("ChatGPT sign-in timed out"))??;
     let client = client(Duration::from_secs(10))?;
@@ -334,7 +395,7 @@ mod tests {
             client_id: None,
         };
         let host = Uuid::new_v4();
-        let url = pending.url(host, None);
+        let url = pending.url(host, None, true);
         let fields: std::collections::HashMap<_, _> = url.query_pairs().collect();
         assert_eq!(fields["client_id"], DYNAMIC);
         assert_eq!(fields["ext_agent_host_id"], format!("urn:uuid:{host}"));
@@ -370,6 +431,94 @@ mod tests {
             pending
                 .callback(&callback(&format!("{code}&client_id=other")))
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn chatgpt_remote_login_rejects_unrelated_redirects_and_accepts_retry() {
+        let pending = Pending {
+            state: "valid".into(),
+            nonce: random().unwrap(),
+            verifier: random().unwrap(),
+            redirect: "http://127.0.0.1:1455/auth/callback".into(),
+            client_id: None,
+        };
+        let (updates, events) = std::sync::mpsc::channel();
+        let (submit, redirects) = tokio::sync::mpsc::channel(16);
+        let mut remote = RemoteLogin { updates, redirects };
+        let url = format!(
+            "{}?state=valid&code=one-time&client_id=issued",
+            pending.redirect
+        );
+        let invalid = [
+            "not a URL".into(),
+            url.replace("127.0.0.1", "example.org"),
+            url.replace("1455", "1456"),
+            url.replace("callback", "other"),
+            url.replace("valid", "unrelated"),
+            format!("{url}&code=duplicate"),
+            format!("{url}#fragment"),
+            format!("{url}&iss=https://example.org"),
+        ];
+        let count = invalid.len();
+        for bad in invalid {
+            submit.try_send(bad).unwrap();
+        }
+        submit.try_send(url).unwrap();
+        submit
+            .try_send(format!(
+                "{}?state=valid&error=access_denied",
+                pending.redirect
+            ))
+            .unwrap();
+        drop(submit);
+        assert_eq!(
+            pending.pasted_callback(&mut remote).await.unwrap(),
+            ("one-time".into(), "issued".into())
+        );
+        assert_eq!(
+            events
+                .try_iter()
+                .filter(|e| matches!(e, LoginUpdate::Retry))
+                .count(),
+            count
+        );
+        assert_eq!(
+            pending
+                .pasted_callback(&mut remote)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn chatgpt_remote_login_omits_stored_tokens_on_reauthorization() {
+        let account: Account = serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "client_id": "issued", "subject": "user",
+            "credentials": { "access_token": "SECRET_access", "refresh_token": "SECRET_refresh",
+                "id_token": "SECRET_id", "expires_at": 1, "scope": "openid", "earliest_refresh_at": 0 }
+        })).unwrap();
+        let pending = Pending {
+            state: random().unwrap(),
+            nonce: random().unwrap(),
+            verifier: random().unwrap(),
+            redirect: "http://127.0.0.1:1455/auth/callback".into(),
+            client_id: Some(account.client_id.clone()),
+        };
+        let host = Uuid::new_v4();
+        let url = pending.url(host, Some(&account), false);
+        assert!(!url.as_str().contains("SECRET_"));
+        assert!(!url.as_str().contains("id_token_hint"));
+        assert!(!url.as_str().contains(&pending.verifier));
+        assert!(url.as_str().contains("client_id=issued"));
+        assert!(url.as_str().contains("prompt=consent"));
+        assert!(
+            pending
+                .url(host, Some(&account), true)
+                .as_str()
+                .contains("id_token_hint=SECRET_id")
         );
     }
 

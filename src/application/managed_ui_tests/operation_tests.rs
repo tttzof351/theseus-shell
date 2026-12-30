@@ -434,3 +434,53 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
     assert_eq!(settings.chatgpt.account, Some(id));
     assert_eq!(settings.chatgpt.model.as_deref(), Some("plan-model"));
 }
+
+#[test]
+fn chatgpt_remote_login_masks_paste_retries_and_cancels_without_history() {
+    let mut ui = UiPty::start();
+    ui.command("finish", "");
+    ui.wait(|screen| !screen.contents().contains("Fixture waiting"));
+    ui.resize(28, 90);
+    ui.write("/config\r\x1b[B\r\r");
+    ui.wait(|screen| screen.contents().contains("Sign in on another device"));
+    ui.write("\x1b[B\r");
+    ui.wait(|screen| {
+        let text = screen.contents();
+        text.contains("https://auth.openai.com/api/accounts/authorize?")
+            && text.contains("QR needs")
+            && text.contains("Redirect URL (hidden)")
+    });
+    ui.resize(74, 140);
+    ui.wait(|screen| {
+        let text = screen.contents();
+        text.contains("Tab for link") && text.contains('█') && !text.contains("auth.openai.com")
+    });
+    ui.write("\t");
+    ui.wait(|screen| screen.contents().contains("Tab for QR"));
+    ui.write("\x1b[200~http://127.0.0.1:1/auth/callback?code=SECRET_CALLBACK\r\n\x1b[201~");
+    ui.wait(|screen| screen.contents().contains("********"));
+    assert!(!ui.history().join("").contains("SECRET_CALLBACK"));
+    ui.write("\r");
+    ui.wait(|screen| screen.contents().contains("Invalid redirect URL"));
+    ui.write("SECRET_TYPED");
+    ui.wait(|screen| screen.contents().contains("********"));
+    ui.write("\x03");
+    ui.wait(|screen| {
+        !screen.contents().contains("Redirect URL") && screen.contents().contains("fixture ")
+    });
+    ui.write("AFTER_CANCEL");
+    ui.wait(|screen| screen.contents().contains("AFTER_CANCEL"));
+    let history = ui.history().join("");
+    let config_dir = ui.directory.join(".theseus");
+    let commands = fs::read_to_string(config_dir.join("persist/history_command_v2.json")).unwrap();
+    let logs = fs::read_dir(config_dir.join("logs"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
+        .map(|entry| fs::read_to_string(entry.path()).unwrap())
+        .collect::<String>();
+    for text in [&history, &commands, &logs] {
+        assert!(!text.contains("SECRET_"));
+        assert!(!text.contains("code_challenge="));
+    }
+}
