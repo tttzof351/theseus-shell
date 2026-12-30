@@ -124,6 +124,10 @@ Open `/config` → **WebSearch** and paste a [Tavily API key](https://app.tavily
 The next request can use both tools with either OpenRouter or ChatGPT.
 Leave the key blank and press Enter to disable them. Esc cancels the edit.
 
+Run `/status` to check the **web search** row. It shows `enabled (Tavily)`
+when a key is configured and `disabled` otherwise. This check runs locally
+without contacting Tavily or displaying the key.
+
 - `web_search` uses [Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search)
   to return titles, links and snippets. The default is five results.
 - `web_extract` uses [Tavily Extract](https://docs.tavily.com/documentation/api-reference/endpoint/extract)

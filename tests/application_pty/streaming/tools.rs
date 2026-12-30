@@ -288,6 +288,23 @@ fn web_search_config_updates_live_tools_without_leaking_keys_or_resetting_chat()
                 if enabled { "tvly-fixture-secret" } else { "" }
             );
         }
+        ui.app.write("/status\r")?;
+        let expected = if enabled {
+            "enabled (Tavily)"
+        } else {
+            "disabled"
+        };
+        ui.wait(|s| {
+            s.rows(0, s.size().1)
+                .any(|row| row.contains("web search") && row.contains(expected))
+        })?;
+        if step > 0 {
+            ui.xterm_checkpoint(if enabled {
+                "status-enabled"
+            } else {
+                "status-disabled"
+            });
+        }
         ui.app.write("/ask fixture\r")?;
         let request = ui.server.request()?;
         let names: Vec<_> = request["tools"]

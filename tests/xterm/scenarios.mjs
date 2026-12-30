@@ -15,6 +15,13 @@ export const scenarios = {
       screenContains: ['https://app.tavily.com/', 'Tavily API key: ****'],
       normalExcludes: ['tvly-fixture-secret'],
     },
+    'status-enabled': {
+      screenContains: ['web search', 'enabled (Tavily)'],
+    },
+    'status-disabled': {
+      screenContains: ['web search', 'disabled'],
+      screenExcludes: ['enabled (Tavily)'],
+    },
     final: {
       normalOnce: ['WEB_TURN_0', 'WebSearch enabled', 'WEB_TURN_1', 'WebSearch disabled', 'WEB_TURN_2'],
       normalExcludes: ['tvly-fixture-secret', 'mcp_discover'],

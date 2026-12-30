@@ -108,6 +108,11 @@ impl Agent {
                 masked_api_key(self.header.get("Authorization").map(String::as_str)),
             )
         };
+        let web_search = if self.web_search.api_key().is_some() {
+            "enabled (Tavily)"
+        } else {
+            "disabled"
+        };
 
         let mut status = dedent(format!(
             r#"
@@ -116,6 +121,7 @@ impl Agent {
             | --- | ---: |
             | **model** | {} |
             | **{auth_label}** | {auth_value} |
+            | **web search** | {web_search} |
             | **messages** | {} |
             | **llm calls** | {} |
             | **context tokens** | {} |
@@ -389,6 +395,21 @@ mod tests {
         let status = agent.status_text();
 
         assert!(status.contains("| **api key** | none |"));
+    }
+
+    #[test]
+    fn web_search_status_reflects_configuration_without_exposing_the_key() {
+        for (key, expected) in [
+            ("", "disabled"),
+            ("  ", "disabled"),
+            ("tvly-test-secret", "enabled (Tavily)"),
+        ] {
+            let mut config = AgentConfig::default_empty();
+            config.web_search.tavily_api_key = key.into();
+            let status = Agent::new(config).status_text();
+            assert!(status.contains(&format!("| **web search** | {expected} |")));
+            assert!(!status.contains("tvly-test-secret"));
+        }
     }
 
     #[test]
