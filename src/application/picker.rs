@@ -1,4 +1,4 @@
-//! Searchable selection lists used by configuration, skills and resume.
+//! Searchable selection lists used by history, configuration, skills and resume.
 
 use super::ansi::{char_len, is_plain_text_key};
 use crate::terminal_renderer::{CellStyle, RenderLine, VirtualCursor, display_width};
@@ -22,6 +22,7 @@ pub(super) struct PickerState {
     page_size: usize,
     wrap_details: bool,
     custom_id: bool,
+    history_terms: Option<Vec<String>>,
 }
 
 impl PickerState {
@@ -37,7 +38,15 @@ impl PickerState {
             page_size: 10,
             wrap_details: false,
             custom_id: false,
+            history_terms: None,
         }
+    }
+
+    pub(super) fn with_history(mut self, terms: Vec<String>, query: &str) -> Self {
+        self.history_terms = Some(terms);
+        self.query = query.replace(char::is_control, " ");
+        self.refresh();
+        self
     }
 
     pub(super) fn with_custom_id(mut self, enabled: bool) -> Self {
@@ -88,6 +97,11 @@ impl PickerState {
     }
 
     pub(super) fn refresh(&mut self) {
+        if let Some(terms) = &self.history_terms {
+            self.filtered = super::history::search::matches(terms, &self.query);
+            self.selected = 0;
+            return;
+        }
         let terms = self
             .query
             .split_whitespace()
@@ -114,6 +128,17 @@ impl PickerState {
             return PickerOutcome::Cancel;
         }
         match key.code {
+            KeyCode::Char('r')
+                if self.history_terms.is_some() && key.modifiers == KeyModifiers::CONTROL =>
+            {
+                self.move_by(1)
+            }
+            KeyCode::Char('u')
+                if self.history_terms.is_some() && key.modifiers == KeyModifiers::CONTROL =>
+            {
+                self.query.clear();
+                self.refresh();
+            }
             KeyCode::Up => self.move_by(-1),
             KeyCode::Down => self.move_by(1),
             KeyCode::PageUp => self.move_by(-(self.page_size as isize)),
@@ -153,10 +178,23 @@ impl PickerState {
             } else {
                 "Search: "
             };
-            lines.push(RenderLine::new(
-                prompt,
-                truncate_for_width(&self.query, width.saturating_sub(char_len(prompt))),
-            ));
+            let available = width.saturating_sub(char_len(prompt));
+            let query = if self.history_terms.is_some() {
+                // Keep newly typed characters visible for long and multiline drafts.
+                let mut remaining = available;
+                let mut start = self.query.len();
+                for (offset, ch) in self.query.char_indices().rev() {
+                    let Some(rest) = remaining.checked_sub(display_width(ch)) else {
+                        break;
+                    };
+                    remaining = rest;
+                    start = offset;
+                }
+                self.query[start..].to_owned()
+            } else {
+                truncate_for_width(&self.query, available)
+            };
+            lines.push(RenderLine::new(prompt, query));
         }
         let capacity = viewport_rows.max(1);
         if self.filtered.is_empty() {
@@ -204,7 +242,12 @@ impl PickerState {
                 )));
             }
         }
-        lines.push(RenderLine::plain("Enter: select · Esc/Ctrl+C: cancel"));
+        let footer = if self.history_terms.is_some() {
+            "Enter: insert · Esc/Ctrl+C: cancel"
+        } else {
+            "Enter: select · Esc/Ctrl+C: cancel"
+        };
+        lines.push(RenderLine::plain(truncate_for_width(footer, width)));
         // The virtual cursor doubles as the viewport anchor. Keep it on the
         // last picker row so a picker opened near the bottom of a long
         // transcript remains fully visible.

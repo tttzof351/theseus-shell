@@ -248,6 +248,15 @@ impl Store {
         Ok(())
     }
 
+    // Ctrl+R gets its own newest-first snapshot, independent of the arrow-key limit.
+    pub fn search_entries(&self) -> rusqlite::Result<Vec<HistoryEntry>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT command,kind,mode FROM history WHERE owner_pid IS NULL
+             GROUP BY command,kind,mode ORDER BY MAX(id) DESC",
+        )?;
+        statement.query_map([], history_entry)?.collect()
+    }
+
     pub fn snapshot(&self, cwd: Option<&Path>) -> rusqlite::Result<Snapshot> {
         let mut statement = self.db.prepare_cached(
             "SELECT command,kind,mode,MAX(id), MAX(CASE WHEN draft=0 AND cwd=?1 THEN 1 ELSE 0 END),
@@ -259,11 +268,7 @@ impl Store {
         let mut entries = Vec::new();
         let mut ranked = Vec::new();
         while let Some(row) = rows.next()? {
-            let entry = HistoryEntry {
-                text: row.get(0)?,
-                kind: parse(row, 1)?,
-                mode: parse(row, 2)?,
-            };
+            let entry = history_entry(row)?;
             if entry.kind == HistoryKind::Shell
                 && entry.mode == HistoryMode::SingleLine
                 && !entry.text.contains(char::is_control)
@@ -285,6 +290,14 @@ impl Store {
             suggestions: ranked.into_iter().map(|(_, _, _, text)| text).collect(),
         })
     }
+}
+
+fn history_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
+    Ok(HistoryEntry {
+        text: row.get(0)?,
+        kind: parse(row, 1)?,
+        mode: parse(row, 2)?,
+    })
 }
 
 // Keep enum names identical to the legacy serde representation.

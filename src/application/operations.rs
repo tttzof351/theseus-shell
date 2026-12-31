@@ -1,6 +1,6 @@
 //! Agent operation lifecycle, backend events and completion acknowledgement.
 use super::{
-    Application, CommandRecord, Interaction,
+    Application, Interaction,
     ansi::{style_prompt, terminal_styled_text},
     config_ui::ConfigCompletion,
     plain,
@@ -33,20 +33,13 @@ impl Application {
             logger: Some(self.logger.clone()),
             ..AgentRunContext::default()
         };
-        self.start_operation(
-            Operation::Run {
-                prompt: prompt.into(),
-                context: Box::new(context),
-            },
-            prompt.into(),
-        )
+        self.start_operation(Operation::Run {
+            prompt: prompt.into(),
+            context: Box::new(context),
+        })
     }
 
-    pub(super) fn start_operation(
-        &mut self,
-        operation: Operation,
-        input: String,
-    ) -> io::Result<()> {
+    pub(super) fn start_operation(&mut self, operation: Operation) -> io::Result<()> {
         if self.active_operation.is_some() {
             return Err(io::Error::other("an operation is already running"));
         }
@@ -59,7 +52,7 @@ impl Application {
         ) {
             self.skill_preview.pending = None;
         }
-        let active = self.agent.start(operation, input)?;
+        let active = self.agent.start(operation)?;
         self.document.start_operation(active.id);
         self.active_operation = Some(active);
         Ok(())
@@ -164,7 +157,7 @@ impl Application {
                 }
             }
         });
-        let active = self.active_operation.take().unwrap();
+        self.active_operation = None;
         if matches!(self.interaction, Interaction::ChatGptLogin(_)) {
             self.return_to_command_editor();
         }
@@ -191,7 +184,7 @@ impl Application {
         }
         let outcome = completion.outcome.clone();
         let interrupted = outcome == common::events::Outcome::Cancelled;
-        let (output, status_code) = match completion.result {
+        let status_code = match completion.result {
             Ok(text) => {
                 if interrupted {
                     if self.plain.is_some() {
@@ -200,7 +193,7 @@ impl Application {
                         self.append_text(&text);
                     }
                 }
-                (text, if interrupted { 130 } else { 0 })
+                if interrupted { 130 } else { 0 }
             }
             Err(error) => {
                 let text = format!("agent: {error}\n");
@@ -209,7 +202,7 @@ impl Application {
                 } else {
                     self.append_text(&text);
                 }
-                (text, if interrupted { 130 } else { 1 })
+                if interrupted { 130 } else { 1 }
             }
         };
         self.history.finish(Some(status_code));
@@ -217,11 +210,6 @@ impl Application {
         if self.layout_worker.is_some() && outcome != common::events::Outcome::Completed {
             self.layout_feedback = Some((self.document.version(), outcome));
         }
-        self.command_records.push(CommandRecord {
-            input: active.input.clone(),
-            output,
-            status_code: Some(status_code),
-        });
         if let Some(skills) = skills {
             self.show_skills(skills);
             return Ok(true);
@@ -257,7 +245,7 @@ impl Application {
         let init = AgentConfig::load_or_create_at(self.config_path.clone())?;
         self.config = init.config;
         self.logger = AppLogger::start_session()?;
-        self.apply_configuration("Agent context has been reset.\n".into(), "/reset")?;
+        self.apply_configuration("Agent context has been reset.\n".into())?;
         if self.terminal.is_some() {
             self.refresh_skill_preview();
         }
@@ -265,7 +253,7 @@ impl Application {
     }
 
     pub(super) fn compact_agent(&mut self) -> io::Result<()> {
-        self.start_operation(Operation::Compact, "/compact".into())
+        self.start_operation(Operation::Compact)
     }
 }
 

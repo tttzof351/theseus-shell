@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) mod search;
 mod store;
 use store::{Snapshot, Store};
 
@@ -33,6 +34,16 @@ pub(super) struct HistoryEntry {
     pub(super) text: String,
     pub(super) kind: HistoryKind,
     pub(super) mode: HistoryMode,
+}
+
+impl HistoryEntry {
+    pub(super) fn editor_text(&self, mode: EditorMode) -> std::borrow::Cow<'_, str> {
+        if mode == EditorMode::Command && self.mode == HistoryMode::SingleLineAsk {
+            format!("/ask {}", self.text).into()
+        } else {
+            self.text.as_str().into()
+        }
+    }
 }
 
 pub(super) struct History {
@@ -151,30 +162,6 @@ impl Application {
             .access(|store| store.record(&entry, self.working_dir.as_deref()));
         self.history.draft = None;
         self.history.remember(entry);
-    }
-
-    pub(super) fn formatted_history(&self) -> String {
-        if self.command_records.is_empty() {
-            return String::new();
-        }
-        self.command_records
-            .iter()
-            .enumerate()
-            .map(|(index, record)| {
-                let status = record
-                    .status_code
-                    .map_or_else(|| "signal".to_string(), |code| code.to_string());
-                format!(
-                    "{}  {}  [status: {}]\noutput:\n{}",
-                    index + 1,
-                    record.input,
-                    status,
-                    record.output
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n"
     }
 }
 

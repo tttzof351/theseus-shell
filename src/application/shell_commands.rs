@@ -1,6 +1,6 @@
 //! Shell execution through the terminal lease and adoption of its output.
 use super::{
-    Application, CommandRecord, ShellPresentation,
+    Application, ShellPresentation,
     ansi::{ansi_render_lines, primary_screen_output, suffix_after_last_display_clear},
     terminal,
 };
@@ -145,11 +145,6 @@ impl Application {
                 MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES,
                 common::text::TruncatePosition::End,
             ),
-        });
-        self.command_records.push(CommandRecord {
-            input: command.to_string(),
-            output: text,
-            status_code: output.status_code,
         });
         Ok(display.map(|display| ShellPresentation { display, published }))
     }

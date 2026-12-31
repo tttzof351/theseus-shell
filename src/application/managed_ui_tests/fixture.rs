@@ -100,7 +100,6 @@ fn install_channel_fault(
         finished: false,
         output_error: None,
         started: Instant::now(),
-        input: "/ask channel fault".into(),
     });
     thread::spawn(move || {
         output.emit(OutputEvent::Started).unwrap();

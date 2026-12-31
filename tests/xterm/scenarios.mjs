@@ -12,6 +12,32 @@ const tablePreview = i => ({
 const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
 
 export const scenarios = {
+  'history-search': {
+    menu: {
+      screenContains: ['Search: echo SE', 'Enter: insert'],
+      bold: ['> [shell] echo SEARCH_TWO'],
+      historyExcludes: ['[shell]'],
+    },
+    cancelled: {
+      cursorAfter: 'tester theseus-shell> echo S',
+      screenContains: ['> echo SE'],
+      normalExcludes: ['Command history', '[shell]', 'No matches'],
+    },
+    selected: {
+      screenContains: ['Search: SEARCH'],
+      bold: ['> [shell] echo SEARCH_ONE'],
+      historyExcludes: ['[shell]'],
+    },
+    inserted: {
+      cursorAfter: 'tester theseus-shell> echo SEARCH_ONE',
+      normalExcludes: ['Command history', '[shell]', 'Enter: insert'],
+    },
+    done: {
+      cursorAfter: 'tester theseus-shell> ',
+      screenContains: ['> echo SEARCH_ONE_EDIT\nSEARCH_ONE_EDIT'],
+      normalExcludes: ['Command history', '[shell]', 'Enter: insert'],
+    },
+  },
   'inline-suggestion': {
     preview: {
       cursorAfter: 'tester theseus-shell> echo FI',

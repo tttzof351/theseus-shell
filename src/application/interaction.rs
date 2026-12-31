@@ -40,6 +40,14 @@ impl Application {
             Event::Paste(_) => self.cancel_pending_completion(),
             _ => {}
         }
+        if let Event::Key(key) = &event
+            && is_key_action(key.kind)
+            && key.code == KeyCode::Char('r')
+            && key.modifiers == KeyModifiers::CONTROL
+            && matches!(self.interaction, Interaction::Editor(_))
+        {
+            return Ok(self.open_history_search(None));
+        }
         // Keep the snapshot fixed while the user navigates it.
         if matches!(&event, Event::Key(key) if is_key_action(key.kind) && key.code==KeyCode::Up)
             && let Interaction::Editor(editor) = &mut self.interaction
@@ -91,6 +99,14 @@ impl Application {
         let Event::Key(key) = &event else {
             let outcome = match &mut self.interaction {
                 Interaction::Editor(editor) => Some(editor.handle_event(event)),
+                Interaction::History(picker, _) => {
+                    if let Event::Paste(text) = &event {
+                        picker.query.push_str(&text.replace(char::is_control, " "));
+                        picker.refresh();
+                        return Ok(true);
+                    }
+                    None
+                }
                 Interaction::Models(picker, _) => {
                     if let Event::Paste(text) = &event {
                         picker
@@ -118,6 +134,15 @@ impl Application {
                 let outcome = editor.handle_event(event);
                 self.finish_editor_outcome(outcome)
             }
+            Interaction::History(picker, _) => {
+                use super::picker::PickerOutcome;
+                match picker.handle_key(*key) {
+                    PickerOutcome::Submit(id) => self.close_history_search(id.parse().ok()),
+                    PickerOutcome::Cancel => self.close_history_search(None),
+                    PickerOutcome::Changed => Ok(true),
+                    PickerOutcome::Unchanged => Ok(false),
+                }
+            }
             Interaction::Config(picker, _) => {
                 let outcome = picker.handle_key(*key);
                 self.finish_config_picker(outcome)
@@ -137,7 +162,7 @@ impl Application {
         }
     }
 
-    fn finish_editor_outcome(&mut self, outcome: EditorOutcome) -> io::Result<bool> {
+    pub(super) fn finish_editor_outcome(&mut self, outcome: EditorOutcome) -> io::Result<bool> {
         match outcome {
             EditorOutcome::Submit(submission) => {
                 let submission_kind = submission.kind;

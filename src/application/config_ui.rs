@@ -363,7 +363,7 @@ impl Application {
     ) -> io::Result<()> {
         let (reply, models) = std::sync::mpsc::channel();
         let operation = operation(reply);
-        self.start_operation(operation, "/config".into())?;
+        self.start_operation(operation)?;
         self.pending_models = expect_models.then_some(models);
         if !matches!(self.interaction, Interaction::Editor(_)) {
             self.return_to_command_editor();
@@ -602,17 +602,14 @@ impl Application {
         let settings = &self.config.llm_request_settings;
         if let Some((kind, provider, authorization)) = key {
             let configured = self.key_configured(kind);
-            self.start_operation(
-                Operation::UpdateAuthorization {
-                    provider,
-                    authorization: if configured {
-                        authorization
-                    } else {
-                        String::new()
-                    },
+            self.start_operation(Operation::UpdateAuthorization {
+                provider,
+                authorization: if configured {
+                    authorization
+                } else {
+                    String::new()
                 },
-                "/config".into(),
-            )?;
+            })?;
             self.pending_config_confirmation = Some(if configured {
                 ConfigCompletion::SelectModel(kind)
             } else {
@@ -621,10 +618,7 @@ impl Application {
             return Ok(());
         }
         if web_only {
-            self.start_operation(
-                Operation::WebSearch(self.config.web_search.clone()),
-                "/config".into(),
-            )?;
+            self.start_operation(Operation::WebSearch(self.config.web_search.clone()))?;
             let status = if self.config.web_search.api_key().is_some() {
                 "enabled"
             } else {
@@ -642,7 +636,7 @@ impl Application {
         );
         if changed {
             self.logger = AppLogger::start_session()?;
-            self.apply_configuration(confirmation, "/config")?;
+            self.apply_configuration(confirmation)?;
         } else {
             self.append_text(&confirmation);
             self.finish_pending_command_log();
@@ -650,18 +644,11 @@ impl Application {
         Ok(())
     }
 
-    pub(super) fn apply_configuration(
-        &mut self,
-        confirmation: String,
-        command: &str,
-    ) -> io::Result<()> {
-        self.start_operation(
-            crate::agent::worker::Operation::Configure {
-                config: Box::new(self.config.clone()),
-                logger: self.logger.clone(),
-            },
-            command.into(),
-        )?;
+    pub(super) fn apply_configuration(&mut self, confirmation: String) -> io::Result<()> {
+        self.start_operation(crate::agent::worker::Operation::Configure {
+            config: Box::new(self.config.clone()),
+            logger: self.logger.clone(),
+        })?;
         self.pending_config_confirmation = Some(ConfigCompletion::Message(confirmation));
         Ok(())
     }

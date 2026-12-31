@@ -82,6 +82,17 @@ pub(super) struct UnifiedEditor {
     pub(super) completion: Option<Box<completion::Menu>>,
 }
 
+impl EditorMode {
+    pub(super) fn accepts_history(self, kind: HistoryKind) -> bool {
+        match self {
+            Self::Command => true,
+            Self::Ask => kind == HistoryKind::Agent,
+            Self::Shell => kind == HistoryKind::Shell,
+            Self::ApiKey(_) => false,
+        }
+    }
+}
+
 impl UnifiedEditor {
     pub(super) fn command(prompt: String, history: &[HistoryEntry]) -> Self {
         Self::new(EditorMode::Command, prompt, "· ", history)
@@ -139,12 +150,7 @@ impl UnifiedEditor {
         self.history_indices = history
             .iter()
             .enumerate()
-            .filter(|(_, entry)| match self.mode {
-                EditorMode::Command => true,
-                EditorMode::Ask => entry.kind == HistoryKind::Agent,
-                EditorMode::Shell => entry.kind == HistoryKind::Shell,
-                EditorMode::ApiKey(_) => false,
-            })
+            .filter(|(_, entry)| self.mode.accepts_history(entry.kind))
             .map(|(index, _)| index)
             .collect();
     }
@@ -509,12 +515,7 @@ impl UnifiedEditor {
         else {
             return;
         };
-        let text = if self.mode == EditorMode::Command && entry.mode == HistoryMode::SingleLineAsk {
-            format!("/ask {}", entry.text)
-        } else {
-            entry.text.clone()
-        };
-        self.buffer.replace_with(&text);
+        self.buffer.replace_with(&entry.editor_text(self.mode));
         self.history_position = Some(position);
         self.recalled_mode = Some(entry.mode);
         self.completion = None;

@@ -45,13 +45,10 @@ impl Application {
             return Ok(());
         }
         let (reply, rx) = mpsc::channel();
-        self.start_operation(
-            Operation::ListSkills {
-                dir: self.working_dir.clone(),
-                reply,
-            },
-            "/skills".into(),
-        )?;
+        self.start_operation(Operation::ListSkills {
+            dir: self.working_dir.clone(),
+            reply,
+        })?;
         self.pending_skills = Some(rx);
         Ok(())
     }
@@ -84,13 +81,10 @@ impl Application {
                 if let Interaction::Skills(_, skills) = &self.interaction
                     && let Some(skill) = skills.iter().find(|s| s.entry.name == id)
                 {
-                    self.start_operation(
-                        Operation::ActivateSkill {
-                            dir: self.working_dir.clone(),
-                            skill: skill.clone(),
-                        },
-                        "/skills".into(),
-                    )?;
+                    self.start_operation(Operation::ActivateSkill {
+                        dir: self.working_dir.clone(),
+                        skill: skill.clone(),
+                    })?;
                 }
             }
             PickerOutcome::Cancel => self.finish_pending_command_log(),

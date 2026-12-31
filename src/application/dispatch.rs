@@ -48,6 +48,10 @@ impl Application {
     }
 
     pub(super) fn execute_command(&mut self, input: &str) -> io::Result<()> {
+        // Search terms are transient editor input. Do not record or log them.
+        if parse_slash_command(input) == Some(SlashCommand::History) {
+            return self.execute_command_inner(input);
+        }
         let _ = self.logger.event(
             "info",
             "command_start",
@@ -119,7 +123,7 @@ impl Application {
             }
             Some(SlashCommand::Mcp) => {
                 self.last_shell_command = None;
-                self.start_operation(crate::agent::worker::Operation::Mcp, "/mcp".into())?;
+                self.start_operation(crate::agent::worker::Operation::Mcp)?;
             }
             Some(SlashCommand::Reset) => {
                 self.last_shell_command = None;
@@ -180,8 +184,9 @@ impl Application {
                 self.run_shell(rest)?;
             }
             Some(SlashCommand::History) => {
-                self.last_shell_command = None;
-                self.append_text(&self.formatted_history());
+                self.return_to_command_editor();
+                self.open_history_search(Some(trimmed["/history".len()..].trim()));
+                return Ok(());
             }
             None if trimmed == "exit" => self.exit_requested = true,
             None if self

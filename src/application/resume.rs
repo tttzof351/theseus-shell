@@ -55,10 +55,7 @@ impl Application {
                     _ => None,
                 };
                 if let Some(session) = session {
-                    self.start_operation(
-                        crate::agent::worker::Operation::Resume(session.path),
-                        "/resume".into(),
-                    )?;
+                    self.start_operation(crate::agent::worker::Operation::Resume(session.path))?;
                 }
                 self.return_to_command_editor();
                 self.finish_pending_command_log();

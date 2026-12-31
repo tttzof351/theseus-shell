@@ -38,6 +38,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         allows_trailing_input: true,
     },
     SlashCommandSpec {
+        command: SlashCommand::History,
+        name: "/history",
+        description: "search input history (Ctrl+R)",
+        allows_trailing_input: true,
+    },
+    SlashCommandSpec {
         command: SlashCommand::Config,
         name: "/config",
         description: "configure agent",
@@ -91,13 +97,6 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         description: "exit from shell",
         allows_trailing_input: false,
     },
-    //TODO: Need remove
-    // SlashCommandSpec {
-    //     command: SlashCommand::History,
-    //     name: "/history",
-    //     description: "show command history",
-    //     allows_trailing_input: false,
-    // },
 ];
 
 pub fn slash_commands() -> &'static [SlashCommandSpec] {
@@ -141,7 +140,12 @@ mod tests {
         assert_eq!(parse_slash_command("/resume"), Some(SlashCommand::Resume));
         assert_eq!(parse_slash_command("/help"), Some(SlashCommand::Help));
         assert_eq!(parse_slash_command("/shell"), Some(SlashCommand::Shell));
-        assert_eq!(parse_slash_command("/history"), None);
+        assert_eq!(parse_slash_command("/history"), Some(SlashCommand::History));
+        assert_eq!(
+            parse_slash_command("/history cargo test"),
+            Some(SlashCommand::History)
+        );
+        assert_eq!(parse_slash_command("/history/bin"), None);
     }
 
     #[test]

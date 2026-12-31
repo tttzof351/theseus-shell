@@ -48,17 +48,11 @@ const SHELL_PROMPT: &str = "user> ";
 enum Interaction {
     ChatGptLogin(Box<chatgpt_login::LoginPrompt>),
     Editor(UnifiedEditor),
+    History(PickerState, Vec<history::HistoryEntry>),
     Config(PickerState, Vec<config_ui::ConfigAction>),
     Models(PickerState, model_catalog::ModelCatalogSource),
     Skills(PickerState, Vec<crate::agent::skills::Skill>),
     Resume(PickerState, Vec<ResumeSession>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CommandRecord {
-    input: String,
-    output: String,
-    status_code: Option<i32>,
 }
 
 struct ShellPresentation {
@@ -84,7 +78,6 @@ struct Application {
     pending_submissions: Vec<PendingSubmission>,
     interaction: Interaction,
     history: History,
-    command_records: Vec<CommandRecord>,
     config: AgentConfig,
     config_path: PathBuf,
     skill_preview: skills::SkillPreview,
@@ -147,7 +140,6 @@ impl Application {
             pending_submissions: Vec::new(),
             interaction,
             history,
-            command_records: Vec::new(),
             config: init.config,
             config_path: init.path,
             skill_preview: Default::default(),

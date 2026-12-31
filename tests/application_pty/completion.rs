@@ -413,3 +413,122 @@ fn interrupted_multiline_draft_survives_restart() -> io::Result<()> {
     reopened.wait_until(|b| draft(b, ""))?;
     reopened.exit()
 }
+
+#[test]
+fn history_search_restores_cursor_and_inserts_without_executing() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    let trace = xterm::Trace::default();
+    app.write("echo SEARCH_ONE\r")?;
+    app.wait_until(|b| draft(b, "") && screen_rows(b).iter().any(|line| line == "SEARCH_ONE"))?;
+    app.write("echo SEARCH_TWO")?;
+    run_completed(&mut app, "SEARCH_TWO")?;
+    app.write("\x0cecho SE\x1b[D\x12")?;
+    let menu = app.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("Search: echo SE")
+            && s.contains("> [shell] echo SEARCH_TWO")
+            && s.contains("Enter: insert")
+    })?;
+    trace.checkpoint(menu.len(), "menu");
+    app.write("zzzz\r")?;
+    app.wait_until(|b| screen_text(b).contains("No matches"))?;
+    app.write("\x1b")?;
+    let cancelled = app.wait_until(|b| draft_with_cursor(b, "echo SE", "echo S"))?;
+    trace.checkpoint(cancelled.len(), "cancelled");
+    app.write("\x03/history SEARCH\r")?;
+    app.wait_until(|b| screen_text(b).contains("Search: SEARCH"))?;
+    app.write("\x12")?;
+    let selected = app.wait_until(|b| screen_text(b).contains("> [shell] echo SEARCH_ONE"))?;
+    trace.checkpoint(selected.len(), "selected");
+    app.write("\r")?;
+    let inserted = app.wait_until(|b| draft(b, "echo SEARCH_ONE"))?;
+    trace.checkpoint(inserted.len(), "inserted");
+    assert_eq!(history_entries(&app.home)?.len(), 2);
+    app.write("_EDIT")?;
+    let done = run_completed(&mut app, "SEARCH_ONE_EDIT")?;
+    trace.checkpoint(done.len(), "done");
+    trace.export("history-search", &done)?;
+    app.exit()
+}
+
+#[test]
+fn history_search_filters_multiline_modes_and_restores_the_full_text() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    for (command, text) in [("/ask", "вопрос\nЁжик"), ("/shell", "echo один\necho два")]
+    {
+        app.write(&format!("{command}\r\x1b[200~{text}\x1b[201~"))?;
+        app.wait_until(|b| {
+            screen_text(b).contains(&format!("· {}", text.lines().last().unwrap()))
+        })?;
+        app.write("\x03")?;
+        app.wait_until(settled_prompt_is_visible)?;
+    }
+    app.write("\x0c/history\r")?;
+    app.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("> [shell] echo один ↵ echo два") && s.contains("[agent] вопрос ↵ Ёжик")
+    })?;
+    app.write("\x1b[200~ёжИК\x1b[201~")?;
+    app.wait_until(|b| screen_text(b).contains("> [agent] вопрос"))?;
+    app.write("\r!\x12")?;
+    app.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("Agent history")
+            && s.contains("Search: вопрос Ёжик!")
+            && s.contains("No matches")
+    })?;
+    app.write("\x15")?;
+    app.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("> [agent] вопрос") && !s.contains("[shell]") && !s.contains("Ёжик!")
+    })?;
+    app.write("\x03")?;
+    app.wait_until(|b| screen_text(b).contains("· вопрос\n· Ёжик!"))?;
+    app.write("\x03")?;
+    app.wait_until(settled_prompt_is_visible)?;
+    app.write("/shell\r\x12")?;
+    app.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("Shell history") && s.contains("> [shell] echo один") && !s.contains("[agent]")
+    })?;
+    app.write("\r!\r/end\r")?;
+    app.wait_until(|b| settled_prompt_is_visible(b) && screen_text(b).contains("один\nдва!"))?;
+    let entries = history_entries(&app.home)?;
+    assert_eq!(entries.last().unwrap()["text"], "echo один\necho два!");
+    assert_eq!(entries.last().unwrap()["mode"], "multi_line_shell");
+    app.exit()
+}
+
+#[test]
+fn history_search_refreshes_across_tabs_beyond_arrow_limit_and_excludes_live_drafts()
+-> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    let mut first = ApplicationPty::start_with_home_and_cwd(home.clone(), &cwd)?;
+    first.keep_home();
+    let db = rusqlite::Connection::open(home.join(".theseus/persist/persist.sqlite3")).unwrap();
+    db.execute_batch("WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<1050)
+                      INSERT INTO history(command,kind,mode) SELECT 'echo OLD_'||n,'shell','single_line' FROM seq;").unwrap();
+    drop(db);
+    let mut second = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    second.write("echo TAB_SHARED")?;
+    run_completed(&mut second, "TAB_SHARED")?;
+    second.write("/ask\rTAB_PRIVATE")?;
+    second.wait_until(|b| screen_text(b).contains("· TAB_PRIVATE"))?;
+    first.write("\x12TAB_")?;
+    first.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("Search: TAB_")
+            && s.contains("> [shell] echo TAB_SHARED")
+            && !s.contains("TAB_PRIVATE")
+    })?;
+    first.write("\x15OLD_0")?;
+    first.wait_until(|b| screen_text(b).contains("> [shell] echo OLD_0"))?;
+    first.write("\r")?;
+    first.wait_until(|b| draft(b, "echo OLD_0"))?;
+    first.write("\x03")?;
+    first.exit()?;
+    second.write("\x03")?;
+    second.exit()
+}

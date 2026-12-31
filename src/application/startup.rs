@@ -163,7 +163,8 @@ fn run_application(args: Vec<String>, init: ConfigInit) -> io::Result<i32> {
                 transcript.append(&mut app.transcript);
                 app.document = output_document::OutputDocument::default();
                 app.document.append_lines(transcript);
-                return run_interactive_application(app, true);
+                let exit_after_selection = !matches!(app.interaction, Interaction::History(..));
+                return run_interactive_application(app, exit_after_selection);
             }
             print_plain_transcript(&app.transcript, true)?;
             io::stdout().flush()?;
@@ -225,6 +226,10 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
     while interaction_needs_input(&app.interaction) {
         match &app.interaction {
             Interaction::ChatGptLogin(_) => unreachable!("remote login requires a terminal"),
+            Interaction::History(..) => {
+                app.append_text("History search requires an interactive terminal.\n");
+                app.close_history_search(None)?;
+            }
             Interaction::Config(picker, _) => {
                 println!("{}", picker.title);
                 for item in &picker.items {
@@ -386,17 +391,14 @@ fn run_headless(prompt: &str, init: ConfigInit) -> io::Result<i32> {
     let logger = AppLogger::start_session()?;
     let worker = crate::agent::worker::AgentWorker::new(init.config, init.path, logger.clone())?;
     // Declared after worker: consumer drops (and cancels) before the worker joins.
-    let mut active = worker.start(
-        crate::agent::worker::Operation::Run {
-            prompt: prompt.into(),
-            context: Box::new(AgentRunContext {
-                announce_skills: true,
-                logger: Some(logger.clone()),
-                ..AgentRunContext::default()
-            }),
-        },
-        prompt.into(),
-    )?;
+    let mut active = worker.start(crate::agent::worker::Operation::Run {
+        prompt: prompt.into(),
+        context: Box::new(AgentRunContext {
+            announce_skills: true,
+            logger: Some(logger.clone()),
+            ..AgentRunContext::default()
+        }),
+    })?;
     let mut plain = plain::PlainFrontend::default();
     while !active.finished {
         active.cancellation.cancel_if_interrupted();

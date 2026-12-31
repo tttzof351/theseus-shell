@@ -337,7 +337,8 @@ pub(super) fn style_interaction_lines(
                 style_prompt(line);
             }
         }
-        Interaction::Config(..)
+        Interaction::History(..)
+        | Interaction::Config(..)
         | Interaction::Models(..)
         | Interaction::Skills(..)
         | Interaction::Resume(_, _) => {

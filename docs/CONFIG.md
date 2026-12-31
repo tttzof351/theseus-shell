@@ -83,10 +83,20 @@ multiline drafts and API key fields never supply suggestions.
 Set `shell_settings.autosuggestions` to `false` to disable suggestions independently
 of Tab. Existing configs default to `true`.
 
+Press **Ctrl+R** to search the entire saved history using your draft as the
+initial query. You can also type `/history` or `/history cargo test` at the
+main prompt. Search includes other tabs and matches across lines, ignoring
+case. In multiline `/ask` or `/shell`, only entries of that kind appear.
+
+- **↑** and **↓** move the selection. **Ctrl+R** moves to the next match.
+- **Ctrl+U** clears the query. **Esc** or **Ctrl+C** restores the draft and cursor.
+- **Enter** inserts the selected text for editing. Multiline entries reopen in
+  their original mode. Submit separately when ready.
+
 Tabs share `~/.theseus/persist/persist.sqlite3`. **↑** starts browsing a fresh
 snapshot. **↓** past the newest entry restores your draft and cursor. Repeated
 commands appear once. The database keeps roughly 10,000 entries, and the editor
-uses the latest 1,000 distinct entries. It stores input, working directory,
+uses the latest 1,000 distinct entries for arrow keys and inline suggestions. It stores input, working directory,
 session ID, timing and exit status when available. Command output stays out of
 this database. Secrets typed directly in commands can appear in history.
 

@@ -659,7 +659,7 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
     };
     open_zai(&mut app)?;
     app.wait_until(|bytes| screen_text(bytes).contains("Z.ai API key:"))?;
-    app.write("zai-secret-fixture")?;
+    app.write("zai-secret-\x12fixture")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Z.ai API key: ****"))?;
     app.write("\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("new-model"))?;

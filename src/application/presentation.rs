@@ -67,7 +67,8 @@ impl Application {
             Interaction::Skills(picker, _) => {
                 picker.render_lines(terminal_size.height.saturating_sub(5), terminal_size.width)
             }
-            Interaction::Config(picker, _)
+            Interaction::History(picker, _)
+            | Interaction::Config(picker, _)
             | Interaction::Models(picker, _)
             | Interaction::Resume(picker, _) => picker.render_lines(
                 terminal_size.height.saturating_sub(5).min(16),
