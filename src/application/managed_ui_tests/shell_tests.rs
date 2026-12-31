@@ -1,5 +1,12 @@
 use super::*;
 
+fn history_after_help(ui: &mut UiPty) -> String {
+    ui.write("/help\r");
+    // On short terminals the first commands may already be in scrollback.
+    ui.wait(|screen| screen.contents().contains("~/.theseus/logs"));
+    ui.history().join("\n")
+}
+
 #[test]
 fn repeated_shell_leases_and_resize_preserve_one_copy_of_each_output_line() {
     let mut ui = UiPty::start();
@@ -22,9 +29,7 @@ fn repeated_shell_leases_and_resize_preserve_one_copy_of_each_output_line() {
             ui.resize(24, 90);
         }
     }
-    ui.write("/help\r");
-    ui.wait(|screen| screen.contents().contains("/compact"));
-    let history = ui.history().join("\n");
+    let history = history_after_help(&mut ui);
     for batch in 0..3 {
         for line in 0..35 {
             let marker = format!("LEASE_{batch}_{line:02}");
@@ -54,9 +59,7 @@ fn shell_scrolling_through_a_wrapped_line_does_not_republish_its_first_row() {
                 .ends_with('>')
     });
     ui.resize(24, 90);
-    ui.write("/help\r");
-    ui.wait(|screen| screen.contents().contains("/compact"));
-    let history = ui.history().join("\n");
+    let history = history_after_help(&mut ui);
     for line in 0..35 {
         for prefix in ["HEAD", "TAIL"] {
             let marker = format!("{prefix}_{line:02}");
@@ -81,9 +84,7 @@ fn shell_alternate_screen_preserves_primary_output_before_and_after_tui() {
                 .trim_end()
                 .ends_with('>')
     });
-    ui.write("/help\r");
-    ui.wait(|screen| screen.contents().contains("/compact"));
-    let history = ui.history().join("\n");
+    let history = history_after_help(&mut ui);
     for line in 0..35 {
         for prefix in ["BEFORE", "AFTER"] {
             let marker = format!("{prefix}_{line:02}");
@@ -131,9 +132,7 @@ fn shell_lease_restores_main_screen_when_tui_leaves_terminal_modes_changed() {
                 .trim_end()
                 .ends_with('>')
     });
-    ui.write("/help\r");
-    ui.wait(|screen| screen.contents().contains("/compact"));
-    let history = ui.history().join("\n");
+    let history = history_after_help(&mut ui);
     assert_eq!(
         history
             .lines()
@@ -171,9 +170,7 @@ fn resize_during_shell_maps_publication_to_source_instead_of_one_capture_width()
                 .trim_end()
                 .ends_with('>')
     });
-    ui.write("/help\r");
-    ui.wait(|screen| screen.contents().contains("/compact"));
-    let history = ui.history().join("\n");
+    let history = history_after_help(&mut ui);
     for line in 0..35 {
         for prefix in ["OLD_HEAD", "OLD_TAIL", "NEW_HEAD", "NEW_TAIL"] {
             let marker = format!("{prefix}_{line:02}");
@@ -214,9 +211,7 @@ fn shell_source_anchor_survives_narrower_and_shorter_terminal() {
                 .trim_end()
                 .ends_with('>')
     });
-    ui.write("/help\r");
-    ui.wait(|screen| screen.contents().contains("~/.theseus/logs"));
-    let history = ui.history().join("\n");
+    let history = history_after_help(&mut ui);
     for line in 0..35 {
         for prefix in ["OLD_HEAD", "OLD_TAIL", "NEW_HEAD", "NEW_TAIL"] {
             let marker = format!("{prefix}_{line:02}");
@@ -268,9 +263,7 @@ fn resize_during_quiet_shell_preserves_partly_scrolled_markdown_from_before_leas
                 .trim_end()
                 .ends_with('>')
     });
-    ui.write("/help\r");
-    ui.wait(|screen| screen.contents().contains("/compact"));
-    let history = ui.history().join("\n");
+    let history = history_after_help(&mut ui);
     for line in 0..30 {
         for prefix in ["PRE", "END"] {
             let marker = format!("{prefix}_{line:02}");

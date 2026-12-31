@@ -1,6 +1,6 @@
 use std::{
-    env, fs, io,
-    path::{Path, PathBuf},
+    env, io,
+    path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -9,8 +9,11 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use super::KeyProvider;
-use aws_lc_rs::digest;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+mod cache;
+
+pub(crate) fn migrate_caches(dir: &Path) -> io::Result<()> {
+    cache::open(dir).map(drop)
+}
 
 const OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
@@ -79,35 +82,18 @@ impl CatalogRequest {
         }
     }
 
-    fn cache_name(&self) -> String {
-        match self {
-            Self::OpenRouter => "openrouter_models.json".into(),
-            Self::Key(provider, key) => {
-                let hash = digest::digest(&digest::SHA256, key.as_bytes());
-                format!(
-                    "{}_models_{}.json",
-                    provider.section(),
-                    URL_SAFE_NO_PAD.encode(hash)
-                )
-            }
-        }
-    }
-
     pub(crate) fn load(&self, cancellation: &CancellationEvent) -> io::Result<ModelCatalog> {
         let url = self
             .provider()
             .map_or(OPENROUTER_MODELS_URL, KeyProvider::models_url);
-        let path = env::var_os("HOME").map(|home| {
-            PathBuf::from(home)
-                .join(".theseus/persist")
-                .join(self.cache_name())
-        });
-        self.load_at(path.as_deref(), url, cancellation)
+        let dir =
+            env::var_os("HOME").map(|home| crate::common::persist::directory(Path::new(&home)));
+        self.load_at(dir.as_deref(), url, cancellation)
     }
 
     fn load_at(
         &self,
-        path: Option<&Path>,
+        dir: Option<&Path>,
         url: &str,
         cancellation: &CancellationEvent,
     ) -> io::Result<ModelCatalog> {
@@ -119,8 +105,11 @@ impl CatalogRequest {
             models,
             source: ModelCatalogSource::Api(self.provider(), status),
         };
-        let cache = path
-            .and_then(|p| read_cache(p).ok())
+        let db = dir.and_then(|dir| cache::open(dir).ok());
+        let key = self.cache_key();
+        let cache = db
+            .as_ref()
+            .and_then(|db| key.read(db))
             .filter(|cache| !cache.models.is_empty());
         let stale = match cache {
             Some(cache) if cache_is_fresh(cache.fetched_at_unix) => {
@@ -145,8 +134,8 @@ impl CatalogRequest {
         match result {
             Ok(models) if models.is_empty() => Ok(catalog(Vec::new(), Empty)),
             Ok(models) => {
-                if let Some(path) = path {
-                    let _ = write_cache(path, &models);
+                if let Some(db) = db {
+                    let _ = key.write(&db, current_unix_timestamp(), &models);
                 }
                 Ok(catalog(models, Fresh))
             }
@@ -212,26 +201,6 @@ impl CatalogRequest {
     }
 }
 
-fn read_cache(path: &Path) -> io::Result<CachedModels> {
-    let text = fs::read_to_string(path)?;
-    serde_json::from_str(&text).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
-}
-
-fn write_cache(path: &Path, models: &[ModelOption]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let cache = CachedModels {
-        fetched_at_unix: current_unix_timestamp(),
-        models: models.to_vec(),
-    };
-    let text =
-        serde_json::to_string_pretty(&cache).map_err(|err| io::Error::other(err.to_string()))?;
-
-    fs::write(path, text)
-}
-
 fn cache_is_fresh(fetched_at_unix: u64) -> bool {
     current_unix_timestamp().saturating_sub(fetched_at_unix) <= CACHE_TTL.as_secs()
 }
@@ -246,8 +215,8 @@ fn current_unix_timestamp() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use std::{
+        fs,
         io::{Read, Write},
         net::{TcpListener, TcpStream},
         thread,
@@ -329,23 +298,40 @@ mod tests {
         assert_eq!(catalog.models.len(), 2);
         assert_eq!(catalog.models[0].id, "a");
         assert_eq!(catalog.models[1].context_length, Some(64000));
-        assert_eq!(read_cache(&path).unwrap().models, catalog.models);
-        assert!(!fs::read_to_string(&path).unwrap().contains("fw_example"));
-        assert!(!request.cache_name().contains("fw_example"));
+        let db = cache::open(&path).unwrap();
+        assert_eq!(
+            request.cache_key().read(&db).unwrap().models,
+            catalog.models
+        );
+        let bytes = fs::read(path.join("persist.sqlite3")).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("fw_example"));
         for other in [
             CatalogRequest::Key(KeyProvider::Zai, "fw_example".into()),
             CatalogRequest::Key(KeyProvider::Fireworks, "other".into()),
         ] {
-            assert_ne!(request.cache_name(), other.cache_name());
+            assert_ne!(request.cache_key(), other.cache_key());
+            assert!(other.cache_key().read(&db).is_none());
         }
-        fs::remove_file(path).unwrap();
+        drop(db);
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
     fn stale_cache_does_not_mask_auth_errors_and_no_static_fallback_is_used() {
         let path = env::temp_dir().join(format!("theseus-{}", uuid::Uuid::new_v4()));
-        fs::write(&path, r#"{"fetched_at_unix":0,"models":[{"id":"stale"}]}"#).unwrap();
         let request = CatalogRequest::Key(KeyProvider::Zai, "example".into());
+        request
+            .cache_key()
+            .write(
+                &cache::open(&path).unwrap(),
+                0,
+                &[ModelOption {
+                    id: "stale".into(),
+                    name: None,
+                    context_length: None,
+                }],
+            )
+            .unwrap();
         let catalog = serve(&request, Some(&path), 503, "offline").unwrap();
         assert_eq!(catalog.models[0].id, "stale");
         assert_eq!(
@@ -357,7 +343,7 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
             assert!(!error.to_string().contains("example"));
         }
-        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(path).unwrap();
         for (status, body) in [
             (200, r#"{"data":[]}"#),
             (200, "invalid"),
@@ -430,12 +416,9 @@ mod tests {
 
     #[test]
     fn uses_fresh_cache_without_network() {
-        let path = env::temp_dir().join(format!(
-            "theseus-openrouter-models-cache-fresh-{}.json",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&path);
-
+        let path = env::temp_dir().join(format!("theseus-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path).unwrap();
+        let legacy = path.join("openrouter_models.json");
         let cache = CachedModels {
             fetched_at_unix: current_unix_timestamp(),
             models: vec![ModelOption {
@@ -444,7 +427,7 @@ mod tests {
                 context_length: Some(128_000),
             }],
         };
-        fs::write(&path, serde_json::to_string(&cache).unwrap()).unwrap();
+        fs::write(&legacy, serde_json::to_string(&cache).unwrap()).unwrap();
 
         let catalog = CatalogRequest::OpenRouter
             .load_at(
@@ -460,6 +443,7 @@ mod tests {
         );
         assert_eq!(catalog.models[0].id, "cached/model");
 
-        let _ = fs::remove_file(path);
+        assert!(!legacy.exists());
+        fs::remove_dir_all(path).unwrap();
     }
 }

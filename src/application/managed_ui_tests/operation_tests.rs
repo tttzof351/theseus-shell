@@ -517,7 +517,7 @@ fn chatgpt_remote_login_masks_paste_retries_and_cancels_without_history() {
     let history = ui.history().join("");
     let config_dir = ui.directory.join(".theseus");
     let db = rusqlite::Connection::open_with_flags(
-        config_dir.join("persist/history.sqlite3"),
+        config_dir.join("persist/persist.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();

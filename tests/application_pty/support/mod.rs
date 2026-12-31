@@ -81,7 +81,7 @@ pub(crate) fn cache_key_catalog(
 
 pub(crate) fn history_entries(home: &std::path::Path) -> io::Result<Vec<serde_json::Value>> {
     let db = rusqlite::Connection::open_with_flags(
-        home.join(".theseus/persist/history.sqlite3"),
+        home.join(".theseus/persist/persist.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(io::Error::other)?;

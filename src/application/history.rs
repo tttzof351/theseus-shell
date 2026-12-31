@@ -44,7 +44,7 @@ pub(super) struct History {
 
 impl History {
     pub fn open(home: Option<PathBuf>, cwd: Option<&Path>) -> Self {
-        let dir = home.map(|path| path.join(".theseus/persist"));
+        let dir = home.as_deref().map(crate::common::persist::directory);
         let store = dir.as_deref().and_then(|dir| match Store::open(dir) {
             Ok(store) => Some(store),
             Err(error) => {

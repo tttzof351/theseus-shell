@@ -1,12 +1,25 @@
 //! One row per launch. A multiline draft is edited in place until submitted.
 use super::{HistoryEntry, HistoryKind, HistoryMode, load_history};
+use crate::common::persist::{self, file_id};
 use rusqlite::{Connection, TransactionBehavior, params};
-use std::{
-    fs, io,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{io, path::Path, time::Instant};
 use uuid::Uuid;
+
+const HISTORY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT, command TEXT NOT NULL, kind TEXT NOT NULL, mode TEXT NOT NULL,
+    cwd TEXT, started_ms INTEGER, duration_ms INTEGER, exit_code INTEGER,
+    draft INTEGER NOT NULL DEFAULT 0, owner_pid INTEGER
+);
+CREATE INDEX IF NOT EXISTS history_drafts ON history(owner_pid) WHERE owner_pid IS NOT NULL;
+CREATE TABLE IF NOT EXISTS history_import (
+    source TEXT PRIMARY KEY, file_id TEXT
+);";
+
+const OLD_DATABASE: &str = "history.sqlite3";
+const OLD_JSON: &str = "history_command_v2.json";
+
+type MigrationResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const RETENTION: i64 = 10_000;
 const RECALL_LIMIT: usize = 1_000;
@@ -26,20 +39,7 @@ pub(super) struct Snapshot {
 
 impl Store {
     pub fn open(dir: &Path) -> io::Result<Self> {
-        fs::create_dir_all(dir)?;
-        let path = dir.join("history.sqlite3");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(&path)?;
-        }
-        let mut db = Connection::open(path).map_err(io::Error::other)?;
-        db.busy_timeout(Duration::from_secs(2))
-            .map_err(io::Error::other)?;
+        let mut db = persist::open(dir)?;
         Self::initialize(&mut db, dir).map_err(io::Error::other)?;
         Ok(Self {
             db,
@@ -49,36 +49,11 @@ impl Store {
         })
     }
 
-    fn initialize(db: &mut Connection, dir: &Path) -> rusqlite::Result<()> {
+    fn initialize(db: &mut Connection, dir: &Path) -> MigrationResult<()> {
         // Serialize first launch and legacy import across concurrent terminals.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT, command TEXT NOT NULL, kind TEXT NOT NULL, mode TEXT NOT NULL,
-                cwd TEXT, started_ms INTEGER, duration_ms INTEGER, exit_code INTEGER,
-                draft INTEGER NOT NULL DEFAULT 0, owner_pid INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS history_drafts ON history(owner_pid) WHERE owner_pid IS NOT NULL;"
-        )?;
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 0 {
-            match load_history(&dir.join("history_command_v2.json")) {
-                Ok(entries) => {
-                    for entry in entries {
-                        tx.execute(
-                            "INSERT INTO history(command, kind, mode) VALUES (?1, ?2, ?3)",
-                            params![entry.text, name(entry.kind), name(entry.mode)],
-                        )?;
-                    }
-                    tx.execute_batch("PRAGMA user_version = 1")?;
-                }
-                Err(err) => {
-                    // Keep the DB usable and retry after the user repairs the original.
-                    eprintln!("Could not import history_command_v2.json: {err}");
-                }
-            }
-        }
+        tx.execute_batch(HISTORY_SCHEMA)?;
+        let attached = Self::import_history(&tx, dir)?;
         #[cfg(unix)]
         {
             let mut owners =
@@ -99,7 +74,97 @@ impl Store {
                 }
             }
         }
-        tx.commit()
+        tx.commit()?;
+        if attached {
+            db.execute_batch("DETACH DATABASE old")?;
+        }
+        for source in [OLD_DATABASE, OLD_JSON] {
+            let path = dir.join(source);
+            if let Ok(Some(current)) = file_id(&path) {
+                let imported: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM history_import WHERE source=?1 AND file_id=?2)",
+                    params![source, current],
+                    |r| r.get(0),
+                )?;
+                if imported {
+                    persist::remove_imported(&path);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn import_history(tx: &rusqlite::Transaction<'_>, dir: &Path) -> MigrationResult<bool> {
+        let done = |source: &str| -> rusqlite::Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM history_import WHERE source=?1)",
+                [source],
+                |r| r.get(0),
+            )
+        };
+        let mark = |source: &str, id: Option<String>| {
+            tx.execute(
+                "INSERT INTO history_import(source, file_id) VALUES (?1, ?2)",
+                params![source, id],
+            )
+        };
+        let legacy = dir.join(OLD_DATABASE);
+        let json = dir.join(OLD_JSON);
+        let mut attached = false;
+        if !done(OLD_DATABASE)? {
+            let id = file_id(&legacy)?;
+            if id.is_some() {
+                tx.execute(
+                    "ATTACH DATABASE ?1 AS old",
+                    [legacy
+                        .to_str()
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?],
+                )?;
+                attached = true;
+                let version: i64 = tx.query_row("PRAGMA old.user_version", [], |r| r.get(0))?;
+                if !matches!(version, 0 | 1) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Unknown history.sqlite3 version",
+                    )
+                    .into());
+                }
+                tx.execute_batch(
+                    "INSERT INTO main.history(id, session_id, command, kind, mode, cwd, started_ms,
+                        duration_ms, exit_code, draft, owner_pid)
+                     SELECT id, session_id, command, kind, mode, cwd, started_ms,
+                        duration_ms, exit_code, draft, owner_pid FROM old.history;",
+                )?;
+                // The previous version marked the JSON import in its own DB.
+                if version == 1 {
+                    // Preserve an unreadable file even when the original import completed.
+                    let id = file_id(&json)
+                        .ok()
+                        .flatten()
+                        .filter(|_| load_history(&json).is_ok());
+                    mark(OLD_JSON, id)?;
+                }
+            }
+            mark(OLD_DATABASE, id)?;
+        }
+        if !done(OLD_JSON)? {
+            match file_id(&json).and_then(|id| load_history(&json).map(|entries| (id, entries))) {
+                Ok((id, entries)) => {
+                    for entry in entries {
+                        tx.execute(
+                            "INSERT INTO history(command, kind, mode) VALUES (?1, ?2, ?3)",
+                            params![entry.text, name(entry.kind), name(entry.mode)],
+                        )?;
+                    }
+                    mark(OLD_JSON, id)?;
+                }
+                Err(err) => {
+                    // Keep the DB usable and retry after the user repairs the original.
+                    eprintln!("Could not import history_command_v2.json: {err}");
+                }
+            }
+        }
+        Ok(attached)
     }
 
     pub fn edit(&mut self, entry: &HistoryEntry) -> rusqlite::Result<()> {
@@ -240,7 +305,7 @@ fn parse<T: serde::de::DeserializeOwned>(row: &rusqlite::Row<'_>, i: usize) -> r
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{path::PathBuf, sync::Barrier};
+    use std::{fs, path::PathBuf, sync::Barrier};
 
     struct Fixture(PathBuf);
     impl Fixture {
@@ -310,7 +375,112 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 2);
-        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        assert!(!path.exists());
+    }
+
+    fn legacy_database(dir: &Path, version: i64) {
+        let db = Connection::open(dir.join("history.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, command TEXT NOT NULL,
+                kind TEXT NOT NULL, mode TEXT NOT NULL, cwd TEXT, started_ms INTEGER,
+                duration_ms INTEGER, exit_code INTEGER, draft INTEGER NOT NULL DEFAULT 0, owner_pid INTEGER
+            );
+            INSERT INTO history VALUES
+                (12,'tab','pwd','shell','single_line','/tmp',111,222,7,0,NULL),
+                (19,'tab','draft','agent','multi_line_ask',NULL,NULL,NULL,NULL,1,NULL);",
+        )
+        .unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+    }
+
+    #[test]
+    fn concurrent_sqlite_migration_preserves_ids_metadata_and_drafts_without_reimporting_json() {
+        let fixture = Fixture::new();
+        legacy_database(&fixture.0, 1);
+        let json = fixture.0.join("history_command_v2.json");
+        fs::write(&json, serde_json::to_vec(&[shell("pwd")]).unwrap()).unwrap();
+        let barrier = Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    let store = fixture.open();
+                    let count: i64 = store
+                        .db
+                        .query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))
+                        .unwrap();
+                    assert_eq!(count, 2);
+                    assert_eq!(store.snapshot(None).unwrap().suggestions, ["pwd"]);
+                });
+            }
+        });
+        assert!(!json.exists());
+        assert!(!fixture.0.join("history.sqlite3").exists());
+        let mut store = fixture.open();
+        store
+            .db
+            .query_row(
+                "SELECT 1 FROM history WHERE id=12 AND session_id='tab' AND cwd='/tmp'
+                AND started_ms=111 AND duration_ms=222 AND exit_code=7",
+                [],
+                |_| Ok(()),
+            )
+            .unwrap();
+        store
+            .db
+            .query_row(
+                "SELECT 1 FROM history WHERE id=19 AND draft=1 AND command='draft'",
+                [],
+                |_| Ok(()),
+            )
+            .unwrap();
+        store.record(&shell("ls"), None).unwrap();
+        assert_eq!(store.db.last_insert_rowid(), 20);
+    }
+
+    #[test]
+    fn cleanup_after_interrupted_migration_skips_replacements_and_does_not_duplicate_rows() {
+        let fixture = Fixture::new();
+        legacy_database(&fixture.0, 1);
+        let json = fixture.0.join(OLD_JSON);
+        fs::write(&json, "[]").unwrap();
+        let mut db = persist::open(&fixture.0).unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(HISTORY_SCHEMA).unwrap();
+        assert!(Store::import_history(&tx, &fixture.0).unwrap());
+        tx.commit().unwrap();
+        drop(db);
+        // Simulate a crash just after the commit and a subsequent edit.
+        fs::write(&json, serde_json::to_vec(&[shell("replacement")]).unwrap()).unwrap();
+        assert_eq!(fixture.open().snapshot(None).unwrap().entries.len(), 2);
+        assert!(!fixture.0.join(OLD_DATABASE).exists());
+        assert!(json.exists());
+    }
+
+    #[test]
+    fn sqlite_migration_and_pending_json_roll_back_together() {
+        let fixture = Fixture::new();
+        legacy_database(&fixture.0, 0);
+        let json = fixture.0.join("history_command_v2.json");
+        fs::write(&json, serde_json::to_vec(&[shell("legacy")]).unwrap()).unwrap();
+        let db = persist::open(&fixture.0).unwrap();
+        db.execute_batch(HISTORY_SCHEMA).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON history WHEN NEW.command='legacy'
+            BEGIN SELECT RAISE(ABORT,'simulated failure'); END;",
+        )
+        .unwrap();
+        assert!(Store::open(&fixture.0).is_err());
+        assert!(fixture.0.join("history.sqlite3").exists() && json.exists());
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM history", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        db.execute_batch("DROP TRIGGER fail").unwrap();
+        assert_eq!(fixture.open().snapshot(None).unwrap().entries.len(), 3);
+        assert!(!fixture.0.join("history.sqlite3").exists() && !json.exists());
     }
 
     #[test]
@@ -412,7 +582,7 @@ mod tests {
     fn database_open_failure_keeps_legacy_history_in_memory() {
         let fixture = Fixture::new();
         let dir = fixture.0.join(".theseus/persist");
-        fs::create_dir_all(dir.join("history.sqlite3")).unwrap();
+        fs::create_dir_all(dir.join("persist.sqlite3")).unwrap();
         fs::write(
             dir.join("history_command_v2.json"),
             serde_json::to_vec(&[shell("pwd")]).unwrap(),

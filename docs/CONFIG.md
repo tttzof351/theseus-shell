@@ -83,16 +83,19 @@ multiline drafts and API key fields never supply suggestions.
 Set `shell_settings.autosuggestions` to `false` to disable suggestions independently
 of Tab. Existing configs default to `true`.
 
-Tabs share `~/.theseus/persist/history.sqlite3`. **↑** starts browsing a fresh
+Tabs share `~/.theseus/persist/persist.sqlite3`. **↑** starts browsing a fresh
 snapshot. **↓** past the newest entry restores your draft and cursor. Repeated
 commands appear once. The database keeps roughly 10,000 entries, and the editor
 uses the latest 1,000 distinct entries. It stores input, working directory,
 session ID, timing and exit status when available. Command output stays out of
 this database. Secrets typed directly in commands can appear in history.
 
-On first launch, Theseus imports `history_command_v2.json` from the same directory
-and leaves it untouched. Older versions continue writing to the JSON file.
-After a successful import, later JSON changes are ignored.
+Close tabs running an older version before upgrading. On the first shell
+launch, Theseus moves `history.sqlite3` and the OpenRouter, Z.ai and Fireworks
+model caches into `persist.sqlite3`. It imports `history_command_v2.json` only
+if the old database has not already imported it. Theseus removes the old files
+after successful migration and keeps no backups. Failed imports can be retried
+on the next launch.
 
 ## Tab completion
 

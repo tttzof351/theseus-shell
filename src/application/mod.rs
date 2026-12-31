@@ -124,7 +124,13 @@ impl Application {
             logger.clone(),
         )?;
         let working_dir = env::current_dir().ok();
-        let history = History::open(home_dir(), working_dir.as_deref());
+        let home = home_dir();
+        if let Some(home) = &home
+            && let Err(error) = model_catalog::migrate_caches(&common::persist::directory(home))
+        {
+            eprintln!("Model cache unavailable: {error}");
+        }
+        let history = History::open(home, working_dir.as_deref());
         let prompt = shell_prompt(working_dir.as_deref());
         let interaction = Interaction::Editor(UnifiedEditor::command(prompt, &history.entries));
         let shell_path = default_shell_path();
@@ -185,7 +191,10 @@ impl Application {
             })
             .map(|relative| PathBuf::from("~").join(relative))
             .unwrap_or_else(|| self.config_path.clone());
-        common::info::render_info_with_config(&path.to_string_lossy())
+        common::info::render_info_with_config(
+            &path.to_string_lossy(),
+            self.config.shell_settings.autosuggestions,
+        )
     }
 }
 

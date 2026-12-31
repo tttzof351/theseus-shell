@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn startup_and_help_show_identical_info_with_inline_suggestions() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    app.write("/help\r")?;
+    app.wait_until(|bytes| {
+        settled_prompt_is_visible(bytes)
+            && terminal_history_rows(bytes).join("\n").matches('╯').count() >= 2
+    })?;
+    let history = terminal_history_rows(&app.transcript()).join("\n");
+    let boxes: Vec<_> = history
+        .split('╭')
+        .skip(1)
+        .map(|s| s.split_once('╯').unwrap().0)
+        .collect();
+    assert_eq!(boxes.len(), 2);
+    assert_eq!(boxes[0], boxes[1]);
+    assert!(boxes[0].contains("Inline autosuggestions from history"));
+    assert!(boxes[0].contains("→ accept all · Alt+→ accept word · Esc dismiss"));
+    app.exit()
+}
+
+#[test]
 fn multiline_history_keeps_one_prompt_without_end_on_submit_or_cancel() -> io::Result<()> {
     for (command, kind, mode, text) in [
         ("/ask", "agent", "multi_line_ask", "Explain FIRST\n\nSECOND"),
@@ -126,4 +147,37 @@ fn clear_removes_existing_virtual_transcript() -> io::Result<()> {
     );
 
     shell.exit()
+}
+
+#[test]
+fn startup_migrates_history_and_all_model_catalogs_before_the_first_prompt() -> io::Result<()> {
+    let home = temp_home()?;
+    cache_router_catalog(&home, "router/model")?;
+    cache_key_catalog(&home, "fireworks", "fixture", &["fireworks/model"])?;
+    cache_key_catalog(&home, "zai", "fixture", &["glm"])?;
+    cache_key_catalog(&home, "zai", "other-key", &["other-glm"])?;
+    let dir = home.join(".theseus/persist");
+    fs::write(
+        dir.join("history_command_v2.json"),
+        r#"[{"text":"echo imported","kind":"shell","mode":"single_line"}]"#,
+    )?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(
+        home.clone(),
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+    )?;
+    let files = fs::read_dir(&dir)?
+        .map(|file| file.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(files, ["persist.sqlite3"]);
+    let db = rusqlite::Connection::open(dir.join("persist.sqlite3")).unwrap();
+    let count: usize = db
+        .query_row("SELECT count(*) FROM model_cache", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 4);
+    assert_eq!(history_entries(&home)?[0]["text"], "echo imported");
+    app.write("\x1b[A")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("echo imported"))?;
+    app.write("\x03")?;
+    drop(db);
+    app.exit()
 }
