@@ -3,7 +3,7 @@
 Run `/config` to see your current model, LLM provider and search provider.
 
 - **Select model** opens the current provider’s model list.
-- **Model providers** lets you connect OpenRouter, ChatGPT or Z.ai and manage credentials.
+- **Model providers** lets you connect OpenRouter, ChatGPT, Z.ai or Fireworks AI and manage credentials.
 - **Web search providers** lets you configure or disable [WebSearch](#websearch).
 
 After entering an API key, choosing a saved key or signing in, select a model
@@ -129,10 +129,29 @@ for interactive and `-p` requests. It never follows redirects or switches to the
 general API when a request fails. Existing configs without `zai` keep working.
 Saving a Z.ai key adds the section without changing other providers.
 
+## Fireworks AI
+
+1. Create a [Fireworks API key](https://app.fireworks.ai/api-keys).
+2. In `/config`, choose **Model providers → Fireworks AI** and paste the key.
+   Theseus masks it on screen and stores it in the selected config file.
+3. Select a model to activate Fireworks for both interactive and `-p` requests.
+   Use **Select model** to change it later. Check the active model with `/status`.
+
+The built-in list starts with `accounts/fireworks/models/glm-5p3-flash`.
+For a [Fire Pass key](https://docs.fireworks.ai/firepass) (`fpk_…`), the picker
+offers `accounts/fireworks/routers/kimi-fast-latest`. To use another model or
+deployment, set its full ID in `llm_request_settings.fireworks.model` and run
+`/reset`. Choose a model that supports [tool calls](https://docs.fireworks.ai/guides/function-calling).
+
+Theseus sends streaming requests directly to the
+[Fireworks Chat Completions endpoint](https://docs.fireworks.ai/getting-started/quickstart).
+Existing configs work without a `fireworks` section. Saving a key adds it
+without changing other providers.
+
 ## Provider settings and migration
 
-`llm_request_settings.provider` selects `openrouter`, `chatgpt` or `zai`. Each has its
-own endpoint, retry count, connection timeout and stream idle timeout. The
+`llm_request_settings.provider` selects `openrouter`, `chatgpt`, `zai` or `fireworks`.
+Each has its own endpoint, retry count, connection timeout and stream idle timeout. The
 following excerpt shows the default layout. Keep your existing headers and body
 options when editing it.
 
@@ -159,6 +178,14 @@ options when editing it.
       "base_url": "https://api.z.ai/api/coding/paas/v4/chat/completions",
       "api_key": "",
       "model": "glm-5.4",
+      "retries": 3,
+      "connect_timeout_seconds": 30,
+      "stream_idle_timeout_seconds": 60
+    },
+    "fireworks": {
+      "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
+      "api_key": "",
+      "model": "accounts/fireworks/models/glm-5p3-flash",
       "retries": 3,
       "connect_timeout_seconds": 30,
       "stream_idle_timeout_seconds": 60
@@ -190,7 +217,8 @@ An endpoint returning JSON to a streaming request is handled without a second re
 
 In the terminal, reasoning and formatted Markdown appear as they arrive, above the
 existing spinner and editor. Tools run after Theseus validates the complete assistant
-message at `[DONE]` for OpenRouter and Z.ai or `response.completed` for ChatGPT.
+message at `[DONE]` for OpenRouter, Z.ai and Fireworks AI or
+`response.completed` for ChatGPT.
 Cancelled or interrupted streams retain their
 visible prefix. Theseus stops retrying once it receives semantic data.
 

@@ -4,6 +4,7 @@ use super::{
     interaction::is_key_action,
 };
 use crate::{
+    agent::config::KeyProvider,
     input, shell,
     terminal_renderer::{RenderLine, VirtualCursor},
 };
@@ -17,7 +18,7 @@ use completion::CompletionCycle;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ApiKeyKind {
     OpenRouter,
-    Zai,
+    Provider(KeyProvider),
     Tavily,
 }
 
@@ -25,7 +26,8 @@ impl ApiKeyKind {
     pub(super) fn prompt(self) -> &'static str {
         match self {
             Self::OpenRouter => "OpenRouter API key: ",
-            Self::Zai => "Z.ai API key: ",
+            Self::Provider(KeyProvider::Zai) => "Z.ai API key: ",
+            Self::Provider(KeyProvider::Fireworks) => "Fireworks AI API key: ",
             Self::Tavily => "Tavily API key: ",
         }
     }

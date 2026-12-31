@@ -197,6 +197,11 @@ impl Agent {
             let body = read_body(&mut response, state, idle, 64 * 1024).await?;
             state.provider_error = true;
             state.retryable = matches!(status.as_u16(), 408 | 429 | 500..=599);
+            if self.provider == Provider::Fireworks && status == reqwest::StatusCode::UNAUTHORIZED {
+                return Err(io::Error::other(
+                    "Fireworks AI rejected the API key (HTTP 401). Check /config → Model providers → Fireworks AI → Update API key.",
+                ));
+            }
             if self.provider == Provider::Zai && status == reqwest::StatusCode::UNAUTHORIZED {
                 return Err(io::Error::other(
                     "Z.ai rejected the API key (HTTP 401). Paste the full key in /config → Model providers → Z.ai → Update API key.",

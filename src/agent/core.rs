@@ -98,11 +98,12 @@ impl Agent {
     }
 
     pub(crate) fn new_with_config_path(config: AgentConfig, path: Option<PathBuf>) -> Self {
-        use super::config::{Provider, RequestSettings, models};
+        use super::config::{KeyProvider, Provider, RequestSettings, models};
         let settings = config.llm_request_settings;
         let (chatgpt, request) = match settings.provider {
             Provider::OpenRouter => (None, settings.openrouter),
-            Provider::Zai => (None, settings.zai.into_request()),
+            Provider::Zai => (None, KeyProvider::Zai.request(settings.zai)),
+            Provider::Fireworks => (None, KeyProvider::Fireworks.request(settings.fireworks)),
             Provider::ChatGpt => {
                 let plan = settings.chatgpt;
                 let session = super::chatgpt::Session::new(plan.account, path);
@@ -407,7 +408,12 @@ mod tests {
             {"reminder":{"kind":"working_directory", "working_dir":"/tmp/a & b/<проект>"}},
             {"role":"user", "content":prompt}
         ]});
-        for provider in [Provider::OpenRouter, Provider::ChatGpt, Provider::Zai] {
+        for provider in [
+            Provider::OpenRouter,
+            Provider::ChatGpt,
+            Provider::Zai,
+            Provider::Fireworks,
+        ] {
             let mut config = AgentConfig::default_empty();
             config.skills.enabled = false;
             config.llm_request_settings.provider = provider;

@@ -236,17 +236,17 @@ impl Agent {
             return responses::request(self.model_name(), messages, tools);
         }
         let mut request = self.body.clone();
-        let zai = self.provider == Provider::Zai;
+        let reasoning_content = matches!(self.provider, Provider::Zai | Provider::Fireworks);
         let messages = messages
             .into_iter()
             .map(|mut message| {
                 message.responses_output = None;
-                if zai {
+                if reasoning_content {
                     message.reasoning_details = None;
                 }
                 let mut value = json!(message);
-                // GLM expects previous thinking blocks under reasoning_content, including tool turns.
-                if zai
+                // Preserve prior reasoning on tool turns in the provider’s wire format.
+                if reasoning_content
                     && let Value::Object(fields) = &mut value
                     && let Some(reasoning) = fields.remove("reasoning")
                 {
@@ -256,10 +256,10 @@ impl Agent {
             })
             .collect();
         request.insert("messages".to_string(), Value::Array(messages));
-        if zai && include_tools && !tools.is_empty() {
+        if self.provider == Provider::Zai && include_tools && !tools.is_empty() {
             request.insert("tool_stream".into(), json!(true));
         }
-        if include_tools {
+        if include_tools && (self.provider != Provider::Fireworks || !tools.is_empty()) {
             request.insert("tools".to_string(), Value::Array(tools));
         } else {
             request.remove("tools");
@@ -313,8 +313,8 @@ fn interrupted_error() -> io::Error {
 pub(super) fn llm_client(connect_timeout: Duration, provider: Provider) -> Result<Client, String> {
     // The coordinator applies the total deadline to JSON requests only.
     let mut builder = Client::builder().connect_timeout(connect_timeout);
-    if provider == Provider::Zai {
-        // Never redirect subscription requests to a metered endpoint.
+    if matches!(provider, Provider::Zai | Provider::Fireworks) {
+        // Keep fixed-endpoint providers on the selected service.
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
     builder.build().map_err(|error| error.to_string())
@@ -566,7 +566,12 @@ mod tests {
     #[test]
     fn web_tools_are_opt_in_on_all_providers_and_omitted_from_compaction() {
         use crate::agent::config::Provider;
-        for provider in [Provider::OpenRouter, Provider::ChatGpt, Provider::Zai] {
+        for provider in [
+            Provider::OpenRouter,
+            Provider::ChatGpt,
+            Provider::Zai,
+            Provider::Fireworks,
+        ] {
             for key in ["", "   ", "tvly-fixture-secret"] {
                 let mut config = AgentConfig::default_empty();
                 config.llm_request_settings.provider = provider;
@@ -577,7 +582,7 @@ mod tests {
                 let request = agent.build_completion_request(vec![]).unwrap();
                 assert!(!request.to_string().contains("tvly-fixture-secret"));
                 let tools = match provider {
-                    Provider::OpenRouter | Provider::Zai => &request["tools"],
+                    Provider::OpenRouter | Provider::Zai | Provider::Fireworks => &request["tools"],
                     Provider::ChatGpt => &request["tools"][0]["tools"],
                 };
                 let names = tools

@@ -460,3 +460,79 @@ fn pasting_zai_key_preserves_the_active_conversation() -> io::Result<()> {
     ui.export_xterm("model-providers")?;
     ui.app.exit()
 }
+
+#[test]
+fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    let path = ui.app.home.join(".theseus/config.jsonc");
+    let read = || -> io::Result<Value> {
+        Ok(serde_json::from_slice::<Value>(&fs::read(&path)?)?["llm_request_settings"].clone())
+    };
+    let original = read()?;
+    assert!(original.get("fireworks").is_none());
+    let open = "/config\r\x1b[B\r\x1b[B\x1b[B\x1b[B\r";
+    ui.app.write(open)?;
+    ui.wait(|s| s.contents().contains("Fireworks AI API key:"))?;
+    ui.app.write("\x1b[200~Bearer fw_fixture_hidden\x1b[201~")?;
+    ui.wait(|s| s.contents().contains("Fireworks AI API key: ****"))?;
+    ui.xterm_checkpoint("masked");
+    ui.app.write("\r")?;
+    ui.wait(|s| {
+        s.contents().contains("glm-5p3-flash (saved)") && s.contents().contains("kimi-k3p2-flash")
+    })?;
+    ui.xterm_checkpoint("models");
+    ui.app.write("\x03")?;
+    ui.wait(|s| s.contents().contains("Config cancelled"))?;
+    let saved = read()?;
+    assert_eq!(saved["fireworks"]["api_key"], "fw_fixture_hidden");
+    assert_eq!(saved["provider"], "openrouter");
+    ui.app.write(open)?;
+    ui.wait(|s| s.contents().contains("Use saved API key"))?;
+    ui.app.write("\r")?;
+    ui.wait(|s| s.contents().contains("Select model (Fireworks AI)"))?;
+    ui.app.write("kimi-k3p2\r")?;
+    ui.wait(|s| {
+        s.contents()
+            .contains("Fireworks AI activated · accounts/fireworks/models/kimi-k3p2-flash")
+    })?;
+    ui.app.write("/status\r")?;
+    ui.wait(|s| {
+        s.contents().contains("provider")
+            && s.contents().contains("context tokens")
+            && !s.hide_cursor()
+    })?;
+    ui.xterm_checkpoint("status");
+    assert_eq!(read()?["provider"], "fireworks");
+    ui.app.write("/config\r\r")?;
+    ui.wait(|s| s.contents().contains("kimi-k3p2-flash (current)"))?;
+    ui.app.write("glm-5p3-flash\r")?;
+    ui.wait(|s| {
+        s.contents()
+            .contains("Fireworks AI activated · accounts/fireworks/models/glm-5p3-flash")
+    })?;
+    cache_router_catalog(&ui.app.home, "test/model")?;
+    ui.app.write("/config\r\x1b[B\r\r")?;
+    ui.wait(|s| s.contents().contains("Use saved API key"))?;
+    ui.app.write("\r")?;
+    ui.wait(|s| s.contents().contains("test/model (saved)"))?;
+    ui.app.write("\r")?;
+    ui.wait(|s| s.contents().contains("OpenRouter activated · test/model"))?;
+    let mut restored = read()?;
+    assert_eq!(
+        restored
+            .as_object_mut()
+            .unwrap()
+            .remove("fireworks")
+            .unwrap(),
+        saved["fireworks"]
+    );
+    assert_eq!(original, restored);
+    assert!(!String::from_utf8_lossy(&ui.app.transcript()).contains("fw_fixture_hidden"));
+    assert!(
+        !log_events(&ui.app.home)?
+            .iter()
+            .any(|e| e.to_string().contains("fw_fixture_hidden"))
+    );
+    ui.export_xterm("fireworks")?;
+    ui.app.exit()
+}

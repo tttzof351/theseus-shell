@@ -27,7 +27,7 @@ the command and its output, so you don’t need to paste the error message.
 
 ## Documentation
 
-- [Configuration](docs/CONFIG.md) — OpenRouter, ChatGPT, Z.ai, streaming and WebSearch
+- [Configuration](docs/CONFIG.md) — OpenRouter, ChatGPT, Z.ai, Fireworks AI, streaming and WebSearch
 - [Agent Skills](docs/SKILLS.md) — project instructions, personal skills and `/skills`
 - [MCP servers](docs/MCP.md)
 - [Build from source](docs/BUILD.md)

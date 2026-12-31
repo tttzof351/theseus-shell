@@ -8,7 +8,7 @@ use super::{
 use crate::agent::{
     chatgpt::{self, Action},
     config::{
-        LlmRequestSettings, Provider, has_authorization, model_catalog,
+        KeyProvider, LlmRequestSettings, Provider, has_authorization, model_catalog,
         model_catalog::ModelCatalogSource,
     },
     worker::Operation,
@@ -52,6 +52,7 @@ fn provider_name(provider: Provider) -> &'static str {
         Provider::OpenRouter => "OpenRouter",
         Provider::ChatGpt => "ChatGPT",
         Provider::Zai => "Z.ai",
+        Provider::Fireworks => "Fireworks AI",
     }
 }
 
@@ -64,6 +65,7 @@ fn active_model(settings: &LlmRequestSettings) -> Option<&str> {
             .and_then(Value::as_str),
         Provider::ChatGpt => settings.chatgpt.model.as_deref(),
         Provider::Zai => Some(&settings.zai.model),
+        Provider::Fireworks => Some(&settings.fireworks.model),
     }
 }
 
@@ -71,7 +73,8 @@ impl ApiKeyKind {
     fn title(self) -> &'static str {
         match self {
             Self::OpenRouter => "OpenRouter",
-            Self::Zai => "Z.ai GLM Coding Plan",
+            Self::Provider(KeyProvider::Zai) => "Z.ai GLM Coding Plan",
+            Self::Provider(KeyProvider::Fireworks) => "Fireworks AI",
             Self::Tavily => "Tavily",
         }
     }
@@ -122,7 +125,7 @@ impl Application {
         let settings = &self.config.llm_request_settings;
         match kind {
             ApiKeyKind::OpenRouter => has_authorization(&settings.openrouter.header),
-            ApiKeyKind::Zai => !settings.zai.api_key.is_empty(),
+            ApiKeyKind::Provider(provider) => !provider.settings(settings).api_key.is_empty(),
             ApiKeyKind::Tavily => !self.config.web_search.tavily_api_key.trim().is_empty(),
         }
     }
@@ -134,6 +137,14 @@ impl Application {
             (true, false) => "Selected · Not configured",
             (false, true) => "Configured",
             (false, false) => "Not configured",
+        };
+        let entry = |provider: KeyProvider| {
+            let kind = ApiKeyKind::Provider(provider);
+            (
+                ConfigAction::Manage(kind),
+                provider_name(provider.provider()),
+                status(provider.provider(), self.key_configured(kind)),
+            )
         };
         let chat = match chatgpt::accounts(&self.config_path) {
             Ok(accounts) => status(
@@ -158,11 +169,8 @@ impl Application {
                     ),
                 ),
                 (ConfigAction::Accounts, "ChatGPT", chat),
-                (
-                    ConfigAction::Manage(ApiKeyKind::Zai),
-                    "Z.ai",
-                    status(Provider::Zai, self.key_configured(ApiKeyKind::Zai)),
-                ),
+                entry(KeyProvider::Zai),
+                entry(KeyProvider::Fireworks),
             ],
         );
     }
@@ -310,7 +318,10 @@ impl Application {
     pub(super) fn use_saved_key(&mut self, kind: ApiKeyKind) -> io::Result<()> {
         match kind {
             ApiKeyKind::OpenRouter => self.load_models(None)?,
-            ApiKeyKind::Zai => self.show_model_catalog(model_catalog::zai_models()),
+            ApiKeyKind::Provider(provider) => self.show_model_catalog(model_catalog::key_models(
+                provider,
+                &self.config.llm_request_settings,
+            )),
             ApiKeyKind::Tavily => self.save_config_patch(ConfigPatch::WebSearchDisabled(false))?,
         }
         Ok(())
@@ -323,7 +334,8 @@ impl Application {
                 self.warn_custom_router();
                 ApiKeyKind::OpenRouter
             }
-            Provider::Zai => ApiKeyKind::Zai,
+            Provider::Zai => ApiKeyKind::Provider(KeyProvider::Zai),
+            Provider::Fireworks => ApiKeyKind::Provider(KeyProvider::Fireworks),
         };
         if self.key_configured(kind) {
             self.use_saved_key(kind)
@@ -421,7 +433,7 @@ impl Application {
     fn save_key(&mut self, kind: ApiKeyKind, key: &str) -> io::Result<()> {
         let patch = match kind {
             ApiKeyKind::Tavily => ConfigPatch::TavilyKey(key.into()),
-            ApiKeyKind::Zai => ConfigPatch::ZaiKey(key.into()),
+            ApiKeyKind::Provider(provider) => ConfigPatch::ProviderKey(provider, key.into()),
             ApiKeyKind::OpenRouter => ConfigPatch::SetAuthorization(if key.is_empty() {
                 String::new()
             } else {
@@ -438,7 +450,7 @@ impl Application {
         );
         let settings = &self.config.llm_request_settings;
         let (provider, current) = match catalog.source {
-            ModelCatalogSource::Zai => (Provider::Zai, Some(settings.zai.model.as_str())),
+            ModelCatalogSource::Key(key) => (key.provider(), key.saved_model(settings)),
             ModelCatalogSource::ChatGpt(id) => (
                 Provider::ChatGpt,
                 settings
@@ -508,7 +520,9 @@ impl Application {
                     return Ok(false);
                 };
                 let patch = match source {
-                    ModelCatalogSource::Zai => ConfigPatch::ZaiModel(model),
+                    ModelCatalogSource::Key(provider) => {
+                        ConfigPatch::ProviderModel(*provider, model)
+                    }
                     ModelCatalogSource::ChatGpt(id) => ConfigPatch::ChatGpt(*id, model),
                     _ => ConfigPatch::OpenRouterModel(model),
                 };
@@ -527,9 +541,11 @@ impl Application {
             self.config.save_at(&self.config_path)?;
         }
         let key = match &patch {
-            ConfigPatch::ZaiKey(key) => {
-                Some((ApiKeyKind::Zai, Provider::Zai, format!("Bearer {key}")))
-            }
+            ConfigPatch::ProviderKey(provider, key) => Some((
+                ApiKeyKind::Provider(*provider),
+                provider.provider(),
+                format!("Bearer {key}"),
+            )),
             ConfigPatch::SetAuthorization(value) => {
                 Some((ApiKeyKind::OpenRouter, Provider::OpenRouter, value.clone()))
             }
@@ -624,7 +640,8 @@ impl Application {
 
 fn model_catalog_source_label(source: &ModelCatalogSource) -> &'static str {
     match source {
-        ModelCatalogSource::Zai => "(Z.ai GLM Coding Plan)",
+        ModelCatalogSource::Key(KeyProvider::Zai) => "(Z.ai GLM Coding Plan)",
+        ModelCatalogSource::Key(KeyProvider::Fireworks) => "(Fireworks AI)",
         ModelCatalogSource::ChatGpt(_) => "(ChatGPT plan)",
         ModelCatalogSource::Fresh => "(OpenRouter)",
         ModelCatalogSource::Cache => "(OpenRouter, cache)",

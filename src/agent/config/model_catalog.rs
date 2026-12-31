@@ -8,7 +8,7 @@ use crate::common::cancellation::CancellationEvent;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::models;
+use super::{KeyProvider, key_provider::FIRE_PASS_ROUTE, models};
 
 const OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
@@ -24,7 +24,7 @@ pub(crate) struct ModelOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModelCatalogSource {
     ChatGpt(uuid::Uuid),
-    Zai,
+    Key(KeyProvider),
     Fresh,
     Cache,
     StaleCache,
@@ -55,15 +55,23 @@ struct CachedModels {
     models: Vec<ModelOption>,
 }
 
-pub(crate) fn zai_models() -> ModelCatalog {
+pub(crate) fn key_models(
+    provider: KeyProvider,
+    settings: &super::LlmRequestSettings,
+) -> ModelCatalog {
+    let ids = if provider.fire_pass(&provider.settings(settings).api_key) {
+        &[FIRE_PASS_ROUTE][..]
+    } else {
+        provider.models()
+    };
     ModelCatalog {
-        source: ModelCatalogSource::Zai,
-        models: super::zai::MODELS
+        source: ModelCatalogSource::Key(provider),
+        models: ids
             .iter()
-            .map(|id| ModelOption {
-                id: (*id).into(),
-                name: None,
-                context_length: Some(1_000_000),
+            .map(|&id| ModelOption {
+                id: id.into(),
+                name: (id == FIRE_PASS_ROUTE).then(|| "Kimi Fast (Fire Pass)".into()),
+                context_length: (provider == KeyProvider::Zai).then_some(1_000_000),
             })
             .collect(),
     }

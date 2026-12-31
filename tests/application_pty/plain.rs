@@ -179,6 +179,27 @@ fn plain_config_finishes_key_setup_and_preserves_selection_on_cancel_or_removal(
     assert_eq!(read()?, removed);
     assert!(run("1\n")?.contains("Z.ai API key:"));
     assert_eq!(read()?, removed);
+
+    let output = run("2\n4\nfpk_fixture-key\n\n")?;
+    assert!(
+        output.contains("Fireworks AI activated · accounts/fireworks/routers/kimi-fast-latest")
+    );
+    assert!(!output.contains("glm-5p3-flash"));
+    let active = read()?;
+    assert_eq!(active["zai"], removed["zai"]);
+    assert_eq!(active["provider"], "fireworks");
+    assert_eq!(active["fireworks"]["api_key"], "fpk_fixture-key");
+    run("2\n4\n2\nfw_fixture-key\nglm-5p3-flash\n")?;
+    let changed = read()?;
+    assert_eq!(
+        changed["fireworks"]["model"],
+        "accounts/fireworks/models/glm-5p3-flash"
+    );
+    assert_eq!(changed["fireworks"]["api_key"], "fw_fixture-key");
+    run("2\n4\n3\n2\n")?;
+    let disconnected = read()?;
+    assert_eq!(disconnected["provider"], "fireworks");
+    assert_eq!(disconnected["fireworks"]["api_key"], "");
     fs::remove_dir_all(home)?;
     Ok(())
 }

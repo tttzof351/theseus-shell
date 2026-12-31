@@ -713,7 +713,7 @@ fn compact_trim_retry_preserves_streaming_and_rejects_semantic_or_protocol_retri
 
 #[test]
 fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
-    use crate::agent::{config::zai::CODING_URL, test_http::receive};
+    use crate::agent::{config::KeyProvider, test_http::receive};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let mut config = AgentConfig::default_empty();
@@ -732,7 +732,7 @@ fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
         .body
         .insert("model".into(), json!("router-model"));
     let mut agent = Agent::new(config);
-    assert_eq!(agent.base_url, CODING_URL);
+    assert_eq!(agent.base_url, KeyProvider::Zai.endpoint());
     // An active key change must reach the very next request without a restart.
     let cancel = CancellationEvent::new();
     let (output, _events) = EventSink::channel(cancel.clone());
@@ -831,4 +831,114 @@ fn zai_unauthorized_explains_key_replacement_without_echoing_the_response() {
     );
     assert!(!error.contains("abc1"));
     server.join().unwrap();
+}
+
+#[test]
+fn fireworks_stream_uses_its_own_credentials_and_resumes_after_tools() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut config = AgentConfig::default_empty();
+    config.skills.enabled = false;
+    config.agent_settings.build_in_tools = vec!["bash".into()];
+    let settings = &mut config.llm_request_settings;
+    settings.provider = Provider::Fireworks;
+    settings.fireworks.api_key = "fw_fixture".into();
+    settings.fireworks.model = "accounts/fireworks/models/kimi-k3p2-flash".into();
+    settings.fireworks.retries = 1;
+    settings.zai.api_key = "zai-secret".into();
+    settings
+        .openrouter
+        .header
+        .insert("Authorization".into(), "Bearer router-secret".into());
+    let mut agent = Agent::new(config);
+    assert_eq!(
+        agent.base_url,
+        "https://api.fireworks.ai/inference/v1/chat/completions"
+    );
+    agent.base_url = agent
+        .base_url
+        .replace("https://api.fireworks.ai", &format!("http://{addr}"));
+    let server = thread::spawn(move || {
+        for turn in 0..2 {
+            let (mut stream, headers, body) = crate::agent::test_http::receive(&listener);
+            assert!(headers.starts_with("post /inference/v1/chat/completions "));
+            assert!(headers.contains("authorization: bearer fw_fixture\r\n"));
+            assert!(
+                !headers.contains("secret")
+                    && !body.contains("secret")
+                    && !body.contains("fw_fixture")
+            );
+            let request: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                request["model"],
+                "accounts/fireworks/models/kimi-k3p2-flash"
+            );
+            assert_eq!(request["stream"], true);
+            assert_eq!(request["tools"][0]["function"]["name"], "bash");
+            for field in [
+                "thinking",
+                "tool_stream",
+                "include_reasoning",
+                "parallel_tool_calls",
+            ] {
+                assert!(request.get(field).is_none());
+            }
+            stream.write_all(SSE_HEADERS).unwrap();
+            if turn == 0 {
+                for delta in [
+                    json!({"role":"assistant","reasoning_content":"check environment"}),
+                    json!({"tool_calls":[{"id":"fw_call","index":0,"type":"function","function":{"name":"bash","arguments":"{\"command\":"}}]}),
+                    json!({"tool_calls":[{"index":0,"function":{"arguments":"\"printf FW_RESULT\"}"}}]}),
+                ] {
+                    let chunk = json!({"choices":[{"index":0,"delta":delta}]});
+                    write!(stream, "data: {chunk}\n\n").unwrap();
+                }
+                stream
+                    .write_all(done().replace("stop", "tool_calls").as_bytes())
+                    .unwrap();
+            } else {
+                let messages = request["messages"].as_array().unwrap();
+                let assistant = &messages[messages.len() - 2];
+                assert_eq!(assistant["reasoning_content"], "check environment");
+                assert!(assistant.get("reasoning").is_none());
+                let tool = messages.last().unwrap();
+                assert_eq!(tool["tool_call_id"], "fw_call");
+                assert!(tool["content"].as_str().unwrap().contains("FW_RESULT"));
+                stream.write_all(delta("FW_OK").as_bytes()).unwrap();
+                let end = json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":91,"completion_tokens":3,"total_tokens":94}});
+                write!(stream, "data: {end}\n\ndata: [DONE]\n\n").unwrap();
+            }
+        }
+    });
+    assert_eq!(agent.run("check tool").unwrap(), "FW_OK\n");
+    server.join().unwrap();
+    assert_eq!(agent.latest_context_tokens(), Some(91));
+}
+
+#[test]
+fn fireworks_rejects_redirects_and_hides_invalid_keys() {
+    for status in [307, 401] {
+        let (url, server) = server(1, move |_, stream, _| {
+            let body = if status == 401 {
+                r#"{"error":{"message":"bad key fw_secret"}}"#
+            } else {
+                ""
+            };
+            write!(stream, "HTTP/1.1 {status} Error\r\nLocation: /redirect\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let mut config = AgentConfig::default_empty();
+        config.skills.enabled = false;
+        config.llm_request_settings.provider = Provider::Fireworks;
+        config.llm_request_settings.fireworks.api_key = "fw_secret".into();
+        let mut agent = Agent::new(config);
+        agent.base_url = url;
+        let error = agent.run("test").unwrap_err().to_string();
+        assert!(error.contains(&status.to_string()), "{error}");
+        assert!(!error.contains("fw_secret"));
+        if status == 401 {
+            assert!(error.contains("Fireworks AI → Update API key"));
+        }
+        server.join().unwrap();
+    }
 }

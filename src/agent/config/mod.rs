@@ -7,11 +7,12 @@ use crate::input::{ShellHighlightPalette, default_shell_highlight_palette};
 mod jsonc;
 mod migration;
 use migration::normalize;
+mod key_provider;
 pub(crate) mod model_catalog;
 pub(crate) mod models;
 mod store;
-pub(crate) mod zai;
 pub(crate) use jsonc::{config_input, jsonc_parse_options};
+pub(crate) use key_provider::KeyProvider;
 pub(crate) use store::{ConfigUpdate, default_config_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +105,7 @@ pub enum Provider {
     OpenRouter,
     ChatGpt,
     Zai,
+    Fireworks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -111,7 +113,8 @@ pub struct LlmRequestSettings {
     pub provider: Provider,
     pub openrouter: RequestSettings,
     pub chatgpt: ChatGptSettings,
-    pub zai: zai::ZaiSettings,
+    pub zai: key_provider::ApiKeySettings,
+    pub fireworks: key_provider::ApiKeySettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -248,7 +251,8 @@ impl AgentConfig {
             llm_request_settings: LlmRequestSettings {
                 provider: Provider::OpenRouter,
                 chatgpt: Default::default(),
-                zai: Default::default(),
+                zai: KeyProvider::Zai.defaults(),
+                fireworks: KeyProvider::Fireworks.defaults(),
                 openrouter: RequestSettings {
                     base_url: models::DEFAULT_BASE_URL.to_string(),
                     retries: models::DEFAULT_LLM_REQUEST_RETRIES,
@@ -328,8 +332,8 @@ mod tests {
     use crate::input::ShellHighlightStyle;
 
     use super::{
-        AgentConfig, AgentSettings, ImageInputSettings, LlmRequestSettings, McpServerConfig,
-        McpTransport, Provider, RequestSettings, ShellSettings, WebSearchSettings,
+        AgentConfig, AgentSettings, ImageInputSettings, KeyProvider, LlmRequestSettings,
+        McpServerConfig, McpTransport, Provider, RequestSettings, ShellSettings, WebSearchSettings,
         default_compact_prompt, default_system_prompt, models,
     };
 
@@ -1355,7 +1359,8 @@ mod tests {
             llm_request_settings: LlmRequestSettings {
                 provider: Provider::OpenRouter,
                 chatgpt: Default::default(),
-                zai: Default::default(),
+                zai: KeyProvider::Zai.defaults(),
+                fireworks: KeyProvider::Fireworks.defaults(),
                 openrouter: RequestSettings {
                     base_url: "https://example.test/chat".to_string(),
                     retries: 5,

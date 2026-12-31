@@ -494,6 +494,58 @@ fn validate_build_in_tools(build_in_tools: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+fn read_key_provider(
+    provider: super::KeyProvider,
+    settings: &Map<String, Value>,
+    selected: super::Provider,
+) -> io::Result<super::key_provider::ApiKeySettings> {
+    let name = provider.section();
+    let invalid = |field: &str, message: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("llm_request_settings.{name}.{field} {message}"),
+        )
+    };
+    let mut config = provider.defaults();
+    if !settings.contains_key(name) && selected != provider.provider() {
+        return Ok(config);
+    }
+    let section = read_object_ref(settings, name)?;
+    if section.contains_key("base_url")
+        && read_string_field(section, "base_url")? != provider.endpoint()
+    {
+        return Err(invalid(
+            "base_url",
+            &format!("must be {}", provider.endpoint()),
+        ));
+    }
+    // Removing a key leaves an explicit empty string and preserves the selected model.
+    if selected == provider.provider() || section.contains_key("api_key") {
+        config.api_key = read_string_field(section, "api_key")?;
+        if !config.api_key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(invalid("api_key", "contains invalid characters"));
+        }
+    }
+    if section.contains_key("model") {
+        config.model = read_string_field(section, "model")?;
+        if config.model.trim().is_empty() {
+            return Err(invalid("model", "must not be empty"));
+        }
+    } else if provider.fire_pass(&config.api_key) {
+        config.model = super::key_provider::FIRE_PASS_ROUTE.into();
+    }
+    config.retries = read_optional_usize_field(section, "retries")?.unwrap_or(config.retries);
+    config.connect_timeout_seconds = read_optional_usize_field(section, "connect_timeout_seconds")?
+        .unwrap_or(config.connect_timeout_seconds);
+    config.stream_idle_timeout_seconds =
+        read_optional_usize_field(section, "stream_idle_timeout_seconds")?
+            .unwrap_or(config.stream_idle_timeout_seconds);
+    if config.stream_idle_timeout_seconds == 0 {
+        return Err(invalid("stream_idle_timeout_seconds", "must be positive"));
+    }
+    Ok(config)
+}
+
 fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmRequestSettings> {
     let settings = read_object_ref(object, "llm_request_settings")?;
 
@@ -501,7 +553,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "llm_request_settings.provider must be openrouter, chatgpt or zai",
+                "llm_request_settings.provider must be openrouter, chatgpt, zai or fireworks",
             )
         })?;
     let router = read_object_ref(settings, "openrouter")?;
@@ -567,30 +619,9 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         connect_timeout_seconds: read_usize_field(plan, "connect_timeout_seconds")?,
         stream_idle_timeout_seconds: idle,
     };
-    let zai: super::zai::ZaiSettings = settings
-        .get("zai")
-        .map(|value| serde_json::from_value(value.clone()))
-        .transpose()
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Invalid llm_request_settings.zai settings",
-            )
-        })?
-        .unwrap_or_default();
-    // A removed key is explicitly empty. Keep the selected provider and model
-    // so reconnecting never silently switches to a different billing account.
-    if provider == super::Provider::Zai
-        && settings.get("zai").and_then(|z| z.get("api_key")).is_none()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Missing llm_request_settings.zai.api_key",
-        ));
-    }
-    zai.validate()?;
     Ok(LlmRequestSettings {
-        zai,
+        zai: read_key_provider(super::KeyProvider::Zai, settings, provider)?,
+        fireworks: read_key_provider(super::KeyProvider::Fireworks, settings, provider)?,
         provider,
         openrouter,
         chatgpt,

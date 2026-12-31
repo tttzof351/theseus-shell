@@ -63,8 +63,10 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
         .get_object("llm_request_settings")
         .ok_or_else(|| invalid("config field `llm_request_settings` must be an object"))?;
     unique_keys(settings, "llm_request_settings")?;
-    if let Some(zai) = settings.get_object("zai") {
-        unique_keys(zai, "llm_request_settings.zai")?;
+    for key in ["zai", "fireworks"] {
+        if let Some(section) = settings.get_object(key) {
+            unique_keys(section, &format!("llm_request_settings.{key}"))?;
+        }
     }
     if settings.get("openrouter").is_some() || settings.get("chatgpt").is_some() {
         if ROUTER
@@ -390,6 +392,10 @@ mod tests {
             new.replace(
                 r#""web_search": {"#,
                 r#""web_search": {"tavily_api_key":"duplicate","#,
+            ),
+            new.replace(
+                r#""fireworks": {"#,
+                r#""fireworks": {"api_key":"duplicate","#,
             ),
             new.replace("\"chatgpt\": {", "\"wrong\": {"),
             new.replace(

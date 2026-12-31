@@ -1,14 +1,14 @@
 use crate::agent::{
     AgentConfig,
-    config::{ConfigUpdate, config_input, jsonc_parse_options, zai::ZaiSettings},
+    config::{ConfigUpdate, KeyProvider, config_input, jsonc_parse_options},
 };
 use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
 use std::{io, path::Path};
 
 pub(super) enum ConfigPatch {
     OpenRouterModel(String),
-    ZaiModel(String),
-    ZaiKey(String),
+    ProviderModel(KeyProvider, String),
+    ProviderKey(KeyProvider, String),
     ChatGpt(uuid::Uuid, String),
     WebSearchDisabled(bool),
     SetAuthorization(String),
@@ -31,14 +31,19 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
     let settings = config_object_field(&object, "llm_request_settings", "llm_request_settings")?;
     let router = config_object_field(&settings, "openrouter", "llm_request_settings.openrouter")?;
     match patch {
-        ConfigPatch::ZaiKey(key) => {
-            let plan = zai_section(&settings)?;
+        ConfigPatch::ProviderKey(provider, key) => {
+            let plan = provider_section(&settings, provider)?;
             set_or_insert_config_string(&plan, "api_key", key, &["model"]);
         }
-        ConfigPatch::ZaiModel(model) => {
-            let plan = zai_section(&settings)?;
+        ConfigPatch::ProviderModel(provider, model) => {
+            let plan = provider_section(&settings, provider)?;
             set_or_insert_config_string(&plan, "model", model, &["retries"]);
-            set_or_insert_config_string(&settings, "provider", "zai".into(), &["openrouter"]);
+            set_or_insert_config_string(
+                &settings,
+                "provider",
+                provider.section().into(),
+                &["openrouter"],
+            );
         }
         ConfigPatch::TavilyKey(key) => {
             let web = object
@@ -94,14 +99,15 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
     Ok(root.to_string())
 }
 
-fn zai_section(settings: &CstObject) -> io::Result<CstObject> {
-    if settings.get("zai").is_none() {
+fn provider_section(settings: &CstObject, provider: KeyProvider) -> io::Result<CstObject> {
+    let name = provider.section();
+    if settings.get(name).is_none() {
         settings.append(
-            "zai",
-            config_input(serde_json::to_value(ZaiSettings::default())?),
+            name,
+            config_input(serde_json::to_value(provider.defaults())?),
         );
     }
-    config_object_field(settings, "zai", "llm_request_settings.zai")
+    config_object_field(settings, name, &format!("llm_request_settings.{name}"))
 }
 
 fn config_object_field(object: &CstObject, name: &str, path: &str) -> io::Result<CstObject> {

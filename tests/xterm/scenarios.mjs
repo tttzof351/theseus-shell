@@ -12,6 +12,26 @@ const tablePreview = i => ({
 const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
 
 export const scenarios = {
+  fireworks: {
+    masked: {
+      screenContains: ['Fireworks AI API key: ****'],
+      normalExcludes: ['fw_fixture_hidden'],
+    },
+    models: {
+      screenContains: ['Select model (Fireworks AI)', 'glm-5p3-flash (saved)', 'kimi-k3p2-flash'],
+      normalExcludes: ['fw_fixture_hidden'],
+    },
+    status: {
+      screenContains: ['provider', 'Fireworks AI', 'kimi-k3p2-flash', 'context tokens'],
+      normalExcludes: ['fw_fixture_hidden'],
+    },
+    final: {
+      normalOnce: ['Fireworks AI activated · accounts/fireworks/models/kimi-k3p2-flash',
+        'Fireworks AI activated · accounts/fireworks/models/glm-5p3-flash', 'OpenRouter activated · test/model'],
+      normalExcludes: ['fw_fixture_hidden', 'Select model (Fireworks AI)'],
+      cursorAfter: 'tester theseus-shell> ', spinner: false,
+    },
+  },
   'agent-subshell': {
     final: {
       normalOnce: ['SESSION_READY', 'STATE_0_original_active', 'STATE_1_original_active', 'STATE_CHECKED', 'USER_original_active'],
