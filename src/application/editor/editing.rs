@@ -66,6 +66,48 @@ impl UnifiedEditor {
         }
     }
 
+    pub(in crate::application) fn insert_last_argument(
+        &mut self,
+        history: &mut crate::application::history::History,
+    ) {
+        if matches!(self.mode, EditorMode::ApiKey(_)) || self.history_is_browsing() {
+            return;
+        }
+        let repeat = self.argument_cycle.is_some();
+        let commands = self
+            .argument_cycle
+            .get_or_insert_with(|| Box::new(history.argument_commands().into_iter()));
+        for command in commands {
+            let Some(argument) = crate::shell::input_syntax::last_argument(&command) else {
+                continue;
+            };
+            if argument
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            {
+                continue;
+            }
+            if repeat {
+                // Every choice replaces the same range and shares one undo step.
+                let Some(original) = self.undo.steps.back() else {
+                    return;
+                };
+                self.buffer.clone_from(original);
+            } else {
+                self.stop_history();
+                self.checkpoint();
+            }
+            if argument.contains('\n') {
+                self.buffer.insert_text(argument);
+            } else {
+                self.buffer
+                    .replace_before_cursor(self.buffer.cursor.char_offset, argument);
+            }
+            self.suggestion_hidden = true;
+            return;
+        }
+    }
+
     pub(super) fn yank(&mut self) {
         if !self.cut_text.is_empty() {
             self.prepare_edit();

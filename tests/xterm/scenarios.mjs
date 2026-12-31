@@ -12,6 +12,38 @@ const tablePreview = i => ({
 const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
 
 export const scenarios = {
+  'external-editor': {
+    opened: { alternate: true, screenContains: ['echo ORIGINAL'] },
+    edited: {
+      cursorAfter: "tester theseus-shell> printf 'EDITED_%s\\n' TEXT",
+      normalExcludes: ['EDITED_TEXT', 'draft.txt', 'echo ORIGINAL'],
+    },
+    undo: {
+      cursorAfter: 'tester theseus-shell> echo ORIGINA',
+      screenContains: ['echo ORIGINAL'],
+      normalExcludes: ['EDITED_', 'draft.txt'],
+    },
+    done: {
+      cursorAfter: 'tester theseus-shell> ',
+      screenContains: ['> echo ORIGINAL_OK\nORIGINAL_OK'],
+      normalExcludes: ['EDITED_', 'draft.txt'],
+    },
+  },
+  'last-argument': {
+    inserted: {
+      cursorAfter: "tester theseus-shell> echo 'Мои файлы/猫'",
+      screenContains: ["> echo 'Мои файлы/猫'!"],
+    },
+    undone: {
+      cursorAfter: 'tester theseus-shell> echo ',
+      screenContains: ['> echo !'],
+      screenExcludes: ['猫'],
+    },
+    done: {
+      cursorAfter: 'tester theseus-shell> ',
+      screenContains: ["> echo 'Мои файлы/猫'!\nМои файлы/猫!"],
+    },
+  },
   'editing-shortcuts': {
     cut: {
       cursorAfter: 'tester theseus-shell> echo путь/',

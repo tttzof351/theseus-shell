@@ -585,3 +585,67 @@ fn undo_reverts_tab_and_each_inline_acceptance_in_one_step() -> io::Result<()> {
     run_completed(&mut app, "М")?;
     app.exit()
 }
+
+#[test]
+fn alt_dot_inserts_raw_shell_argument_at_cursor_and_undo_restores_draft() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    let trace = xterm::Trace::default();
+    app.write("echo 'Мои файлы/猫'")?;
+    run_completed(&mut app, "Мои файлы/猫")?;
+    app.write("/help\r")?;
+    app.wait_until(settled_prompt_is_visible)?;
+    app.write("/shell\recho NEVER_RUN\x03")?;
+    app.wait_until(|b| screen_text(b).contains("Shell cancelled."))?;
+    app.write("\x0cecho !\x1b[D\x1b.")?;
+    let inserted =
+        app.wait_until(|b| draft_with_cursor(b, "echo 'Мои файлы/猫'!", "echo 'Мои файлы/猫'"))?;
+    trace.checkpoint(inserted.len(), "inserted");
+    app.write("\x1f")?;
+    let undone = app.wait_until(|b| draft_with_cursor(b, "echo !", "echo "))?;
+    trace.checkpoint(undone.len(), "undone");
+    app.write("\x1b[46;3u")?;
+    app.wait_until(|b| draft_with_cursor(b, "echo 'Мои файлы/猫'!", "echo 'Мои файлы/猫'"))?;
+    let done = run_completed(&mut app, "Мои файлы/猫!")?;
+    trace.checkpoint(done.len(), "done");
+    trace.export("last-argument", &done)?;
+    app.exit()
+}
+
+#[test]
+fn alt_dot_cycles_submitted_commands_without_evaluating_substitutions() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home.clone(), &cwd)?;
+    app.keep_home();
+    app.write("echo My\\ Folder")?;
+    run_completed(&mut app, "My Folder")?;
+    // The shell short-circuits this command. Recalling its argument must
+    // leave the file absent even if the editor contains a runnable command.
+    app.write("echo SAFE || echo $(touch ALT_DOT_RAN)")?;
+    run_completed(&mut app, "SAFE")?;
+    let mut other = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    other.write("echo OTHER_TAB")?;
+    run_completed(&mut other, "OTHER_TAB")?;
+    app.write("cat \x1b.")?;
+    app.wait_until(|b| draft(b, "cat $(touch ALT_DOT_RAN)"))?;
+    assert!(!cwd.join("ALT_DOT_RAN").exists());
+    app.write("\x1b.")?;
+    app.wait_until(|b| draft(b, r"cat My\ Folder"))?;
+    app.write("\x1b.")?;
+    app.wait_until(|b| draft(b, "cat OTHER_TAB"))?;
+    app.write("\x1f")?;
+    app.wait_until(|b| draft(b, "cat "))?;
+    app.write("\x03/shell\recho \x1b.\x1b.")?;
+    app.wait_until(|b| screen_text(b).contains(r"· echo My\ Folder"))?;
+    app.write("\r/end\r")?;
+    app.wait_until(|b| {
+        settled_prompt_is_visible(b) && screen_rows(b).iter().any(|line| line == "My Folder")
+    })?;
+    app.write("/ask\rExplain \x1b.")?;
+    app.wait_until(|b| screen_text(b).contains(r"· Explain My\ Folder"))?;
+    assert!(!cwd.join("ALT_DOT_RAN").exists());
+    app.write("\x03")?;
+    app.exit()?;
+    other.exit()
+}

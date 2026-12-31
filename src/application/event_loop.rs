@@ -1,7 +1,7 @@
 //! Managed scheduling: ready input, bounded backend work, then a coalesced frame.
 
 use super::{
-    Application, Interaction,
+    Application, Interaction, TerminalAction,
     ansi::char_len,
     interaction::{interaction_needs_input, is_key_action},
     terminal,
@@ -67,7 +67,7 @@ pub(super) fn run_interactive_application(
             renderer.render_final(&mut stdout, &screen, &app.publication, size)?;
             return Ok(app.last_command_status);
         }
-        if let Some(command) = app.pending_shell.take() {
+        if let Some(action) = app.pending_shell.take() {
             let (width, height) = size()?;
             let size = TerminalSize::new(width, height);
             app.prepare_document(size.width)?;
@@ -93,21 +93,27 @@ pub(super) fn run_interactive_application(
                     break;
                 }
             }
-            let previous_dir = app.working_dir.clone();
-            let result = app.run_shell_now(&command);
-            if let Some(input) = app.pending_command_log.take() {
-                app.log_command_finish(&input, result.as_ref().err());
-            }
-            let presentation = result?.expect("managed command has a terminal lease");
-            if let Some(path) = &app.working_dir
-                && Some(path) != previous_dir.as_ref()
-            {
-                terminal::report_working_directory(&mut stdout, path)?;
-                app.refresh_skill_preview();
-            }
+            let presentation = match action {
+                TerminalAction::Command(command) => {
+                    let previous_dir = app.working_dir.clone();
+                    let result = app.run_shell_now(&command);
+                    if let Some(input) = app.pending_command_log.take() {
+                        app.log_command_finish(&input, result.as_ref().err());
+                    }
+                    let presentation = result?.expect("managed command has a terminal lease");
+                    if let Some(path) = &app.working_dir
+                        && Some(path) != previous_dir.as_ref()
+                    {
+                        terminal::report_working_directory(&mut stdout, path)?;
+                        app.refresh_skill_preview();
+                    }
+                    app.return_to_command_editor();
+                    presentation
+                }
+                TerminalAction::EditDraft => app.edit_draft_now()?,
+            };
             let (width, height) = crossterm::terminal::size()?;
             let size = TerminalSize::new(width, height);
-            app.return_to_command_editor();
             app.prepare_document(size.width)?;
             // Adoption needs the previous managed frame's physical layout;
             // install this new layout only when the following UI frame renders.

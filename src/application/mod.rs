@@ -26,6 +26,7 @@ mod dispatch;
 mod document_layout;
 mod editor;
 mod event_loop;
+mod external_editor;
 mod history;
 mod interaction;
 mod markdown_references;
@@ -55,6 +56,11 @@ enum Interaction {
     Resume(PickerState, Vec<ResumeSession>),
 }
 
+enum TerminalAction {
+    Command(String),
+    EditDraft,
+}
+
 struct ShellPresentation {
     display: terminal::ShellDisplay,
     published: Option<crate::terminal_renderer::managed::PublicationAnchor>,
@@ -70,7 +76,7 @@ struct Application {
     rendered_stable_lines: usize,
     publication: Vec<crate::terminal_renderer::managed::PublicationUnit>,
     active_operation: Option<crate::agent::worker::ActiveOperation>,
-    pending_shell: Option<String>,
+    pending_shell: Option<TerminalAction>,
     transcript: Vec<RenderLine>,
     screen_cache: VirtualScreen,
     cached_transcript_lines: usize,

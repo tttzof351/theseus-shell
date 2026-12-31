@@ -1,8 +1,10 @@
 use crate::commands::{SlashCommand, parse_slash_command};
 
+mod argument;
 mod continuation;
 mod highlight;
 
+pub(crate) use argument::last_argument;
 use continuation::incomplete_reason;
 use highlight::analyze_shell_spans;
 

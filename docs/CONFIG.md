@@ -80,10 +80,32 @@ These shortcuts work at the main prompt and in multiline `/ask` and `/shell`.
 | `Ctrl+U` / `Ctrl+K` | Cut from the cursor to the start or end of the line |
 | `Ctrl+Y` | Insert the last cut from this draft |
 | `Ctrl+_` | Undo an edit and restore the cursor |
+| `Alt+.` | Insert the last argument from shell history at the cursor |
+| `Ctrl+X` then `Ctrl+E` | Open the draft in an external editor |
+
+After `ls 'My Documents'`, type `cd ` and press **Alt+.** to get
+`cd 'My Documents'`. Press it again to replace the argument with an earlier
+one. **Ctrl+_** undoes the whole sequence. Theseus checks up to 1,000 submitted
+shell commands, starting with this tab, then other sessions. It skips drafts,
+commands without arguments and here-documents. Quotes and escapes are preserved.
+Substitutions such as `$(pwd)` remain text until you run the command.
 
 A run of typing, a paste, a Tab completion or each accepted inline suggestion
 takes one undo step. Quoted and escaped spaces stay inside a word. Cut text
 and undo steps are local to the draft. API key fields keep neither.
+
+### External editor
+
+Set `export EDITOR=vim` in the current shell, then press **Ctrl+X** followed
+by **Ctrl+E**. Theseus uses `$EDITOR`, then `$VISUAL`, then `vi`. You can include
+quoted arguments. For a graphical editor, use a command that waits for the
+file to close, such as `export EDITOR="code --wait"`.
+
+Save and quit to return to the same input mode. Review the draft and submit
+it separately. **Ctrl+_** undoes the entire edit. If the editor fails or the
+file is unchanged, the original text and cursor stay in place. The shortcut
+is available while editing an idle prompt, outside API key fields and history
+previews.
 
 ## Command history and inline suggestions
 

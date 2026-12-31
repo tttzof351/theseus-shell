@@ -3,7 +3,7 @@ use super::{Application, Interaction, editor::EditorMode};
 use crate::{commands::parse_slash_command, input};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -51,6 +51,7 @@ pub(super) struct History {
     pub entries: Vec<HistoryEntry>,
     pub suggestions: Vec<String>,
     draft: Option<HistoryEntry>,
+    memory_commands: VecDeque<String>,
 }
 
 impl History {
@@ -68,11 +69,20 @@ impl History {
             entries: vec![],
             suggestions: vec![],
             draft: None,
+            memory_commands: VecDeque::new(),
         };
         if !result.refresh(cwd)
             && let Some(dir) = dir
         {
             result.entries = load_history(&dir.join("history_command_v2.json")).unwrap_or_default();
+            result.memory_commands = result
+                .entries
+                .iter()
+                .rev()
+                .filter(|e| e.kind == HistoryKind::Shell)
+                .take(store::RECALL_LIMIT)
+                .map(|e| e.text.clone())
+                .collect();
         }
         result
     }
@@ -86,6 +96,11 @@ impl History {
                 None
             }
         }
+    }
+
+    pub fn argument_commands(&mut self) -> Vec<String> {
+        self.access(|store| store.argument_commands())
+            .unwrap_or_else(|| self.memory_commands.iter().cloned().collect())
     }
 
     pub fn refresh(&mut self, cwd: Option<&Path>) -> bool {
@@ -158,8 +173,15 @@ impl Application {
         if entry.text.is_empty() {
             return;
         }
-        self.history
-            .access(|store| store.record(&entry, self.working_dir.as_deref()));
+        if self
+            .history
+            .access(|store| store.record(&entry, self.working_dir.as_deref()))
+            .is_none()
+            && entry.kind == HistoryKind::Shell
+        {
+            self.history.memory_commands.push_front(entry.text.clone());
+            self.history.memory_commands.truncate(store::RECALL_LIMIT);
+        }
         self.history.draft = None;
         self.history.remember(entry);
     }

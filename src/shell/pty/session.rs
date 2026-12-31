@@ -189,6 +189,34 @@ impl PersistentShellSession {
         })
     }
 
+    // Read the live interactive shell's setting, including changes made
+    // after startup. This query must never consume queued editor keystrokes.
+    pub(crate) fn editor_command(&mut self, path: &std::path::Path) -> io::Result<String> {
+        let output =
+            self.run_internal_command(r#"command printf '%s' "${EDITOR:-${VISUAL:-vi}}""#)?;
+        let setting = std::str::from_utf8(&output.transcript)
+            .map_err(|_| io::Error::other("editor setting is not UTF-8"))?;
+        if setting.contains(char::is_control) {
+            return Err(io::Error::other(
+                "invalid control character in editor setting",
+            ));
+        }
+        let mut args = shell_words::split(setting)
+            .map_err(|_| io::Error::other("unmatched quote in editor setting"))?;
+        if args.first().is_none_or(String::is_empty) {
+            return Err(io::Error::other("empty editor command"));
+        }
+        args.push(path.to_string_lossy().into_owned());
+        // Execute in a child even when the configured name is a shell builtin.
+        Ok(format!(
+            "( exec {} )",
+            args.iter()
+                .map(|s| protocol::shell_single_quote(s))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ))
+    }
+
     pub fn current_working_dir(&mut self) -> io::Result<PathBuf> {
         let output = self.run_internal_command(SHELL_SNAPSHOT)?;
         self.update_snapshot(&output.transcript)

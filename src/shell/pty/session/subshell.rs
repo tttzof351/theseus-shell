@@ -1,28 +1,16 @@
 //! Tool commands inherit shell state, but never own the editor's terminal.
 use super::{PersistentShellSession, handle_shell_event, parse_completed_command};
-use crate::common::cancellation::CancellationEvent;
+use crate::common::{cancellation::CancellationEvent, tmp_files::JobDirectory};
 use rustix::fs::{CWD, Mode, mkfifoat};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::PathBuf,
+    os::unix::fs::OpenOptionsExt,
     sync::mpsc::RecvTimeoutError,
     time::Duration,
 };
 
-// Keep the PTY payload short, ASCII-only and independent of the command text.
-// In particular, quotes, control bytes and long lines must never be parsed by
-// Readline or break out of the parentheses in the user's shell.
-struct JobDirectory(PathBuf);
-
 impl JobDirectory {
-    fn new() -> io::Result<Self> {
-        let path = PathBuf::from(format!("/tmp/theseus-{}", uuid::Uuid::new_v4()));
-        fs::DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(path))
-    }
-
     fn pipe(&self, name: &str) -> io::Result<File> {
         let path = self.0.join(name);
         mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR)?;
@@ -30,12 +18,6 @@ impl JobDirectory {
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
-    }
-}
-
-impl Drop for JobDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

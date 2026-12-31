@@ -68,7 +68,7 @@ impl Application {
 
     pub(super) fn run_shell(&mut self, command: &str) -> io::Result<()> {
         if self.terminal.is_some() {
-            self.pending_shell = Some(command.into());
+            self.pending_shell = Some(super::TerminalAction::Command(command.into()));
             return Ok(());
         }
         self.run_shell_now(command).map(|_| ())

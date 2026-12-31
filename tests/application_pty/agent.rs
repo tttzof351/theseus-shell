@@ -657,9 +657,13 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
         app.write("\x1b[B\x1b[B\r")?;
         Ok(())
     };
+    app.write("echo NOT_A_KEY\r")?;
+    app.wait_until(|b| {
+        settled_prompt_is_visible(b) && screen_rows(b).iter().any(|line| line == "NOT_A_KEY")
+    })?;
     open_zai(&mut app)?;
     app.wait_until(|bytes| screen_text(bytes).contains("Z.ai API key:"))?;
-    app.write("zai-secret-\x12fixture")?;
+    app.write("zai-secret-\x12\x1b.\x18\x05fixture")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Z.ai API key: ****"))?;
     app.write("\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("new-model"))?;

@@ -25,6 +25,9 @@ mod shell;
 #[path = "application_pty/completion.rs"]
 mod completion;
 
+#[path = "application_pty/external_editor.rs"]
+mod external_editor;
+
 #[path = "application_pty/editor.rs"]
 mod editor;
 

@@ -22,7 +22,7 @@ const OLD_JSON: &str = "history_command_v2.json";
 type MigrationResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const RETENTION: i64 = 10_000;
-const RECALL_LIMIT: usize = 1_000;
+pub(super) const RECALL_LIMIT: usize = 1_000;
 
 pub(super) struct Store {
     db: Connection,
@@ -246,6 +246,18 @@ impl Store {
             )?;
         }
         Ok(())
+    }
+
+    // Read only submitted shell input. Other tabs cannot displace the
+    // previous command in this tab while the user is cycling arguments.
+    pub fn argument_commands(&self) -> rusqlite::Result<Vec<String>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT command FROM history WHERE kind='shell' AND draft=0 AND owner_pid IS NULL
+             ORDER BY (session_id IS ?1) DESC, id DESC LIMIT ?2",
+        )?;
+        statement
+            .query_map(params![self.session, RECALL_LIMIT], |row| row.get(0))?
+            .collect()
     }
 
     // Ctrl+R gets its own newest-first snapshot, independent of the arrow-key limit.
@@ -589,6 +601,8 @@ mod tests {
         let snapshot = a.snapshot(None).unwrap();
         assert_eq!(snapshot.entries.len(), 5);
         assert!(snapshot.suggestions.is_empty());
+        assert_eq!(a.argument_commands().unwrap(), ["one\ntwo", "other"]);
+        assert_eq!(b.argument_commands().unwrap(), ["other", "one\ntwo"]);
     }
 
     #[test]
@@ -604,6 +618,7 @@ mod tests {
         let mut history = super::super::History::open(Some(fixture.0.clone()), None);
         history.remember(shell("ls"));
         assert!(!history.refresh(None));
+        assert_eq!(history.argument_commands(), ["pwd"]);
         assert_eq!(history.entries, [shell("pwd"), shell("ls")]);
     }
 }

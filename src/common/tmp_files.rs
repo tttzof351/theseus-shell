@@ -10,6 +10,25 @@ use time::OffsetDateTime;
 
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+// Short, ASCII-only paths can safely be passed through the PTY protocol.
+// A private directory also contains any editor swap and backup files.
+pub(crate) struct JobDirectory(pub(crate) PathBuf);
+
+impl JobDirectory {
+    pub(crate) fn new() -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = PathBuf::from(format!("/tmp/theseus-{}", uuid::Uuid::new_v4()));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for JobDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 pub fn default_tmp_dir() -> io::Result<PathBuf> {
     home_dir()
         .map(|home| home.join(".theseus").join("tmp"))

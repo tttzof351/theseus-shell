@@ -1,6 +1,6 @@
 [package]
 name = "theseus"
-version = "0.4.7"
+version = "0.4.8"
 edition = "2024"
 rust-version = "1.96.0"
 
@@ -20,6 +20,7 @@ rustix = { version = "1.1.4", features = ["fs", "system"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 similar = "2"
+shell-words = "1.1"
 signal-hook = "0.3.18"
 syntect = "5.3.0"
 termimad = "0.34"

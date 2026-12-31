@@ -11,8 +11,8 @@ npm --prefix tests/xterm ci --ignore-scripts --no-audit --no-fund
 npm --prefix tests/xterm test
 ```
 
-The command runs shell completion tests in `tests/application_pty/completion.rs`
-and the HTTP/SSE tests in `tests/application_pty/streaming/`. Selected scenarios export their actual output
+The command runs the completion, external editor and HTTP/SSE tests in
+`tests/application_pty/`. Selected scenarios export their actual output
 bytes, resize boundaries and named checkpoints into a fresh `target/xterm/run-*`
 directory. Checkpoints use the exact bytes inspected by the Rust wait condition;
 completion checks must also wait for native history publication, since a hidden
@@ -25,6 +25,8 @@ LLM service.
 The traces cover the following scenarios.
 
 - Tab completion, cancellation, menu selection and a personal specification
+- Ctrl+X Ctrl+E with real Vim, return to the draft and one-step undo
+- Alt+. insertion of a quoted argument in the middle of a command, undo and execution
 - command editing, cut and yank, undo of a multiline paste and Unicode cursor placement
 - Ctrl+R and `/history` search, cursor restoration, selection and insertion
 - inline history suggestions, gray suffix styling, cursor position, partial

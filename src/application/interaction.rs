@@ -30,6 +30,33 @@ impl Application {
         ) {
             return Ok(false);
         }
+        let key = match &event {
+            Event::Key(key) if is_key_action(key.kind) => Some(*key),
+            _ => None,
+        };
+        let alt_dot =
+            key.is_some_and(|k| k.code == KeyCode::Char('.') && k.modifiers == KeyModifiers::ALT);
+        if (key.is_some() || matches!(event, Event::Paste(_)))
+            && let Interaction::Editor(editor) = &mut self.interaction
+        {
+            if !alt_dot {
+                editor.argument_cycle = None;
+            }
+            let prefix = std::mem::take(&mut editor.ctrl_x_pending);
+            if let Some(key) = key
+                && key.modifiers == KeyModifiers::CONTROL
+                && self.active_operation.is_none()
+                && !matches!(editor.mode, EditorMode::ApiKey(_))
+                && !editor.history_is_browsing()
+            {
+                if prefix && key.code == KeyCode::Char('e') {
+                    self.sync_multiline_draft();
+                    self.pending_shell = Some(super::TerminalAction::EditDraft);
+                    return Ok(true);
+                }
+                editor.ctrl_x_pending = key.code == KeyCode::Char('x');
+            }
+        }
         match &event {
             Event::Key(key) if is_key_action(key.kind) && self.suggestion_key(*key) => {
                 return Ok(true);
@@ -39,6 +66,10 @@ impl Application {
             }
             Event::Paste(_) => self.cancel_pending_completion(),
             _ => {}
+        }
+        if alt_dot && let Interaction::Editor(editor) = &mut self.interaction {
+            editor.insert_last_argument(&mut self.history);
+            return Ok(true);
         }
         if let Event::Key(key) = &event
             && is_key_action(key.kind)
