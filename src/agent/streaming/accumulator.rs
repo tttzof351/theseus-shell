@@ -25,6 +25,7 @@ struct Choice {
 struct ProviderDelta {
     role: Option<String>,
     content: Option<String>,
+    #[serde(alias = "reasoning_content")]
     reasoning: Option<String>,
     reasoning_details: Option<Vec<Value>>,
     tool_calls: Option<Vec<ToolDelta>>,

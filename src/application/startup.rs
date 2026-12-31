@@ -225,7 +225,7 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
     while interaction_needs_input(&app.interaction) {
         match &app.interaction {
             Interaction::ChatGptLogin(_) => unreachable!("remote login requires a terminal"),
-            Interaction::Config(picker) => {
+            Interaction::Config(picker, _) => {
                 println!("{}", picker.title);
                 for item in &picker.items {
                     if item.detail.is_empty() {
@@ -241,7 +241,6 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                 app.finish_config_picker(
                     selected.map_or(PickerOutcome::Cancel, PickerOutcome::Submit),
                 )?;
-                app.wait_for_operation()?;
             }
             Interaction::Models(picker, _) => {
                 println!("{}", picker.title);
@@ -257,6 +256,9 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                     .iter()
                     .find(|item| item.id == query.trim())
                     .or_else(|| {
+                        if query.trim().is_empty() {
+                            return picker.selected_item();
+                        }
                         let terms = query
                             .split_whitespace()
                             .map(str::to_ascii_lowercase)
@@ -267,7 +269,6 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                             terms.iter().all(|term| haystack.contains(term))
                         })
                     })
-                    .or_else(|| picker.selected_item())
                     .map(|item| item.id.clone());
                 app.finish_model_picker(
                     selected.map_or(PickerOutcome::Cancel, PickerOutcome::Submit),
@@ -291,9 +292,9 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                 EditorMode::ApiKey(kind) => {
                     if kind == super::editor::ApiKeyKind::Tavily {
                         println!("{}", super::config_ui::WEB_SEARCH_HELP);
-                        print!("{}", kind.prompt());
-                        io::stdout().flush()?;
                     }
+                    print!("{}", kind.prompt());
+                    io::stdout().flush()?;
                     if let Some(text) = read_plain_line(input)? {
                         app.execute_submission(EditorSubmission {
                             kind: SubmissionKind::ApiKey(kind),
@@ -325,6 +326,7 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                 EditorMode::Command => break,
             },
         }
+        app.wait_for_operation()?;
     }
     Ok(())
 }

@@ -159,27 +159,26 @@ fn cache_openrouter_models(ui: &UiPty) {
     let catalog = json!({
         "fetched_at_unix": now.as_secs(),
         "models": [
-            {"id":"fixture/model-a","name":"First","context_length":8000},
+            {"id":"openrouter/free","name":"First","context_length":8000},
             {"id":"fixture/model-b","name":"Second","context_length":16000},
         ]
     });
     fs::write(cache, catalog.to_string()).unwrap();
 }
 
-fn open_openrouter_accounts(ui: &mut UiPty) {
+fn open_providers(ui: &mut UiPty) {
     ui.write("/config\r");
     ui.wait(|screen| {
         let menu = screen.contents();
-        menu.contains("1. OpenRouter accounts")
-            && menu.contains("2. ChatGPT accounts")
+        menu.contains("1. Select model")
+            && menu.contains("2. Model providers")
+            && menu.contains("3. Web search providers")
             && menu.contains("Esc/Ctrl+C")
     });
-    let menu = ui.parser.lock().unwrap().screen().contents();
-    assert!(!menu.contains("Change model") && !menu.contains("Set OpenRouter API key"));
-    ui.write("\r");
+    ui.write("\x1b[B\r");
     ui.wait(|screen| {
         let menu = screen.contents();
-        menu.contains("1. Set API key") && menu.contains("2. Select model")
+        menu.contains("1. OpenRouter") && menu.contains("2. ChatGPT") && menu.contains("3. Z.ai")
     });
 }
 
@@ -191,8 +190,9 @@ fn model_catalog_loading_keeps_ui_live_and_preserves_draft_on_cancel_or_selectio
         ui.wait(|screen| !screen.contents().contains("Fixture waiting"));
         fs::write(ui.directory.join("hold-model-catalog"), b"hold").unwrap();
         cache_openrouter_models(&ui);
-        open_openrouter_accounts(&mut ui);
-        ui.write("\x1b[B\r");
+        ui.write("/config\r\r");
+        ui.wait(|screen| screen.contents().contains("OpenRouter API key:"));
+        ui.write("fixture-key\r");
         ui.wait(|screen| screen.contents().contains("Loading models"));
         let started = Instant::now();
         ui.resize(22, 90);
@@ -334,6 +334,15 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
         "credentials":{"id_token":"fake-id","access_token":"fake-access","refresh_token":"fake-refresh",
         "expires_at":123,"scope":"chatgpt.tokens.use.direct","earliest_refresh_at":0}
     }]});
+    let other_id = uuid::Uuid::new_v4();
+    let mut other = cfg["chatgpt_auth"]["accounts"][0].clone();
+    other["id"] = json!(other_id);
+    other["subject"] = json!("other");
+    other["email"] = json!("other@example.org");
+    cfg["chatgpt_auth"]["accounts"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
     fs::write(&path, format!("// user comment\n{cfg}")).unwrap();
     let read = || {
         AgentConfig::load_or_create_at(&path)
@@ -342,16 +351,16 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
             .llm_request_settings
     };
     for cancel in [true, false] {
-        ui.write("/config\r");
-        ui.wait(|screen| screen.contents().contains("ChatGPT accounts"));
+        open_providers(&mut ui);
+        ui.wait(|screen| screen.contents().contains("ChatGPT — Configured"));
         ui.write("\x1b[B\r");
         ui.wait(|screen| {
             let menu = screen.contents();
             menu.contains("Continue with ChatGPT")
-                && menu.contains("Select model for user@example.org")
-                && menu.contains("Sign out of user@example.org")
+                && menu.contains("1. user@example.org")
+                && menu.contains("Sign out — user@example.org")
         });
-        ui.write("\x1b[B\r");
+        ui.write("\r");
         ui.wait(|screen| screen.contents().contains("fixture-chatgpt"));
         assert_eq!(read().provider, Provider::OpenRouter);
         if cancel {
@@ -365,11 +374,38 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
     assert_eq!(read().provider, Provider::ChatGpt);
     assert_eq!(read().chatgpt.account, Some(id));
     assert_eq!(read().chatgpt.model.as_deref(), Some("fixture-chatgpt"));
-    open_openrouter_accounts(&mut ui);
-    ui.wait(|screen| screen.contents().contains("Switch back to OpenRouter"));
+    ui.write("/config\r\r");
+    ui.wait(|screen| screen.contents().contains("> fixture-chatgpt (current)"));
+    ui.write("\x03");
+    ui.wait(|screen| !screen.contents().contains("Select model (ChatGPT"));
+    open_providers(&mut ui);
+    ui.write("\x1b[B\r");
+    ui.wait(|screen| screen.contents().contains("2. other@example.org"));
+    ui.write("\x1b[B\r");
+    ui.wait(|screen| screen.contents().contains("> fixture-chatgpt"));
+    assert_eq!(read().chatgpt.account, Some(id));
+    ui.write("\r");
+    ui.wait(|screen| {
+        screen
+            .contents()
+            .matches("ChatGPT activated · fixture-chatgpt")
+            .count()
+            == 2
+    });
+    assert_eq!(read().chatgpt.account, Some(other_id));
+    cache_openrouter_models(&ui);
+    open_providers(&mut ui);
+    ui.write("\r");
+    ui.wait(|screen| screen.contents().contains("Use saved API key"));
+    ui.write("\r");
+    ui.wait(|screen| screen.contents().contains("openrouter/free"));
     assert_eq!(read().provider, Provider::ChatGpt);
-    ui.write("\x1b[B\x1b[B\r");
-    ui.wait(|screen| screen.contents().matches("Config saved").count() >= 2);
+    ui.write("\r");
+    ui.wait(|screen| {
+        screen
+            .contents()
+            .contains("OpenRouter activated · openrouter/free")
+    });
     assert_eq!(read().provider, Provider::OpenRouter);
     assert_eq!(
         read().openrouter.header["Authorization"],
@@ -402,32 +438,40 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
             .config
             .llm_request_settings
     };
-    open_openrouter_accounts(&mut ui);
+    open_providers(&mut ui);
     ui.write("\r");
     ui.wait(|screen| screen.contents().contains("OpenRouter API key:"));
     ui.write("fixture-key\r");
-    ui.wait(|screen| screen.contents().contains("Config saved"));
+    ui.wait(|screen| screen.contents().contains("fixture/model-b"));
     assert_eq!(
         read().openrouter.header["Authorization"],
         "Bearer fixture-key"
     );
     assert_eq!(read().provider, Provider::ChatGpt);
     assert!(!ui.history().join("\n").contains("fixture-key"));
-    for cancel in [true, false] {
-        open_openrouter_accounts(&mut ui);
-        ui.write("\x1b[B\r");
-        ui.wait(|screen| screen.contents().contains("fixture/model-b"));
-        assert_eq!(read().provider, Provider::ChatGpt);
-        if cancel {
-            ui.write("\x03");
-            ui.wait(|screen| screen.contents().contains("Config cancelled"));
-            assert_eq!(read().provider, Provider::ChatGpt);
-            assert_eq!(read().openrouter.body["model"], "openrouter/free");
-        } else {
-            ui.write("\x1b[B\r");
-            ui.wait(|screen| screen.contents().matches("Config saved").count() >= 2);
-        }
-    }
+    ui.write("\x03");
+    ui.wait(|screen| screen.contents().contains("Config cancelled"));
+    assert_eq!(read().provider, Provider::ChatGpt);
+    assert_eq!(read().openrouter.body["model"], "openrouter/free");
+
+    open_providers(&mut ui);
+    ui.write("\r");
+    ui.wait(|screen| screen.contents().contains("Use saved API key"));
+    ui.write("\x1b[B\r");
+    ui.wait(|screen| screen.contents().contains("OpenRouter API key:"));
+    ui.write("Bearer replacement-key\r");
+    ui.wait(|screen| screen.contents().contains("fixture/model-b"));
+    assert_eq!(
+        read().openrouter.header["Authorization"],
+        "Bearer replacement-key"
+    );
+    assert_eq!(read().provider, Provider::ChatGpt);
+    ui.write("\x1b[B\r");
+    ui.wait(|screen| {
+        screen
+            .contents()
+            .contains("OpenRouter activated · fixture/model-b")
+    });
     let settings = read();
     assert_eq!(settings.provider, Provider::OpenRouter);
     assert_eq!(settings.openrouter.body["model"], "fixture/model-b");
@@ -441,7 +485,7 @@ fn chatgpt_remote_login_masks_paste_retries_and_cancels_without_history() {
     ui.command("finish", "");
     ui.wait(|screen| !screen.contents().contains("Fixture waiting"));
     ui.resize(28, 90);
-    ui.write("/config\r\x1b[B\r\r");
+    ui.write("/config\r\x1b[B\r\x1b[B\r\r");
     ui.wait(|screen| screen.contents().contains("Sign in on another device"));
     ui.write("\x1b[B\r");
     ui.wait(|screen| {

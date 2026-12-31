@@ -1,14 +1,16 @@
 use crate::agent::{
     AgentConfig,
-    config::{ConfigUpdate, jsonc_parse_options},
+    config::{ConfigUpdate, config_input, jsonc_parse_options, zai::ZaiSettings},
 };
 use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
 use std::{io, path::Path};
 
 pub(super) enum ConfigPatch {
     OpenRouterModel(String),
+    ZaiModel(String),
+    ZaiKey(String),
     ChatGpt(uuid::Uuid, String),
-    OpenRouter,
+    WebSearchDisabled(bool),
     SetAuthorization(String),
     TavilyKey(String),
 }
@@ -29,14 +31,31 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
     let settings = config_object_field(&object, "llm_request_settings", "llm_request_settings")?;
     let router = config_object_field(&settings, "openrouter", "llm_request_settings.openrouter")?;
     match patch {
+        ConfigPatch::ZaiKey(key) => {
+            let plan = zai_section(&settings)?;
+            set_or_insert_config_string(&plan, "api_key", key, &["model"]);
+        }
+        ConfigPatch::ZaiModel(model) => {
+            let plan = zai_section(&settings)?;
+            set_or_insert_config_string(&plan, "model", model, &["retries"]);
+            set_or_insert_config_string(&settings, "provider", "zai".into(), &["openrouter"]);
+        }
         ConfigPatch::TavilyKey(key) => {
             let web = object
                 .object_value_or_create("web_search")
                 .ok_or_else(|| invalid_config("config field `web_search` must be an object"))?;
             set_or_insert_config_string(&web, "tavily_api_key", key, &[]);
+            if let Some(field) = web.get("disabled") {
+                field.set_value(false.into());
+            }
         }
-        ConfigPatch::OpenRouter => {
-            set_or_insert_config_string(&settings, "provider", "openrouter".into(), &["openrouter"])
+        ConfigPatch::WebSearchDisabled(disabled) => {
+            let web = config_object_field(&object, "web_search", "web_search")?;
+            if let Some(field) = web.get("disabled") {
+                field.set_value(disabled.into());
+            } else {
+                web.append("disabled", disabled.into());
+            }
         }
         ConfigPatch::ChatGpt(id, model) => {
             set_or_insert_config_string(&settings, "provider", "chatgpt".into(), &["openrouter"]);
@@ -73,6 +92,16 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
     }
 
     Ok(root.to_string())
+}
+
+fn zai_section(settings: &CstObject) -> io::Result<CstObject> {
+    if settings.get("zai").is_none() {
+        settings.append(
+            "zai",
+            config_input(serde_json::to_value(ZaiSettings::default())?),
+        );
+    }
+    config_object_field(settings, "zai", "llm_request_settings.zai")
 }
 
 fn config_object_field(object: &CstObject, name: &str, path: &str) -> io::Result<CstObject> {
@@ -146,6 +175,28 @@ mod tests {
             );
             assert_eq!(old, updated);
         }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn disabling_web_search_keeps_the_key_for_reactivation() {
+        let path = temporary_test_path("web-search-disabled");
+        AgentConfig::load_or_create_at(&path).unwrap();
+        let patch = |edit| patch_config_jsonc_file(&path, edit).unwrap().web_search;
+        patch(ConfigPatch::TavilyKey("tvly-first".into()));
+        let disabled = patch(ConfigPatch::WebSearchDisabled(true));
+        assert_eq!(disabled.api_key(), None);
+        assert_eq!(disabled.tavily_api_key, "tvly-first");
+        assert_eq!(
+            patch(ConfigPatch::WebSearchDisabled(false)).api_key(),
+            Some("tvly-first")
+        );
+        patch(ConfigPatch::WebSearchDisabled(true));
+        assert_eq!(
+            patch(ConfigPatch::TavilyKey("tvly-second".into())).api_key(),
+            Some("tvly-second")
+        );
+        assert_eq!(patch(ConfigPatch::TavilyKey(String::new())).api_key(), None);
         fs::remove_file(path).unwrap();
     }
 

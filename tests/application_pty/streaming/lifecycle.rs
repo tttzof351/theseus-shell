@@ -399,3 +399,64 @@ fn failed_stream_telemetry_retains_finish_usage_and_semantic_timing() -> io::Res
     );
     ui.app.exit()
 }
+
+#[test]
+fn pasting_zai_key_preserves_the_active_conversation() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    ui.app.write("/ask before key change\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.content("BEFORE_KEY_CHANGE")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("BEFORE_KEY_CHANGE") && spinner(s).is_none())?;
+
+    let key = format!("{}.{}", "abcdef0123456789".repeat(2), "K9aB".repeat(16));
+    ui.app.write("/config\r")?;
+    ui.wait(|s| s.contents().contains("Web search providers — None"))?;
+    ui.xterm_checkpoint("main");
+    ui.app.write("\x1b[B\r")?;
+    ui.wait(|s| s.contents().contains("3. Z.ai — Not configured"))?;
+    ui.app.write("\x1b[B\x1b[B\r")?;
+    ui.wait(|s| s.contents().contains("Z.ai API key:"))?;
+    ui.app.write(&format!("\x1b[200~{key}\r\n\x1b[201~\r"))?;
+    ui.wait(|s| {
+        s.contents().contains("glm-5.4 (saved)") && s.contents().contains("glm-5.3-flash")
+    })?;
+    ui.xterm_checkpoint("zai-models");
+    ui.app.write("\x03")?;
+    ui.wait(|s| s.contents().contains("Config cancelled"))?;
+    let config: Value =
+        serde_json::from_slice(&fs::read(ui.app.home.join(".theseus/config.jsonc"))?)?;
+    assert_eq!(config["llm_request_settings"]["zai"]["api_key"], key);
+    assert!(!String::from_utf8_lossy(&ui.app.transcript()).contains("abcdef01"));
+    assert!(
+        !log_events(&ui.app.home)?
+            .iter()
+            .any(|event| event.to_string().contains("abcdef01"))
+    );
+
+    cache_router_catalog(&ui.app.home, "test/model")?;
+    ui.app.write("/config\r\x1b[B\r\r")?;
+    ui.wait(|s| s.contents().contains("Update API key"))?;
+    ui.app.write("\x1b[B\r")?;
+    ui.wait(|s| s.contents().contains("OpenRouter API key:"))?;
+    ui.app.write("updated-fixture\r")?;
+    ui.wait(|s| s.contents().contains("> test/model (current)"))?;
+    ui.xterm_checkpoint("router-models");
+    ui.app.write("\r")?;
+    ui.wait(|s| s.contents().contains("OpenRouter activated · test/model"))?;
+    ui.app.write("/ask after key change\r")?;
+    let request = ui.server.request()?;
+    assert!(!request.to_string().contains(&key));
+    assert!(
+        request["messages"]
+            .to_string()
+            .contains("BEFORE_KEY_CHANGE")
+    );
+    ui.server.headers()?;
+    ui.server.content("AFTER_KEY_CHANGE")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("AFTER_KEY_CHANGE") && spinner(s).is_none())?;
+    ui.export_xterm("model-providers")?;
+    ui.app.exit()
+}

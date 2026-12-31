@@ -22,8 +22,9 @@ use super::{
 use crate::common::cancellation::CancellationEvent;
 use crate::common::events::EventSink;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Agent {
+    pub(super) provider: super::config::Provider,
     pub(super) chatgpt: Option<super::chatgpt::Session>,
     pub(super) base_url: String,
     pub(super) body: Map<String, Value>,
@@ -45,7 +46,7 @@ pub struct Agent {
     pub(super) mcp: McpManager,
     pub(super) system_prompt: String,
     pub(super) compact_prompt: String,
-    pub(super) client: Client,
+    pub(super) client: Result<Client, String>,
     pub(super) trajectory: Vec<TrajectoryMessage>,
     pub(super) latest_request_usage: super::status::LatestRequestUsage,
     pub(super) logger: Option<AppLogger>,
@@ -76,6 +77,15 @@ pub struct ShellCommandContext {
     pub output: String,
 }
 
+impl std::fmt::Debug for Agent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Agent")
+            .field("provider", &self.provider)
+            .field("model", &self.model_name())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Agent {
     pub fn new(config: AgentConfig) -> Self {
         Self::new_with_config_path(config, None)
@@ -86,6 +96,7 @@ impl Agent {
         let settings = config.llm_request_settings;
         let (chatgpt, request) = match settings.provider {
             Provider::OpenRouter => (None, settings.openrouter),
+            Provider::Zai => (None, settings.zai.into_request()),
             Provider::ChatGpt => {
                 let plan = settings.chatgpt;
                 let session = super::chatgpt::Session::new(plan.account, path);
@@ -119,6 +130,7 @@ impl Agent {
         );
 
         Self {
+            provider: settings.provider,
             chatgpt,
             base_url: request.base_url,
             body: request.body,
@@ -146,7 +158,7 @@ impl Agent {
             mcp: McpManager::new(config.mcp_servers),
             system_prompt,
             compact_prompt,
-            client: super::llm::llm_client(llm_connect_timeout),
+            client: super::llm::llm_client(llm_connect_timeout, settings.provider),
             trajectory,
             latest_request_usage: super::status::LatestRequestUsage::default(),
             logger: None,
@@ -155,14 +167,7 @@ impl Agent {
     }
 
     pub(super) fn has_authorization(&self) -> bool {
-        self.chatgpt.is_some()
-            || self.header.get("Authorization").is_some_and(|value| {
-                let value = value.trim();
-                !value.is_empty()
-                    && value
-                        .strip_prefix("Bearer")
-                        .is_none_or(|token| !token.trim().is_empty())
-            })
+        self.chatgpt.is_some() || super::config::has_authorization(&self.header)
     }
 
     pub fn reset_context(&mut self) {

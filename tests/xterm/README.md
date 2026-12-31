@@ -22,8 +22,9 @@ dependencies are pinned in `package-lock.json`; no browser or native Node PTY ad
 is required. The HTTP provider is a local fixture and uses no API keys or external
 LLM service.
 
-Seven traces cover the following scenarios.
+Eight traces cover the following scenarios.
 
+- provider menus, cancelling Z.ai setup and confirming the current OpenRouter model
 - masked key entry and switching WebSearch on and off during a conversation
 - 180 bash output rows followed by a 36-row streaming table;
 - a late Markdown reference, a code fence, Cyrillic, CJK and emoji across resize;

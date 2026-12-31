@@ -1,7 +1,7 @@
 //! OAuth records live in the config JSONC, outside the LLM body and headers.
 //! Read fresh on demand so Agent clones and Debug never contain tokens.
-use crate::agent::config::{ConfigUpdate, jsonc_parse_options};
-use jsonc_parser::cst::{CstInputValue, CstRootNode};
+use crate::agent::config::{ConfigUpdate, config_input, jsonc_parse_options};
+use jsonc_parser::cst::CstRootNode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fs, io, path::Path, time::Duration};
@@ -93,7 +93,7 @@ impl Locked {
         let object = root
             .object_value()
             .ok_or_else(|| io::Error::other("Expected configuration object"))?;
-        let value = input(serde_json::to_value(&self.store)?);
+        let value = config_input(serde_json::to_value(&self.store)?);
         if let Some(prop) = object.get("chatgpt_auth") {
             prop.set_value(value);
         } else {
@@ -101,18 +101,5 @@ impl Locked {
         }
         self.update.commit(&root.to_string())?;
         Ok(())
-    }
-}
-
-fn input(value: Value) -> CstInputValue {
-    match value {
-        Value::Object(fields) => {
-            CstInputValue::Object(fields.into_iter().map(|(k, v)| (k, input(v))).collect())
-        }
-        Value::Array(items) => CstInputValue::Array(items.into_iter().map(input).collect()),
-        Value::Null => CstInputValue::Null,
-        Value::Number(n) => CstInputValue::Number(n.to_string()),
-        Value::String(s) => s.into(),
-        Value::Bool(b) => b.into(),
     }
 }

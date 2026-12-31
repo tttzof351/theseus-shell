@@ -709,3 +709,118 @@ fn compact_trim_retry_preserves_streaming_and_rejects_semantic_or_protocol_retri
         server.join().unwrap();
     }
 }
+
+#[test]
+fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
+    use crate::agent::{config::zai::CODING_URL, test_http::receive};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut config = AgentConfig::default_empty();
+    let settings = &mut config.llm_request_settings;
+    settings.provider = Provider::Zai;
+    settings.zai.api_key = "old-key".into();
+    settings.zai.retries = 1;
+    settings
+        .openrouter
+        .header
+        .insert("Authorization".into(), "Bearer router-secret".into());
+    settings
+        .openrouter
+        .body
+        .insert("model".into(), json!("router-model"));
+    let mut agent = Agent::new(config);
+    assert_eq!(agent.base_url, CODING_URL);
+    // An active key change must reach the very next request without a restart.
+    let cancel = CancellationEvent::new();
+    let (output, _events) = EventSink::channel(cancel.clone());
+    crate::agent::worker::execute(
+        &mut agent,
+        std::path::Path::new("unused"),
+        crate::agent::worker::Operation::UpdateAuthorization {
+            provider: Provider::Zai,
+            authorization: "Bearer zai-fixture-key".into(),
+        },
+        &output,
+        &cancel,
+    )
+    .unwrap();
+    agent.base_url = format!("http://{addr}/api/coding/paas/v4/chat/completions");
+    let server = thread::spawn(move || {
+        for turn in 0..2 {
+            let (mut stream, headers, body) = receive(&listener);
+            assert!(headers.starts_with("post /api/coding/paas/v4/chat/completions "));
+            assert!(headers.contains("authorization: bearer zai-fixture-key\r\n"));
+            assert!(!headers.contains("router-secret"));
+            assert!(!body.contains("zai-fixture-key") && !body.contains("router-model"));
+            let req: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(req["model"], "glm-5.4");
+            assert_eq!(req["tool_stream"], true);
+            assert_eq!(req["thinking"]["clear_thinking"], false);
+            assert!(req.get("include_reasoning").is_none());
+            assert!(req.get("parallel_tool_calls").is_none());
+            stream.write_all(SSE_HEADERS).unwrap();
+            if turn == 0 {
+                for delta in [
+                    json!({"role":"assistant","reasoning_content":"check "}),
+                    json!({"reasoning_content":"output"}),
+                    json!({"tool_calls":[{"id":"call_1","index":0,"type":"function","function":{"name":"bash","arguments":"{\"command\":"}}]}),
+                    json!({"tool_calls":[{"index":0,"function":{"arguments":"\"printf ZAI_FIXTURE\"}"}}]}),
+                ] {
+                    let chunk = json!({"choices":[{"index":0,"delta":delta}]});
+                    write!(stream, "data: {chunk}\n\n").unwrap();
+                }
+                stream
+                    .write_all(done().replace("stop", "tool_calls").as_bytes())
+                    .unwrap();
+            } else {
+                let messages = req["messages"].as_array().unwrap();
+                let assistant = &messages[messages.len() - 2];
+                assert_eq!(assistant["reasoning_content"], "check output");
+                assert!(assistant.get("reasoning").is_none());
+                let tool = messages.last().unwrap();
+                assert_eq!(tool["tool_call_id"], "call_1");
+                assert!(tool["content"].as_str().unwrap().contains("ZAI_FIXTURE"));
+                stream.write_all(delta("ZAI_OK").as_bytes()).unwrap();
+                stream.write_all(done().as_bytes()).unwrap();
+            }
+        }
+    });
+    let result = agent.run("run fixture").unwrap();
+    assert_eq!(result, "ZAI_OK\n");
+    server.join().unwrap();
+}
+
+#[test]
+fn zai_does_not_follow_redirects_to_metered_api() {
+    let (url, server) = server(1, |_, stream, _| {
+        stream.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /api/paas/v4/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    let mut config = AgentConfig::default_empty();
+    config.llm_request_settings.provider = Provider::Zai;
+    config.llm_request_settings.zai.api_key = "zai-fixture".into();
+    let mut agent = Agent::new(config);
+    agent.base_url = url;
+    let error = agent.run("test").unwrap_err().to_string();
+    assert!(error.contains("307"), "{error}");
+    server.join().unwrap();
+}
+
+#[test]
+fn zai_unauthorized_explains_key_replacement_without_echoing_the_response() {
+    let (url, server) = server(1, |_, stream, _| {
+        let body = r#"{"error":{"message":"invalid key abc1","code":401}}"#;
+        write!(stream, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut config = AgentConfig::default_empty();
+    config.llm_request_settings.provider = Provider::Zai;
+    config.llm_request_settings.zai.api_key = "abc1".into();
+    let mut agent = Agent::new(config);
+    agent.base_url = url;
+    let error = agent.run("test").unwrap_err().to_string();
+    assert!(
+        error.contains("HTTP 401")
+            && error.contains("/config → Model providers → Z.ai → Update API key")
+    );
+    assert!(!error.contains("abc1"));
+    server.join().unwrap();
+}

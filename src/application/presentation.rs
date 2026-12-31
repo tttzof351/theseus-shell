@@ -56,7 +56,7 @@ impl Application {
                 let (lines, cursor) = editor.render_lines();
                 (lines, cursor, !editor.history_is_browsing())
             }
-            Interaction::Config(picker)
+            Interaction::Config(picker, _)
             | Interaction::Models(picker, _)
             | Interaction::Resume(picker, _) => picker.render_lines(
                 terminal_size.height.saturating_sub(5).min(16),

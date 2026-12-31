@@ -13,6 +13,7 @@ pub(super) struct ChatMessage {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        alias = "reasoning_content",
         deserialize_with = "deserialize_optional_content"
     )]
     pub(super) reasoning: Option<String>,

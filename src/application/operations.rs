@@ -2,6 +2,7 @@
 use super::{
     Application, CommandRecord, Interaction,
     ansi::{style_prompt, terminal_styled_text},
+    config_ui::ConfigCompletion,
     plain,
     shell_commands::shell_prompt,
 };
@@ -150,9 +151,17 @@ impl Application {
         if let Some(logger) = completion.logger {
             self.logger = logger;
         }
-        if let Some(confirmation) = self.pending_config_confirmation.take()
+        let mut select_model = None;
+        if let Some(next) = self.pending_config_confirmation.take()
             && completion.result.is_ok()
         {
+            let confirmation = match next {
+                ConfigCompletion::Message(message) => message,
+                ConfigCompletion::SelectModel(kind) => {
+                    select_model = Some(kind);
+                    "API key saved. Select a model to finish setup.\n".into()
+                }
+            };
             if self.plain.is_some() {
                 plain::write_diagnostic(&mut io::stdout(), &confirmation)?;
             } else {
@@ -192,10 +201,11 @@ impl Application {
             output,
             status_code: Some(status_code),
         });
+        if let Some(kind) = select_model {
+            self.use_saved_key(kind)?;
+            return Ok(true);
+        }
         if let Some(catalog) = catalog {
-            if let Interaction::Editor(editor) = &self.interaction {
-                self.saved_model_draft = Some(editor.clone());
-            }
             self.show_model_catalog(catalog);
             // /config completes when the picker is submitted or cancelled.
             return Ok(true);

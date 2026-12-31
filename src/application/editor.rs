@@ -17,6 +17,7 @@ use completion::CompletionCycle;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ApiKeyKind {
     OpenRouter,
+    Zai,
     Tavily,
 }
 
@@ -24,6 +25,7 @@ impl ApiKeyKind {
     pub(super) fn prompt(self) -> &'static str {
         match self {
             Self::OpenRouter => "OpenRouter API key: ",
+            Self::Zai => "Z.ai API key: ",
             Self::Tavily => "Tavily API key: ",
         }
     }

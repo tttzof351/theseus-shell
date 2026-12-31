@@ -129,3 +129,56 @@ fn headless_chatgpt_reads_credentials_from_the_selected_file() -> io::Result<()>
     assert!(!home.join(".theseus/config.jsonc").exists());
     fs::remove_dir_all(home)
 }
+
+#[test]
+fn plain_config_finishes_key_setup_and_preserves_selection_on_cancel_or_removal() -> io::Result<()>
+{
+    use std::process::Stdio;
+
+    let home = temp_home()?;
+    let path = home.join(".theseus/config.jsonc");
+    let run = |input: &str| -> io::Result<String> {
+        let mut child = ProcessCommand::new(env!("CARGO_BIN_EXE_theseus"))
+            .arg("/config")
+            .env("HOME", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(input.as_bytes())?;
+        let output = wait_cli_exit(child, WAIT_TIMEOUT)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(!text.contains("fixture-key"));
+        Ok(text)
+    };
+    let read = || -> io::Result<serde_json::Value> {
+        Ok(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&path)?)?["llm_request_settings"]
+                .clone(),
+        )
+    };
+    let output = run("2\n3\nfixture-key\nglm-5.3\n")?;
+    assert!(output.contains("Z.ai activated · glm-5.3"));
+    assert_eq!(read()?["provider"], "zai");
+    let output = run("2\n3\n2\nreplacement-fixture-key\n")?;
+    assert!(output.contains("glm-5.3 (current)"));
+    let updated = read()?;
+    assert_eq!(updated["zai"]["api_key"], "replacement-fixture-key");
+    assert_eq!(updated["zai"]["model"], "glm-5.3");
+    assert!(run("1\n\n")?.contains("Z.ai activated · glm-5.3"));
+    run("2\n3\n3\n1\n")?;
+    assert_eq!(read()?, updated);
+    run("2\n3\n3\n2\n")?;
+    let mut removed = updated;
+    removed["zai"]["api_key"] = "".into();
+    assert_eq!(read()?, removed);
+    assert!(run("1\n")?.contains("Z.ai API key:"));
+    assert_eq!(read()?, removed);
+    fs::remove_dir_all(home)?;
+    Ok(())
+}

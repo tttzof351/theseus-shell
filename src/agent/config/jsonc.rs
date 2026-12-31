@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, io};
 
-use jsonc_parser::{ParseOptions, parse_to_serde_value};
+use jsonc_parser::{ParseOptions, cst::CstInputValue, parse_to_serde_value};
 use reqwest::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
 
@@ -49,6 +49,7 @@ impl AgentConfig {
             web_search: if object.contains_key("web_search") {
                 let settings = read_object_ref(object, "web_search")?;
                 WebSearchSettings {
+                    disabled: read_optional_bool_field(settings, "disabled")?.unwrap_or(false),
                     tavily_api_key: match settings.get("tavily_api_key") {
                         None => String::new(),
                         Some(_) => read_string_field(settings, "tavily_api_key")?,
@@ -59,6 +60,22 @@ impl AgentConfig {
             },
             mcp_servers: read_mcp_servers(object)?,
         })
+    }
+}
+
+pub(crate) fn config_input(value: Value) -> CstInputValue {
+    match value {
+        Value::Object(fields) => CstInputValue::Object(
+            fields
+                .into_iter()
+                .map(|(k, v)| (k, config_input(v)))
+                .collect(),
+        ),
+        Value::Array(items) => CstInputValue::Array(items.into_iter().map(config_input).collect()),
+        Value::Null => CstInputValue::Null,
+        Value::Number(n) => CstInputValue::Number(n.to_string()),
+        Value::String(s) => s.into(),
+        Value::Bool(b) => b.into(),
     }
 }
 
@@ -447,7 +464,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "llm_request_settings.provider must be openrouter or chatgpt",
+                "llm_request_settings.provider must be openrouter, chatgpt or zai",
             )
         })?;
     let router = read_object_ref(settings, "openrouter")?;
@@ -513,7 +530,30 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         connect_timeout_seconds: read_usize_field(plan, "connect_timeout_seconds")?,
         stream_idle_timeout_seconds: idle,
     };
+    let zai: super::zai::ZaiSettings = settings
+        .get("zai")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid llm_request_settings.zai settings",
+            )
+        })?
+        .unwrap_or_default();
+    // A removed key is explicitly empty. Keep the selected provider and model
+    // so reconnecting never silently switches to a different billing account.
+    if provider == super::Provider::Zai
+        && settings.get("zai").and_then(|z| z.get("api_key")).is_none()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Missing llm_request_settings.zai.api_key",
+        ));
+    }
+    zai.validate()?;
     Ok(LlmRequestSettings {
+        zai,
         provider,
         openrouter,
         chatgpt,

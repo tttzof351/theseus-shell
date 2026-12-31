@@ -10,7 +10,8 @@ use migration::normalize;
 pub(crate) mod model_catalog;
 pub(crate) mod models;
 mod store;
-pub(crate) use jsonc::jsonc_parse_options;
+pub(crate) mod zai;
+pub(crate) use jsonc::{config_input, jsonc_parse_options};
 pub(crate) use store::{ConfigUpdate, default_config_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,12 +26,14 @@ pub struct AgentConfig {
 #[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct WebSearchSettings {
     pub tavily_api_key: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
 }
 
 impl WebSearchSettings {
     pub fn api_key(&self) -> Option<&str> {
         let key = self.tavily_api_key.trim();
-        (!key.is_empty()).then_some(key)
+        (!self.disabled && !key.is_empty()).then_some(key)
     }
 }
 
@@ -77,6 +80,7 @@ pub enum Provider {
     #[default]
     OpenRouter,
     ChatGpt,
+    Zai,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -84,6 +88,7 @@ pub struct LlmRequestSettings {
     pub provider: Provider,
     pub openrouter: RequestSettings,
     pub chatgpt: ChatGptSettings,
+    pub zai: zai::ZaiSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -121,6 +126,16 @@ pub struct RequestSettings {
     pub stream_idle_timeout_seconds: Option<usize>,
     pub body: Map<String, Value>,
     pub header: BTreeMap<String, String>,
+}
+
+pub(crate) fn has_authorization(header: &BTreeMap<String, String>) -> bool {
+    header.get("Authorization").is_some_and(|value| {
+        let value = value.trim();
+        !value.is_empty()
+            && value
+                .strip_prefix("Bearer")
+                .is_none_or(|token| !token.trim().is_empty())
+    })
 }
 
 pub(crate) fn validate_stream_settings(
@@ -210,6 +225,7 @@ impl AgentConfig {
             llm_request_settings: LlmRequestSettings {
                 provider: Provider::OpenRouter,
                 chatgpt: Default::default(),
+                zai: Default::default(),
                 openrouter: RequestSettings {
                     base_url: models::DEFAULT_BASE_URL.to_string(),
                     retries: models::DEFAULT_LLM_REQUEST_RETRIES,
@@ -1315,6 +1331,7 @@ mod tests {
             llm_request_settings: LlmRequestSettings {
                 provider: Provider::OpenRouter,
                 chatgpt: Default::default(),
+                zai: Default::default(),
                 openrouter: RequestSettings {
                     base_url: "https://example.test/chat".to_string(),
                     retries: 5,

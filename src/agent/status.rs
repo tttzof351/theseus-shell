@@ -100,13 +100,14 @@ impl Agent {
             .get("model")
             .and_then(|value| value.as_str())
             .unwrap_or("n/a");
-        let (auth_label, auth_value) = if self.chatgpt.is_some() {
-            ("provider", "ChatGPT plan".to_owned())
-        } else {
-            (
+        use super::config::Provider;
+        let (auth_label, auth_value) = match self.provider {
+            Provider::ChatGpt => ("provider", "ChatGPT plan".to_owned()),
+            Provider::Zai => ("provider", "Z.ai GLM Coding Plan".to_owned()),
+            Provider::OpenRouter => (
                 "api key",
                 masked_api_key(self.header.get("Authorization").map(String::as_str)),
-            )
+            ),
         };
         let web_search = if self.web_search.api_key().is_some() {
             "enabled (Tavily)"

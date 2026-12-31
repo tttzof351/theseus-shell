@@ -34,6 +34,10 @@ pub(crate) enum Operation {
         reply: Sender<super::config::model_catalog::ModelCatalog>,
     },
     WebSearch(super::config::WebSearchSettings),
+    UpdateAuthorization {
+        provider: super::config::Provider,
+        authorization: String,
+    },
     ModelCatalog {
         reply: Sender<super::config::model_catalog::ModelCatalog>,
     },
@@ -147,7 +151,9 @@ impl AgentWorker {
                             // worker and its status snapshot agree with that file.
                             let configuration_commit = matches!(
                                 operation,
-                                Operation::Configure { .. } | Operation::WebSearch(_)
+                                Operation::Configure { .. }
+                                    | Operation::WebSearch(_)
+                                    | Operation::UpdateAuthorization { .. }
                             );
                             *worker_cancel.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some(cancellation.clone());
@@ -295,6 +301,16 @@ pub(crate) fn execute(
     cancellation: &CancellationEvent,
 ) -> io::Result<RunResult> {
     match operation {
+        Operation::UpdateAuthorization {
+            provider,
+            authorization,
+        } => {
+            // Editing a key must not reset the trajectory or change the active provider.
+            if agent.provider == provider {
+                agent.header.insert("Authorization".into(), authorization);
+            }
+            Ok(String::new())
+        }
         Operation::WebSearch(settings) => {
             agent.web_search = settings;
             Ok(String::new())

@@ -332,7 +332,7 @@ pub(super) fn style_interaction_lines(
                 style_prompt(line);
             }
         }
-        Interaction::Config(_) | Interaction::Models(..) | Interaction::Resume(_, _) => {
+        Interaction::Config(..) | Interaction::Models(..) | Interaction::Resume(_, _) => {
             for (index, line) in lines.iter_mut().enumerate() {
                 if index == 0 {
                     line.style_range(

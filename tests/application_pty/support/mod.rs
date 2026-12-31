@@ -39,3 +39,19 @@ pub(crate) fn wait_cli_exit(
         thread::sleep(Duration::from_millis(5));
     }
 }
+
+pub(crate) fn cache_router_catalog(home: &std::path::Path, model: &str) -> io::Result<()> {
+    use std::fs;
+    let dir = home.join(".theseus/persist");
+    fs::create_dir_all(&dir)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    fs::write(
+        dir.join("openrouter_models.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "fetched_at_unix": now.as_secs(),
+            "models": [{"id":"other/model"}, {"id":model}]
+        }))?,
+    )
+}

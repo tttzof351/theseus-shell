@@ -521,14 +521,20 @@ fn legacy_chatgpt_config_migrates_before_status_and_openrouter_key_edit() -> io:
         ApplicationPty::start_with_home_and_cwd(home, Path::new(env!("CARGO_MANIFEST_DIR")))?;
     app.write("/status\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("fixture-plan-model"))?;
-    app.write("/config\r")?;
-    app.wait_until(|bytes| screen_text(bytes).contains("ChatGPT accounts — Active"))?;
+    cache_router_catalog(&app.home, "catalog-model")?;
+    app.write("/config\r\x1b[B\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("ChatGPT — Active"))?;
     app.write("\r")?;
-    app.wait_until(|bytes| screen_text(bytes).contains("Set API key"))?;
-    app.write("\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Update API key"))?;
+    app.write("\x1b[B\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("OpenRouter API key:"))?;
     app.write("updated-router-key\r")?;
-    let screen = app.wait_until(|bytes| screen_text(bytes).contains("Config saved"))?;
+    app.wait_until(|bytes| {
+        let screen = screen_text(bytes);
+        screen.contains("> fixture-router (saved)") && screen.contains("Not in catalog")
+    })?;
+    app.write("\x03")?;
+    let screen = app.wait_until(|bytes| screen_text(bytes).contains("Config cancelled"))?;
     let transcript = String::from_utf8_lossy(&screen);
     assert!(!transcript.contains("sample-refresh"));
     assert!(!transcript.contains("updated-router-key"));
@@ -582,8 +588,8 @@ fn custom_config_survives_cd_edits_reset_and_account_selection() -> io::Result<(
     app.write("cd other\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("tester other>"))?;
     app.write("/config\r")?;
-    app.wait_until(|bytes| screen_text(bytes).contains("Set Tavily API key"))?;
-    app.write("\x1b[B\x1b[B\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Web search providers — None"))?;
+    app.write("\x1b[B\x1b[B\r\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Tavily API key:"))?;
     app.write("tvly-project-key\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Config saved. WebSearch enabled"))?;
@@ -599,11 +605,112 @@ fn custom_config_survives_cd_edits_reset_and_account_selection() -> io::Result<(
         screen.contains("reloaded-model") && screen.contains("enabled (Tavily)")
     })?;
     app.write("/config\r")?;
-    app.wait_until(|bytes| screen_text(bytes).contains("Tavily enabled"))?;
-    app.write("\x1b[B\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Web search providers — Tavily"))?;
+    app.write("\x1b[B\r\x1b[B\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("project@example.test"))?;
     app.write("\x03")?;
     assert_eq!(fs::read_to_string(default)?, "unrelated default config");
     assert!(!cwd.join("other/project.json").exists());
+    app.exit()
+}
+
+#[test]
+fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    let path = cwd.join("plan.jsonc");
+    theseus::agent::AgentConfig::load_or_create_at(&path)?;
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    old["llm_request_settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("zai");
+    old["llm_request_settings"]["openrouter"]["header"]["Authorization"] =
+        "Bearer saved-router".into();
+    old["chatgpt_auth"] = serde_json::json!({"host":uuid::Uuid::new_v4(),"accounts":[]});
+    let original = format!("// keep this comment\n{old}");
+    fs::write(&path, &original)?;
+    let mut app = ApplicationPty::start_with_args(
+        home,
+        &cwd,
+        Some(Path::new("/bin/sh")),
+        &["--config", "plan.jsonc"],
+    )?;
+    assert_eq!(fs::read_to_string(&path)?, original);
+    let read = || -> io::Result<serde_json::Value> {
+        let text = fs::read_to_string(&path)?;
+        Ok(serde_json::from_str(
+            text.strip_prefix("// keep this comment\n").unwrap(),
+        )?)
+    };
+    let open_zai = |app: &mut ApplicationPty| -> io::Result<()> {
+        app.write("/config\r\x1b[B\r")?;
+        app.wait_until(|bytes| screen_text(bytes).contains("3. Z.ai"))?;
+        app.write("\x1b[B\x1b[B\r")?;
+        Ok(())
+    };
+    open_zai(&mut app)?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Z.ai API key:"))?;
+    app.write("zai-secret-fixture")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Z.ai API key: ****"))?;
+    app.write("\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("> glm-5.4 (saved)"))?;
+    let saved = read()?;
+    assert_eq!(saved["llm_request_settings"]["provider"], "openrouter");
+    assert_eq!(
+        saved["llm_request_settings"]["zai"]["api_key"],
+        "zai-secret-fixture"
+    );
+    app.write("\x03")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Config cancelled"))?;
+    assert_eq!(read()?, saved);
+    open_zai(&mut app)?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Use saved API key"))?;
+    app.write("\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("glm-5.3-flash"))?;
+    app.write("flash\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Z.ai activated · glm-5.3-flash"))?;
+    app.write("/status\r")?;
+    app.wait_until(|bytes| {
+        let screen = screen_text(bytes);
+        screen.contains("Z.ai GLM Coding Plan") && screen.contains("glm-5.3-flash")
+    })?;
+    let selected = read()?;
+    assert_eq!(selected["llm_request_settings"]["provider"], "zai");
+    assert_eq!(
+        selected["llm_request_settings"]["zai"]["model"],
+        "glm-5.3-flash"
+    );
+    app.write("/config\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Select model — glm-5.3-flash"))?;
+    app.write("\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("> glm-5.3-flash (current)"))?;
+    app.write("\x1b[A\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Z.ai activated · glm-5.3\n"))?;
+    let selected = read()?;
+    assert_eq!(selected["llm_request_settings"]["zai"]["model"], "glm-5.3");
+    cache_router_catalog(&app.home, "openrouter/free")?;
+    app.write("/config\r\x1b[B\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Z.ai — Active"))?;
+    app.write("\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("Use saved API key"))?;
+    app.write("\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("> openrouter/free (saved)"))?;
+    assert_eq!(read()?, selected);
+    app.write("\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("OpenRouter activated · openrouter/free"))?;
+    let mut restored = read()?;
+    assert_eq!(
+        restored["llm_request_settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("zai")
+            .unwrap(),
+        selected["llm_request_settings"]["zai"]
+    );
+    assert_eq!(restored, old);
+    assert!(!String::from_utf8_lossy(&app.transcript()).contains("zai-secret-fixture"));
+    assert!(!app.home.join(".theseus/config.jsonc").exists());
     app.exit()
 }

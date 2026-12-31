@@ -14,7 +14,9 @@ use reqwest::{
 use serde_json::{Value, json};
 
 use super::{
-    Agent, messages,
+    Agent,
+    config::Provider,
+    messages,
     messages::{ChatResponse, TrajectoryMessage},
     spinner::Spinner,
     tools::tool_schemas,
@@ -218,12 +220,30 @@ impl Agent {
         if self.chatgpt.is_some() {
             return responses::request(self.model_name(), messages, tools);
         }
-        let mut messages = messages;
-        for message in &mut messages {
-            message.responses_output = None;
-        }
         let mut request = self.body.clone();
-        request.insert("messages".to_string(), json!(messages));
+        let zai = self.provider == Provider::Zai;
+        let messages = messages
+            .into_iter()
+            .map(|mut message| {
+                message.responses_output = None;
+                if zai {
+                    message.reasoning_details = None;
+                }
+                let mut value = json!(message);
+                // GLM expects previous thinking blocks under reasoning_content, including tool turns.
+                if zai
+                    && let Value::Object(fields) = &mut value
+                    && let Some(reasoning) = fields.remove("reasoning")
+                {
+                    fields.insert("reasoning_content".into(), reasoning);
+                }
+                value
+            })
+            .collect();
+        request.insert("messages".to_string(), Value::Array(messages));
+        if zai && include_tools && !tools.is_empty() {
+            request.insert("tool_stream".into(), json!(true));
+        }
         if include_tools {
             request.insert("tools".to_string(), Value::Array(tools));
         } else {
@@ -275,13 +295,14 @@ fn interrupted_error() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "interrupted by user")
 }
 
-pub(super) fn llm_client(connect_timeout: Duration) -> Client {
-    Client::builder()
-        // The coordinator applies the total deadline to JSON requests only.
-        // A client-wide timeout would also cut off continuously active SSE.
-        .connect_timeout(connect_timeout)
-        .build()
-        .unwrap_or_else(|_| Client::new())
+pub(super) fn llm_client(connect_timeout: Duration, provider: Provider) -> Result<Client, String> {
+    // The coordinator applies the total deadline to JSON requests only.
+    let mut builder = Client::builder().connect_timeout(connect_timeout);
+    if provider == Provider::Zai {
+        // Never redirect subscription requests to a metered endpoint.
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    builder.build().map_err(|error| error.to_string())
 }
 
 fn response_headers_json(headers: &HeaderMap) -> Value {
@@ -528,9 +549,9 @@ mod tests {
     }
 
     #[test]
-    fn web_tools_are_opt_in_on_both_providers_and_omitted_from_compaction() {
+    fn web_tools_are_opt_in_on_all_providers_and_omitted_from_compaction() {
         use crate::agent::config::Provider;
-        for provider in [Provider::OpenRouter, Provider::ChatGpt] {
+        for provider in [Provider::OpenRouter, Provider::ChatGpt, Provider::Zai] {
             for key in ["", "   ", "tvly-fixture-secret"] {
                 let mut config = AgentConfig::default_empty();
                 config.llm_request_settings.provider = provider;
@@ -541,7 +562,7 @@ mod tests {
                 let request = agent.build_completion_request(vec![]).unwrap();
                 assert!(!request.to_string().contains("tvly-fixture-secret"));
                 let tools = match provider {
-                    Provider::OpenRouter => &request["tools"],
+                    Provider::OpenRouter | Provider::Zai => &request["tools"],
                     Provider::ChatGpt => &request["tools"][0]["tools"],
                 };
                 let names = tools

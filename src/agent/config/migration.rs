@@ -60,6 +60,9 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
         .get_object("llm_request_settings")
         .ok_or_else(|| invalid("config field `llm_request_settings` must be an object"))?;
     unique_keys(settings, "llm_request_settings")?;
+    if let Some(zai) = settings.get_object("zai") {
+        unique_keys(zai, "llm_request_settings.zai")?;
+    }
     if settings.get("openrouter").is_some() || settings.get("chatgpt").is_some() {
         if ROUTER
             .iter()

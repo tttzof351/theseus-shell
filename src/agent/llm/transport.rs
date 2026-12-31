@@ -164,11 +164,7 @@ impl Agent {
         }
         let idle = stream.then_some(self.stream_idle_timeout);
         let mut started = state.telemetry();
-        started["provider"] = json!(if self.chatgpt.is_some() {
-            "chatgpt"
-        } else {
-            "openrouter"
-        });
+        started["provider"] = json!(self.provider);
         started["model"] = json!(self.body.get("model"));
         started["messages"] = json!(message_count);
         started["request_timeout_seconds"] =
@@ -182,7 +178,11 @@ impl Agent {
                 .request(self.llm_connect_timeout, Some((&self.base_url, request)))
                 .await?
         } else {
-            self.apply_headers(self.client.post(&self.base_url))?
+            let client = self
+                .client
+                .as_ref()
+                .map_err(|e| io::Error::other(e.clone()))?;
+            self.apply_headers(client.post(&self.base_url))?
                 .json(request)
         };
         state.phase = "headers";
@@ -197,6 +197,11 @@ impl Agent {
             let body = read_body(&mut response, state, idle, 64 * 1024).await?;
             state.provider_error = true;
             state.retryable = matches!(status.as_u16(), 408 | 429 | 500..=599);
+            if self.provider == Provider::Zai && status == reqwest::StatusCode::UNAUTHORIZED {
+                return Err(io::Error::other(
+                    "Z.ai rejected the API key (HTTP 401). Paste the full key in /config → Model providers → Z.ai → Update API key.",
+                ));
+            }
             let value = serde_json::from_slice::<Value>(&body).ok();
             if self.chatgpt.is_some() {
                 state.retryable = matches!(status.as_u16(), 408 | 500..=599);

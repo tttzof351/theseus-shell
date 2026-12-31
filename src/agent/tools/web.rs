@@ -165,7 +165,9 @@ async fn post(endpoint: &str, key: &str, body: &Value) -> io::Result<Value> {
     if !status.is_success() {
         // Provider error bodies can echo request details.
         let reason = match status.as_u16() {
-            401 | 403 => "Check the API key in /config → WebSearch",
+            401 | 403 => {
+                "Check the API key in /config → Web search providers → Tavily → Update API key"
+            }
             429 => "Rate limit exceeded. Try again later",
             432 | 433 => "Check your Tavily usage and plan limits",
             _ => "Request failed",
@@ -298,7 +300,10 @@ mod tests {
             .run(&api, &json!({"query":"hello"}), &context)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("401") && error.contains("WebSearch"));
+        assert!(
+            error.contains("401")
+                && error.contains("Web search providers → Tavily → Update API key")
+        );
         assert!(!error.contains("tvly-secret"));
         assert_eq!(server.join().unwrap().1["max_results"], 5);
     }

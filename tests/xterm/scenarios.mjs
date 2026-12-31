@@ -10,6 +10,24 @@ const tablePreview = i => ({
 });
 
 export const scenarios = {
+  'model-providers': {
+    main: {
+      screenContains: ['1. Select model — test/model', '2. Model providers — OpenRouter', '3. Web search providers — None'],
+    },
+    'zai-models': {
+      screenContains: ['Select model (Z.ai GLM Coding Plan)', '> glm-5.4 (saved)', 'glm-5.3-flash'],
+      normalExcludes: ['abcdef01'],
+    },
+    'router-models': {
+      screenContains: ['Select model (OpenRouter, cache)', '> test/model (current)'],
+      normalExcludes: ['updated-fixture'],
+    },
+    final: {
+      normalOnce: ['BEFORE_KEY_CHANGE', 'Config cancelled', 'OpenRouter activated · test/model', 'AFTER_KEY_CHANGE'],
+      normalExcludes: ['abcdef01', 'updated-fixture', 'Use saved API key', 'glm-5.4 (saved)'],
+      cursorAfter: 'tester theseus-shell> ', spinner: false,
+    },
+  },
   'web-search': {
     'masked-key': {
       screenContains: ['https://app.tavily.com/', 'Tavily API key: ****'],

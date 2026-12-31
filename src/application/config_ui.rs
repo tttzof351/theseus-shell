@@ -7,52 +7,193 @@ use super::{
 };
 use crate::agent::{
     chatgpt::{self, Action},
-    config::{Provider, model_catalog},
+    config::{
+        LlmRequestSettings, Provider, has_authorization, model_catalog,
+        model_catalog::ModelCatalogSource,
+    },
     worker::Operation,
 };
 use crate::logging::AppLogger;
 use serde_json::Value;
 use std::io;
+use uuid::Uuid;
 
 pub(super) const WEB_SEARCH_HELP: &str = "WebSearch sends search queries and page URLs to Tavily.\n\
     Get a key at https://app.tavily.com/ and paste it below.\n\
-    Leave blank to disable WebSearch. Esc or Ctrl+C cancels.";
+    Esc or Ctrl+C cancels.";
+
+#[derive(Clone, Copy)]
+pub(super) enum ConfigAction {
+    Model,
+    Providers,
+    Accounts,
+    WebSearch,
+    Manage(ApiKeyKind),
+    Edit(ApiKeyKind),
+    ConfirmRemoval(ApiKeyKind),
+    Remove(ApiKeyKind),
+    Use(ApiKeyKind),
+    DisableSearch,
+    Account(Uuid),
+    Login(Option<Uuid>),
+    Browser(Option<Uuid>),
+    Remote(Option<Uuid>),
+    Logout(Uuid),
+    Cancel,
+}
+
+pub(super) enum ConfigCompletion {
+    Message(String),
+    SelectModel(ApiKeyKind),
+}
+
+fn provider_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::OpenRouter => "OpenRouter",
+        Provider::ChatGpt => "ChatGPT",
+        Provider::Zai => "Z.ai",
+    }
+}
+
+fn active_model(settings: &LlmRequestSettings) -> Option<&str> {
+    match settings.provider {
+        Provider::OpenRouter => settings
+            .openrouter
+            .body
+            .get("model")
+            .and_then(Value::as_str),
+        Provider::ChatGpt => settings.chatgpt.model.as_deref(),
+        Provider::Zai => Some(&settings.zai.model),
+    }
+}
+
+impl ApiKeyKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "OpenRouter",
+            Self::Zai => "Z.ai GLM Coding Plan",
+            Self::Tavily => "Tavily",
+        }
+    }
+}
 
 impl Application {
-    pub(super) fn open_config(&mut self) {
-        let active = self.config.llm_request_settings.provider;
-        let mut items: Vec<_> = [
-            (Provider::OpenRouter, "openrouter", "1. OpenRouter accounts"),
-            (Provider::ChatGpt, "chatgpt", "2. ChatGPT accounts"),
-        ]
-        .into_iter()
-        .map(|(provider, id, label)| PickerItem {
-            id: id.into(),
-            label: label.into(),
-            detail: if provider == active {
-                "Active".into()
-            } else {
-                String::new()
-            },
-        })
-        .collect();
-        items.push(PickerItem {
-            id: "web_search".into(),
-            label: "3. WebSearch".into(),
-            detail: if self.config.web_search.api_key().is_some() {
-                "Tavily enabled".into()
-            } else {
-                "Set Tavily API key".into()
-            },
-        });
-        self.interaction = Interaction::Config(PickerState::new(
-            "What would you like to configure?",
-            items,
-            false,
-        ));
+    fn menu(&mut self, title: impl Into<String>, options: &[(ConfigAction, &str, &str)]) {
+        let (items, actions) = options
+            .iter()
+            .enumerate()
+            .map(|(i, &(action, label, detail))| {
+                (
+                    PickerItem {
+                        id: i.to_string(),
+                        label: format!("{}. {label}", i + 1),
+                        detail: detail.into(),
+                    },
+                    action,
+                )
+            })
+            .unzip();
+        self.interaction = Interaction::Config(PickerState::new(title, items, false), actions);
     }
 
-    fn openrouter_accounts(&mut self) {
+    pub(super) fn open_config(&mut self) {
+        let settings = &self.config.llm_request_settings;
+        let model = active_model(settings).unwrap_or("Not selected").to_owned();
+        let search = if self.config.web_search.api_key().is_some() {
+            "Tavily"
+        } else {
+            "None"
+        };
+        self.menu(
+            "What would you like to configure?",
+            &[
+                (ConfigAction::Model, "Select model", &model),
+                (
+                    ConfigAction::Providers,
+                    "Model providers",
+                    provider_name(settings.provider),
+                ),
+                (ConfigAction::WebSearch, "Web search providers", search),
+            ],
+        );
+    }
+
+    fn key_configured(&self, kind: ApiKeyKind) -> bool {
+        let settings = &self.config.llm_request_settings;
+        match kind {
+            ApiKeyKind::OpenRouter => has_authorization(&settings.openrouter.header),
+            ApiKeyKind::Zai => !settings.zai.api_key.is_empty(),
+            ApiKeyKind::Tavily => !self.config.web_search.tavily_api_key.trim().is_empty(),
+        }
+    }
+
+    fn model_providers(&mut self) {
+        let settings = &self.config.llm_request_settings;
+        let status = |provider, configured| match (settings.provider == provider, configured) {
+            (true, true) => "Active",
+            (true, false) => "Selected · Not configured",
+            (false, true) => "Configured",
+            (false, false) => "Not configured",
+        };
+        let chat = match chatgpt::accounts(&self.config_path) {
+            Ok(accounts) => status(
+                Provider::ChatGpt,
+                accounts.iter().any(|a| {
+                    a.signed_in
+                        && (settings.provider != Provider::ChatGpt
+                            || Some(a.id) == settings.chatgpt.account)
+                }),
+            ),
+            Err(_) => "Accounts unavailable",
+        };
+        self.menu(
+            "Model providers",
+            &[
+                (
+                    ConfigAction::Manage(ApiKeyKind::OpenRouter),
+                    "OpenRouter",
+                    status(
+                        Provider::OpenRouter,
+                        self.key_configured(ApiKeyKind::OpenRouter),
+                    ),
+                ),
+                (ConfigAction::Accounts, "ChatGPT", chat),
+                (
+                    ConfigAction::Manage(ApiKeyKind::Zai),
+                    "Z.ai",
+                    status(Provider::Zai, self.key_configured(ApiKeyKind::Zai)),
+                ),
+            ],
+        );
+    }
+
+    fn web_providers(&mut self) {
+        let active = self.config.web_search.api_key().is_some();
+        let detail = if active {
+            "Active"
+        } else if self.key_configured(ApiKeyKind::Tavily) {
+            "Configured"
+        } else {
+            "Not configured"
+        };
+        self.menu(
+            "Web search providers",
+            &[
+                (ConfigAction::Manage(ApiKeyKind::Tavily), "Tavily", detail),
+                (
+                    ConfigAction::DisableSearch,
+                    "None",
+                    if active {
+                        "Disable web search"
+                    } else {
+                        "Active"
+                    },
+                ),
+            ],
+        );
+    }
+
+    fn warn_custom_router(&mut self) {
         if !self
             .config
             .llm_request_settings
@@ -62,94 +203,134 @@ impl Application {
         {
             self.append_text("Warning: /config updates OpenRouter-like fields, but base_url is not an OpenRouter endpoint.\n");
         }
-        let settings = &self.config.llm_request_settings;
-        let model = settings
-            .openrouter
-            .body
-            .get("model")
-            .and_then(Value::as_str);
-        let mut items = vec![
-            PickerItem {
-                id: "api_key".into(),
-                label: "1. Set API key".into(),
-                detail: String::new(),
-            },
-            PickerItem {
-                id: "openrouter_model".into(),
-                label: "2. Select model".into(),
-                detail: model.unwrap_or_default().into(),
-            },
-        ];
-        if settings.provider != Provider::OpenRouter {
-            items.push(PickerItem {
-                id: "use_openrouter".into(),
-                label: "3. Switch back to OpenRouter".into(),
-                detail: "Use saved model".into(),
-            });
-        }
-        self.interaction =
-            Interaction::Config(PickerState::new("OpenRouter accounts", items, false));
     }
 
-    fn chatgpt_accounts(&mut self) -> io::Result<()> {
-        let mut items = vec![PickerItem {
-            id: "login".into(),
-            label: "1. Continue with ChatGPT".into(),
-            detail: "Add account or workspace".into(),
-        }];
+    fn manage_key(&mut self, kind: ApiKeyKind) {
+        if kind == ApiKeyKind::OpenRouter {
+            self.warn_custom_router();
+        }
+        if !self.key_configured(kind) {
+            self.edit_key(kind);
+            return;
+        }
+        let options = [
+            (ConfigAction::Use(kind), "Use saved API key", ""),
+            (ConfigAction::Edit(kind), "Update API key", ""),
+            (ConfigAction::ConfirmRemoval(kind), "Remove API key", ""),
+        ];
+        let active_search =
+            kind == ApiKeyKind::Tavily && self.config.web_search.api_key().is_some();
+        let options = if active_search {
+            &options[1..]
+        } else {
+            &options[..]
+        };
+        self.menu(kind.title(), options);
+    }
+
+    fn edit_key(&mut self, kind: ApiKeyKind) {
+        if kind == ApiKeyKind::Tavily && self.terminal.is_some() {
+            self.append_text(&format!("{WEB_SEARCH_HELP}\n"));
+        }
+        self.interaction = Interaction::Editor(UnifiedEditor::api_key(kind));
+    }
+
+    fn chatgpt_accounts(&mut self, quick: bool) -> io::Result<()> {
+        let accounts = match chatgpt::accounts(&self.config_path) {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                self.append_text(&format!("Could not load ChatGPT accounts: {error}\n"));
+                self.last_command_status = 1;
+                self.return_to_command_editor();
+                self.finish_pending_command_log();
+                return Ok(());
+            }
+        };
         let settings = &self.config.llm_request_settings;
-        for account in chatgpt::accounts(&self.config_path)? {
+        let mut options = Vec::new();
+        for account in &accounts {
             let active = settings.provider == Provider::ChatGpt
                 && settings.chatgpt.account == Some(account.id);
-            let mut add = |action: &str, label: &str| {
-                items.push(PickerItem {
-                    id: format!("{}:{}", action, account.id),
-                    label: format!("{}. {} {}", items.len() + 1, label, account.label),
-                    detail: if active {
-                        "Selected".into()
-                    } else {
-                        String::new()
-                    },
-                });
-            };
             if account.signed_in {
-                add("use", "Select model for");
-            }
-            add("login", "Sign in again as");
-            if account.signed_in {
-                add("logout", "Sign out of");
+                if quick && active {
+                    return self.load_models(Some(Action::Models(account.id)));
+                }
+                options.push((
+                    ConfigAction::Account(account.id),
+                    account.label.as_str(),
+                    if active { "Active" } else { "" },
+                ));
+            } else {
+                options.push((
+                    ConfigAction::Login(Some(account.id)),
+                    account.label.as_str(),
+                    "Sign in again",
+                ));
             }
         }
-        self.interaction = Interaction::Config(PickerState::new(
-            format!("ChatGPT accounts · {}", chatgpt::USAGE),
-            items,
-            false,
+        options.push((
+            ConfigAction::Login(None),
+            "Add account",
+            "Continue with ChatGPT",
         ));
+        for account in accounts.iter().filter(|a| a.signed_in) {
+            options.push((
+                ConfigAction::Login(Some(account.id)),
+                "Sign in again",
+                &account.label,
+            ));
+            options.push((ConfigAction::Logout(account.id), "Sign out", &account.label));
+        }
+        self.menu(format!("ChatGPT accounts · {}", chatgpt::USAGE), &options);
         Ok(())
     }
 
-    fn choose_login(&mut self, account: Option<uuid::Uuid>) -> io::Result<()> {
+    fn choose_login(&mut self, account: Option<Uuid>) -> io::Result<()> {
         if self.terminal.is_none() {
             return self.load_models(Some(Action::Login(account, None)));
         }
-        let suffix = account.map(|id| format!(":{id}")).unwrap_or_default();
-        self.interaction = Interaction::Config(PickerState::new(
+        self.menu(
             "Continue with ChatGPT",
-            vec![
-                PickerItem {
-                    id: format!("browser{suffix}"),
-                    label: "1. Sign in with browser".into(),
-                    detail: "This machine".into(),
-                },
-                PickerItem {
-                    id: format!("remote{suffix}"),
-                    label: "2. Sign in on another device".into(),
-                    detail: "QR code or link".into(),
-                },
+            &[
+                (
+                    ConfigAction::Browser(account),
+                    "Sign in with browser",
+                    "This machine",
+                ),
+                (
+                    ConfigAction::Remote(account),
+                    "Sign in on another device",
+                    "QR code or link",
+                ),
             ],
-            false,
-        ));
+        );
         Ok(())
+    }
+
+    pub(super) fn use_saved_key(&mut self, kind: ApiKeyKind) -> io::Result<()> {
+        match kind {
+            ApiKeyKind::OpenRouter => self.load_models(None)?,
+            ApiKeyKind::Zai => self.show_model_catalog(model_catalog::zai_models()),
+            ApiKeyKind::Tavily => self.save_config_patch(ConfigPatch::WebSearchDisabled(false))?,
+        }
+        Ok(())
+    }
+
+    fn select_active_model(&mut self) -> io::Result<()> {
+        let kind = match self.config.llm_request_settings.provider {
+            Provider::ChatGpt => return self.chatgpt_accounts(true),
+            Provider::OpenRouter => {
+                self.warn_custom_router();
+                ApiKeyKind::OpenRouter
+            }
+            Provider::Zai => ApiKeyKind::Zai,
+        };
+        if self.key_configured(kind) {
+            self.use_saved_key(kind)
+        } else {
+            self.edit_key(kind);
+            Ok(())
+        }
     }
 
     fn load_models(&mut self, chatgpt: Option<Action>) -> io::Result<()> {
@@ -161,74 +342,93 @@ impl Application {
         };
         self.start_operation(operation, "/config".into())?;
         self.pending_models = expect_models.then_some(models);
-        self.return_to_command_editor();
+        if !matches!(self.interaction, Interaction::Editor(_)) {
+            self.return_to_command_editor();
+        }
         Ok(())
     }
 
     pub(super) fn finish_config_picker(&mut self, outcome: PickerOutcome) -> io::Result<bool> {
-        match outcome {
-            PickerOutcome::Submit(id) if id == "openrouter" => {
-                self.openrouter_accounts();
-                Ok(true)
-            }
-            PickerOutcome::Submit(id) if id == "openrouter_model" => {
-                self.load_models(None)?;
-                Ok(true)
-            }
-            PickerOutcome::Submit(id) if id == "chatgpt" => {
-                if let Err(error) = self.chatgpt_accounts() {
-                    self.append_text(&format!("Could not load ChatGPT accounts: {error}\n"));
-                    self.last_command_status = 1;
-                    self.return_to_command_editor();
-                    self.finish_pending_command_log();
-                }
-                Ok(true)
-            }
-            PickerOutcome::Submit(id) if id == "use_openrouter" => {
-                self.save_config_patch(ConfigPatch::OpenRouter, true)?;
-                self.return_to_command_editor();
-                Ok(true)
-            }
-            PickerOutcome::Submit(id) if id == "web_search" => {
-                if self.terminal.is_some() {
-                    self.append_text(&format!("{WEB_SEARCH_HELP}\n"));
-                }
-                self.interaction = Interaction::Editor(UnifiedEditor::api_key(ApiKeyKind::Tavily));
-                Ok(true)
-            }
-            PickerOutcome::Submit(id) if id == "api_key" => {
-                self.interaction =
-                    Interaction::Editor(UnifiedEditor::api_key(ApiKeyKind::OpenRouter));
-                Ok(true)
-            }
+        use ConfigAction::*;
+        let action = match outcome {
             PickerOutcome::Submit(id) => {
-                let (action, account) = match id.split_once(':') {
-                    Some((action, id)) => (action, Some(id.parse().map_err(io::Error::other)?)),
-                    None => (id.as_str(), None),
+                let Interaction::Config(_, actions) = &self.interaction else {
+                    return Ok(false);
                 };
-                match (action, account) {
-                    ("use", Some(id)) => self.load_models(Some(Action::Models(id)))?,
-                    ("logout", Some(id)) => self.load_models(Some(Action::Logout(id)))?,
-                    ("login", _) => self.choose_login(account)?,
-                    ("browser", _) => self.load_models(Some(Action::Login(account, None)))?,
-                    ("remote", _) => {
-                        let (prompt, channel) = super::chatgpt_login::LoginPrompt::new();
-                        self.load_models(Some(Action::Login(account, Some(channel))))?;
-                        self.interaction = Interaction::ChatGptLogin(Box::new(prompt));
-                    }
-                    _ => return Ok(false),
-                }
-                Ok(true)
+                let Some(action) = id.parse::<usize>().ok().and_then(|i| actions.get(i)) else {
+                    return Ok(false);
+                };
+                *action
             }
-            PickerOutcome::Cancel => {
-                self.append_text("Config cancelled.\n");
+            PickerOutcome::Cancel => Cancel,
+            PickerOutcome::Changed => return Ok(true),
+            PickerOutcome::Unchanged => return Ok(false),
+        };
+        match action {
+            Model => self.select_active_model()?,
+            Providers => self.model_providers(),
+            Accounts => self.chatgpt_accounts(false)?,
+            WebSearch => self.web_providers(),
+            Manage(kind) => self.manage_key(kind),
+            Edit(kind) => self.edit_key(kind),
+            Use(kind) => self.use_saved_key(kind)?,
+            ConfirmRemoval(kind) => self.menu(
+                format!("Remove {} API key?", kind.title()),
+                &[(Cancel, "Cancel", ""), (Remove(kind), "Remove API key", "")],
+            ),
+            Remove(kind) => self.save_key(kind, "")?,
+            DisableSearch if self.config.web_search.api_key().is_some() => {
+                self.save_config_patch(ConfigPatch::WebSearchDisabled(true))?
+            }
+            DisableSearch => {
                 self.return_to_command_editor();
                 self.finish_pending_command_log();
-                Ok(true)
             }
-            PickerOutcome::Changed => Ok(true),
-            _ => Ok(false),
+            Account(id) => self.load_models(Some(Action::Models(id)))?,
+            Logout(id) => self.load_models(Some(Action::Logout(id)))?,
+            Login(account) => self.choose_login(account)?,
+            Browser(account) => self.load_models(Some(Action::Login(account, None)))?,
+            Remote(account) => {
+                let (prompt, channel) = super::chatgpt_login::LoginPrompt::new();
+                self.load_models(Some(Action::Login(account, Some(channel))))?;
+                self.interaction = Interaction::ChatGptLogin(Box::new(prompt));
+            }
+            Cancel => self.cancel_config(),
         }
+        Ok(true)
+    }
+
+    fn cancel_config(&mut self) {
+        self.append_text("Config cancelled.\n");
+        self.return_to_command_editor();
+        self.finish_pending_command_log();
+    }
+
+    pub(super) fn submit_api_key(&mut self, kind: ApiKeyKind, text: &str) -> io::Result<()> {
+        let key = text.trim();
+        let key = if kind == ApiKeyKind::Tavily {
+            key
+        } else {
+            key.strip_prefix("Bearer ").unwrap_or(key).trim()
+        };
+        if key.is_empty() || key == "Bearer" {
+            self.cancel_config();
+            return Ok(());
+        }
+        self.save_key(kind, key)
+    }
+
+    fn save_key(&mut self, kind: ApiKeyKind, key: &str) -> io::Result<()> {
+        let patch = match kind {
+            ApiKeyKind::Tavily => ConfigPatch::TavilyKey(key.into()),
+            ApiKeyKind::Zai => ConfigPatch::ZaiKey(key.into()),
+            ApiKeyKind::OpenRouter => ConfigPatch::SetAuthorization(if key.is_empty() {
+                String::new()
+            } else {
+                format!("Bearer {key}")
+            }),
+        };
+        self.save_config_patch(patch)
     }
 
     pub(super) fn show_model_catalog(&mut self, catalog: model_catalog::ModelCatalog) {
@@ -237,9 +437,10 @@ impl Application {
             model_catalog_source_label(&catalog.source)
         );
         let settings = &self.config.llm_request_settings;
-        let (account, current) = match catalog.source {
-            model_catalog::ModelCatalogSource::ChatGpt(id) => (
-                Some(id),
+        let (provider, current) = match catalog.source {
+            ModelCatalogSource::Zai => (Provider::Zai, Some(settings.zai.model.as_str())),
+            ModelCatalogSource::ChatGpt(id) => (
+                Provider::ChatGpt,
                 settings
                     .chatgpt
                     .model
@@ -247,7 +448,7 @@ impl Application {
                     .filter(|_| settings.chatgpt.account == Some(id)),
             ),
             _ => (
-                None,
+                Provider::OpenRouter,
                 settings
                     .openrouter
                     .body
@@ -255,12 +456,25 @@ impl Application {
                     .and_then(Value::as_str),
             ),
         };
-        let marker = match (settings.provider, account) {
-            (Provider::OpenRouter, None) | (Provider::ChatGpt, Some(_)) => " (current)",
-            _ => " (saved)",
+        let marker = if settings.provider == provider {
+            " (current)"
+        } else {
+            " (saved)"
         };
-        let items = catalog
-            .models
+        let mut models = catalog.models;
+        // A custom endpoint or a fallback catalog may omit the saved model.
+        // Keep it selectable without adding unlisted models to ChatGPT accounts.
+        if provider != Provider::ChatGpt
+            && let Some(id) = current.filter(|id| !id.trim().is_empty())
+            && !models.iter().any(|m| m.id == id)
+        {
+            models.push(model_catalog::ModelOption {
+                id: id.to_owned(),
+                name: Some("Not in catalog".into()),
+                context_length: None,
+            });
+        }
+        let items = models
             .into_iter()
             .map(|model| {
                 let is_current = current == Some(model.id.as_str());
@@ -278,57 +492,54 @@ impl Application {
                 }
             })
             .collect();
+        if let Interaction::Editor(editor) = &self.interaction {
+            self.saved_model_draft = Some(editor.clone());
+        }
         self.interaction = Interaction::Models(
             PickerState::new(title, items, true).with_selected_id(current),
-            account,
+            catalog.source,
         );
     }
 
     pub(super) fn finish_model_picker(&mut self, outcome: PickerOutcome) -> io::Result<bool> {
         match outcome {
             PickerOutcome::Submit(model) => {
-                let settings = &self.config.llm_request_settings;
-                let (patch, model_changed) =
-                    if let Interaction::Models(_, Some(id)) = &self.interaction {
-                        let changed = settings.provider != Provider::ChatGpt
-                            || settings.chatgpt.account != Some(*id)
-                            || settings.chatgpt.model.as_ref() != Some(&model);
-                        (ConfigPatch::ChatGpt(*id, model), changed)
-                    } else {
-                        let changed = settings.provider != Provider::OpenRouter
-                            || settings
-                                .openrouter
-                                .body
-                                .get("model")
-                                .and_then(Value::as_str)
-                                != Some(model.as_str());
-                        (ConfigPatch::OpenRouterModel(model), changed)
-                    };
-                self.save_config_patch(patch, model_changed)?;
-                self.return_to_command_editor();
-                Ok(true)
+                let Interaction::Models(_, source) = &self.interaction else {
+                    return Ok(false);
+                };
+                let patch = match source {
+                    ModelCatalogSource::Zai => ConfigPatch::ZaiModel(model),
+                    ModelCatalogSource::ChatGpt(id) => ConfigPatch::ChatGpt(*id, model),
+                    _ => ConfigPatch::OpenRouterModel(model),
+                };
+                self.save_config_patch(patch)?;
             }
-            PickerOutcome::Cancel => {
-                self.append_text("Config cancelled.\n");
-                self.return_to_command_editor();
-                self.finish_pending_command_log();
-                Ok(true)
-            }
-            PickerOutcome::Changed => Ok(true),
-            _ => Ok(false),
+            PickerOutcome::Cancel => self.cancel_config(),
+            PickerOutcome::Changed => (),
+            PickerOutcome::Unchanged => return Ok(false),
         }
+        Ok(true)
     }
 
-    pub(super) fn save_config_patch(
-        &mut self,
-        patch: ConfigPatch,
-        model_changed: bool,
-    ) -> io::Result<()> {
+    fn save_config_patch(&mut self, patch: ConfigPatch) -> io::Result<()> {
+        self.return_to_command_editor();
         if !self.config_path.exists() {
             self.config.save_at(&self.config_path)?;
         }
-        let web_only = matches!(patch, ConfigPatch::TavilyKey(_));
-        self.config = match patch_config_jsonc_file(&self.config_path, patch) {
+        let key = match &patch {
+            ConfigPatch::ZaiKey(key) => {
+                Some((ApiKeyKind::Zai, Provider::Zai, format!("Bearer {key}")))
+            }
+            ConfigPatch::SetAuthorization(value) => {
+                Some((ApiKeyKind::OpenRouter, Provider::OpenRouter, value.clone()))
+            }
+            _ => None,
+        };
+        let web_only = matches!(
+            patch,
+            ConfigPatch::TavilyKey(_) | ConfigPatch::WebSearchDisabled(_)
+        );
+        let config = match patch_config_jsonc_file(&self.config_path, patch) {
             Ok(config) => config,
             Err(error) => {
                 self.append_text(&format!("Could not save configuration: {error}\n"));
@@ -337,8 +548,32 @@ impl Application {
                 return Ok(());
             }
         };
-        if model_changed {
-            self.logger = AppLogger::start_session()?;
+        let old = &self.config.llm_request_settings;
+        let next = &config.llm_request_settings;
+        let changed = old.provider != next.provider
+            || active_model(old) != active_model(next)
+            || (next.provider == Provider::ChatGpt && old.chatgpt.account != next.chatgpt.account);
+        self.config = config;
+        let settings = &self.config.llm_request_settings;
+        if let Some((kind, provider, authorization)) = key {
+            let configured = self.key_configured(kind);
+            self.start_operation(
+                Operation::UpdateAuthorization {
+                    provider,
+                    authorization: if configured {
+                        authorization
+                    } else {
+                        String::new()
+                    },
+                },
+                "/config".into(),
+            )?;
+            self.pending_config_confirmation = Some(if configured {
+                ConfigCompletion::SelectModel(kind)
+            } else {
+                ConfigCompletion::Message(format!("{} API key removed.\n", kind.title()))
+            });
+            return Ok(());
         }
         if web_only {
             self.start_operation(
@@ -350,13 +585,23 @@ impl Application {
             } else {
                 "disabled"
             };
-            self.pending_config_confirmation = Some(format!("Config saved. WebSearch {status}.\n"));
+            self.pending_config_confirmation = Some(ConfigCompletion::Message(format!(
+                "Config saved. WebSearch {status}.\n"
+            )));
             return Ok(());
         }
-        self.apply_configuration(
-            format!("Config saved to {}\n", self.config_path.display()),
-            "/config",
-        )?;
+        let confirmation = format!(
+            "Config saved. {} activated · {}\n",
+            provider_name(settings.provider),
+            active_model(settings).unwrap_or_default()
+        );
+        if changed {
+            self.logger = AppLogger::start_session()?;
+            self.apply_configuration(confirmation, "/config")?;
+        } else {
+            self.append_text(&confirmation);
+            self.finish_pending_command_log();
+        }
         Ok(())
     }
 
@@ -372,17 +617,19 @@ impl Application {
             },
             command.into(),
         )?;
-        self.pending_config_confirmation = Some(confirmation);
+        self.pending_config_confirmation = Some(ConfigCompletion::Message(confirmation));
         Ok(())
     }
 }
-fn model_catalog_source_label(source: &model_catalog::ModelCatalogSource) -> &'static str {
+
+fn model_catalog_source_label(source: &ModelCatalogSource) -> &'static str {
     match source {
-        model_catalog::ModelCatalogSource::ChatGpt(_) => "(ChatGPT plan)",
-        model_catalog::ModelCatalogSource::Fresh => "(OpenRouter)",
-        model_catalog::ModelCatalogSource::Cache => "(OpenRouter, cache)",
-        model_catalog::ModelCatalogSource::StaleCache => "(OpenRouter, stale cache)",
-        model_catalog::ModelCatalogSource::Fallback => "(OpenRouter, fallback)",
+        ModelCatalogSource::Zai => "(Z.ai GLM Coding Plan)",
+        ModelCatalogSource::ChatGpt(_) => "(ChatGPT plan)",
+        ModelCatalogSource::Fresh => "(OpenRouter)",
+        ModelCatalogSource::Cache => "(OpenRouter, cache)",
+        ModelCatalogSource::StaleCache => "(OpenRouter, stale cache)",
+        ModelCatalogSource::Fallback => "(OpenRouter, fallback)",
     }
 }
 

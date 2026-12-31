@@ -1,11 +1,27 @@
 # Configuration
 
-Run `/config` to choose a provider, select a model or set up [WebSearch](#websearch).
+Run `/config` to see your current model, LLM provider and search provider.
+
+- **Select model** opens the current provider’s model list.
+- **Model providers** lets you connect OpenRouter, ChatGPT or Z.ai and manage credentials.
+- **Web search providers** lets you configure or disable [WebSearch](#websearch).
+
+After entering an API key, choosing a saved key or signing in, select a model
+to activate the connection. Press **Enter** to accept the highlighted model.
+**Esc** or **Ctrl+C** in the model list keeps the saved credentials and leaves
+the provider, account and model unchanged. An updated key for the active
+provider takes effect immediately.
+
+Changing the provider, account or model starts a new conversation. Confirming
+the same selection preserves the current one. Use `/status` to check the result.
+Removing the selected provider’s key leaves it selected without access until
+you reconnect or choose another provider.
+
+## Choose a config file
+
 Theseus uses `~/.theseus/config.jsonc` by default. The examples below show
 individual sections of that file. Keep your other settings when editing it.
 See [MCP servers](MCP.md) to connect external tools.
-
-## Choose a config file
 
 Pass `--config` with an existing JSON or JSONC file for one invocation.
 
@@ -29,11 +45,9 @@ It never falls back to the default config. Keep files with credentials out of Gi
 
 ## OpenRouter
 
-OpenRouter is the default provider. In `/config`, choose **OpenRouter accounts**,
-then **Set API key**. Use **Select model** to choose a model or **Switch back
-to OpenRouter** to reuse your saved model. Updating the key or browsing a
-catalog leaves the active provider unchanged. Check `/status` to see which
-provider is active.
+OpenRouter is the default provider. Choose **Model providers → OpenRouter**
+and enter your API key, then select a model. If a key is already saved,
+choose **Use saved API key**, **Update API key** or **Remove API key**.
 
 ## Use a ChatGPT plan
 
@@ -41,11 +55,11 @@ Eligible accounts can use
 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
 without an OpenAI API key or a Codex installation.
 
-1. Run `/config` and select **ChatGPT accounts → Continue with ChatGPT**.
+1. Run `/config` and select **Model providers → ChatGPT → Add account**.
 2. Choose **Sign in with browser** to authorize Theseus Shell on this machine.
    If the browser does not open, follow the local link in the terminal.
    For a server without a browser, choose **Sign in on another device** instead.
-3. Select a model from the account's catalog. This starts a fresh agent context.
+3. Select a model from the account's catalog.
    The selection also applies to subsequent `theseus -p` calls using the same file.
 
 For another device, scan the terminal QR code or press **Tab** to show the
@@ -56,7 +70,8 @@ hidden field in the **original terminal** and press **Enter** within five
 minutes. Keep the link and redirect private. **Esc** or **Ctrl+C** cancels.
 This method needs a way to paste the address back into the terminal.
 
-In **ChatGPT accounts**, you can change models, sign in again or sign out.
+In **Model providers → ChatGPT**, select a saved account to open its model list.
+You can also sign in again or sign out.
 Signing out clears the selected account's tokens and keeps its registration
 for reuse. There is no automatic fallback to API-key billing. Check
 [ChatGPT usage settings](https://chatgpt.com/settings/usage) for plan limits
@@ -66,9 +81,23 @@ Theseus stores OAuth tokens in **plain text** under `chatgpt_auth` in the active
 config file. Keep this file private and omit it from support logs.
 Token refresh uses a temporary write lock and preserves existing file permissions.
 
+## Use a Z.ai GLM Coding Plan
+
+1. Get a [Z.ai API key](https://z.ai/manage-apikey/apikey-list) for your GLM Coding Plan.
+2. Choose **Model providers → Z.ai** in `/config`. Paste the key and press **Enter**.
+   Theseus masks the input and saves the key in plain text in the selected config.
+   If a key is already saved, choose **Use saved API key** or **Update API key**.
+3. The model list opens automatically. Select `glm-5.4` (default), `glm-5.3`
+   or `glm-5.3-flash`.
+
+Theseus uses the [Coding Plan Chat Completions endpoint](https://docs.z.ai/devpack/tool/others)
+for interactive and `-p` requests. It never follows redirects or switches to the
+general API when a request fails. Existing configs without `zai` keep working.
+Saving a Z.ai key adds the section without changing other providers.
+
 ## Provider settings and migration
 
-`llm_request_settings.provider` selects `openrouter` or `chatgpt`. Each has its
+`llm_request_settings.provider` selects `openrouter`, `chatgpt` or `zai`. Each has its
 own endpoint, retry count, connection timeout and stream idle timeout. The
 following excerpt shows the default layout. Keep your existing headers and body
 options when editing it.
@@ -91,6 +120,14 @@ options when editing it.
       "retries": 3,
       "connect_timeout_seconds": 30,
       "stream_idle_timeout_seconds": 60
+    },
+    "zai": {
+      "base_url": "https://api.z.ai/api/coding/paas/v4/chat/completions",
+      "api_key": "",
+      "model": "glm-5.4",
+      "retries": 3,
+      "connect_timeout_seconds": 30,
+      "stream_idle_timeout_seconds": 60
     }
   }
 }
@@ -110,7 +147,7 @@ longer need to roll back.
 ## Streaming responses
 
 New configurations enable `llm_request_settings.openrouter.body.stream` and set
-both providers’ `stream_idle_timeout_seconds` to 60. For OpenRouter, edit
+`stream_idle_timeout_seconds` to 60 for all providers. For OpenRouter, edit
 `body.stream` under `openrouter`, then restart Theseus or run `/reset`.
 
 With `stream` absent or `false`, requests retain the JSON response path. Streaming
@@ -119,7 +156,8 @@ An endpoint returning JSON to a streaming request is handled without a second re
 
 In the terminal, reasoning and formatted Markdown appear as they arrive, above the
 existing spinner and editor. Tools run after Theseus validates the complete assistant
-message at `[DONE]` for OpenRouter or `response.completed` for ChatGPT. Cancelled or interrupted streams retain their
+message at `[DONE]` for OpenRouter and Z.ai or `response.completed` for ChatGPT.
+Cancelled or interrupted streams retain their
 visible prefix. Theseus stops retrying once it receives semantic data.
 
 For `stream: true`, there is no total request-duration limit.
@@ -142,12 +180,17 @@ context limit when the current request has no usage.
 
 ## WebSearch
 
-Open `/config` → **WebSearch** and paste a [Tavily API key](https://app.tavily.com/).
-The next request can use both tools with either OpenRouter or ChatGPT.
-Leave the key blank and press Enter to disable them. Esc cancels the edit.
+Open `/config` → **Web search providers → Tavily** and paste a
+[Tavily API key](https://app.tavily.com/). The next request can use both
+tools with any LLM provider.
+
+Choose **None** to disable search and keep the key (`web_search.disabled: true`).
+Choose **Tavily → Use saved API key** to enable search again. To delete the key,
+choose **Tavily → Remove API key** and confirm. Existing configurations without
+`disabled` enable search when a key is present.
 
 Run `/status` to check the **web search** row. It shows `enabled (Tavily)`
-when a key is configured and `disabled` otherwise. This check runs locally
+when a key is enabled and `disabled` otherwise. This check runs locally
 without contacting Tavily or displaying the key.
 
 - `web_search` uses [Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search)

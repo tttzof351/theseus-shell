@@ -47,8 +47,8 @@ const SHELL_PROMPT: &str = "user> ";
 enum Interaction {
     ChatGptLogin(Box<chatgpt_login::LoginPrompt>),
     Editor(UnifiedEditor),
-    Config(PickerState),
-    Models(PickerState, Option<uuid::Uuid>),
+    Config(PickerState, Vec<config_ui::ConfigAction>),
+    Models(PickerState, model_catalog::ModelCatalogSource),
     Resume(PickerState, Vec<ResumeSession>),
 }
 
@@ -103,7 +103,7 @@ struct Application {
     plain: Option<plain::PlainFrontend>,
     pending_models: Option<std::sync::mpsc::Receiver<model_catalog::ModelCatalog>>,
     saved_model_draft: Option<UnifiedEditor>,
-    pending_config_confirmation: Option<String>,
+    pending_config_confirmation: Option<config_ui::ConfigCompletion>,
     layout_worker: Option<document_layout::Worker>,
     prepared_layout: Option<IndexedPhysicalLayout>,
     layout_feedback: Option<(u64, common::events::Outcome)>,

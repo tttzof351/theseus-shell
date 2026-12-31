@@ -90,7 +90,7 @@ impl Application {
                 let outcome = editor.handle_event(event);
                 self.finish_editor_outcome(outcome)
             }
-            Interaction::Config(picker) => {
+            Interaction::Config(picker, _) => {
                 let outcome = picker.handle_key(*key);
                 self.finish_config_picker(outcome)
             }
@@ -119,6 +119,7 @@ impl Application {
                 if submission_kind != SubmissionKind::Command
                     && self.active_operation.is_none()
                     && self.pending_shell.is_none()
+                    && !interaction_needs_input(&self.interaction)
                 {
                     self.finish_pending_command_log();
                 }

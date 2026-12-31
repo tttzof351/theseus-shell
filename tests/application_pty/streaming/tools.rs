@@ -261,32 +261,33 @@ fn web_search_config_updates_live_tools_without_leaking_keys_or_resetting_chat()
         if step > 0 {
             ui.app.write("/config\r")?;
             let label = if enabled {
-                "Set Tavily API key"
+                "Web search providers — None"
             } else {
-                "Tavily enabled"
+                "Web search providers — Tavily"
             };
             ui.wait(|s| s.contents().contains(label))?;
             ui.app.write("\x1b[B\x1b[B\r")?;
-            ui.wait(|s| {
-                s.contents().contains("https://app.tavily.com/")
-                    && s.contents().contains("Tavily API key:")
-            })?;
+            ui.wait(|s| s.contents().contains("1. Tavily"))?;
             if enabled {
+                ui.app.write("\r")?;
+                ui.wait(|s| {
+                    s.contents().contains("https://app.tavily.com/")
+                        && s.contents().contains("Tavily API key:")
+                })?;
                 ui.app.write("\x1b[200~tvly-fixture-secret\n\x1b[201~")?;
                 ui.wait(|s| s.contents().contains("Tavily API key: ****"))?;
                 ui.xterm_checkpoint("masked-key");
+                ui.app.write("\r")?;
+            } else {
+                ui.app.write("\x1b[B\r")?;
             }
-            ui.app.write("\r")?;
             let confirmation = if enabled {
                 "Config saved. WebSearch enabled"
             } else {
                 "Config saved. WebSearch disabled"
             };
             ui.wait(|s| s.contents().contains(confirmation))?;
-            assert_eq!(
-                read_key()?,
-                if enabled { "tvly-fixture-secret" } else { "" }
-            );
+            assert_eq!(read_key()?, "tvly-fixture-secret");
         }
         ui.app.write("/status\r")?;
         let expected = if enabled {

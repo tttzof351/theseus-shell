@@ -24,6 +24,7 @@ pub(crate) struct ModelOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModelCatalogSource {
     ChatGpt(uuid::Uuid),
+    Zai,
     Fresh,
     Cache,
     StaleCache,
@@ -52,6 +53,20 @@ struct OpenRouterModel {
 struct CachedModels {
     fetched_at_unix: u64,
     models: Vec<ModelOption>,
+}
+
+pub(crate) fn zai_models() -> ModelCatalog {
+    ModelCatalog {
+        source: ModelCatalogSource::Zai,
+        models: super::zai::MODELS
+            .iter()
+            .map(|id| ModelOption {
+                id: (*id).into(),
+                name: None,
+                context_length: Some(1_000_000),
+            })
+            .collect(),
+    }
 }
 
 pub(crate) fn load_openrouter_models(cancellation: &CancellationEvent) -> io::Result<ModelCatalog> {
