@@ -4,7 +4,7 @@ use crate::{
     agent::{AgentConfig, ShellCommandContext, config::model_catalog},
     common::{self, tmp_files::cleanup_expired_tmp_files_async},
     logging::AppLogger,
-    shell::pty::PersistentShellSession,
+    shell::pty::SharedShell,
     terminal_renderer::{IndexedPhysicalLayout, RenderLine, VirtualScreen},
 };
 use editor::UnifiedEditor;
@@ -94,7 +94,7 @@ struct Application {
     shell_path: PathBuf,
     shell_env: Vec<(String, String)>,
     working_dir: Option<PathBuf>,
-    shell_session: Option<PersistentShellSession>,
+    shell_session: Option<SharedShell>,
     last_shell_command: Option<ShellCommandContext>,
     active_draft: Option<(usize, HistoryKind, HistoryMode)>,
     exit_requested: bool,

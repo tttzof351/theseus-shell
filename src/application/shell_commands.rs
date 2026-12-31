@@ -7,7 +7,7 @@ use super::{
 use crate::{
     agent::ShellCommandContext,
     common,
-    shell::pty::{PersistentShellConfig, PersistentShellSession},
+    shell::pty::{PersistentShellConfig, SharedShell},
 };
 use crossterm::{
     cursor::Show,
@@ -55,7 +55,7 @@ impl Drop for ExternalTerminalGuard {
 impl Application {
     pub(super) fn ensure_shell_session(&mut self) -> io::Result<()> {
         if self.shell_session.is_none() {
-            self.shell_session = Some(PersistentShellSession::start(PersistentShellConfig {
+            self.shell_session = Some(SharedShell::start(PersistentShellConfig {
                 shell: self.shell_path.clone(),
                 env_vars: self.shell_env.clone(),
                 working_dir: self.working_dir.clone(),
@@ -85,7 +85,11 @@ impl Application {
             None
         };
         self.physical_invalidated = true;
-        let session = self.shell_session.as_mut().expect("shell initialized");
+        let mut session = self
+            .shell_session
+            .as_ref()
+            .expect("shell initialized")
+            .lock()?;
         let output = match lease.as_mut() {
             Some(lease) => session.run_command_with_terminal(
                 command,
@@ -101,6 +105,7 @@ impl Application {
         {
             self.working_dir = Some(working_dir);
         }
+        drop(session);
         let text = output.transcript_lossy();
         let primary = primary_screen_output(&text);
         let display = lease.as_ref().map(|lease| lease.display());

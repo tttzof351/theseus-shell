@@ -22,6 +22,8 @@ impl Application {
         style_prompt(&mut tool_prompt);
         let context = AgentRunContext {
             shell: self.shell_path.clone(),
+            #[cfg(unix)]
+            shell_session: self.shell_session.clone(),
             shell_prompt: terminal_styled_text(&tool_prompt.prefix, &tool_prompt.prefix_styles),
             shell_highlight: self.config.shell_settings.shell_highlight.clone(),
             env_vars: self.shell_env.clone(),

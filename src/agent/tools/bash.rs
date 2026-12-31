@@ -92,7 +92,7 @@ fn format_bash_command_preview(command: &str, context: &AgentRunContext) -> Stri
 
 fn bash_description(availability: SearchToolAvailability) -> String {
     let mut description =
-        "Run a shell command and return stdout, stderr, and exit status.".to_string();
+        "Run a shell command and return stdout, stderr, and exit status. Each call starts with fresh shell state inherited from the session. Combine dependent commands in one call. Filesystem changes persist.".to_string();
 
     match (availability.rg, availability.jq) {
         (true, true) => description.push_str(
@@ -118,6 +118,62 @@ fn run_agent_shell_command(
     command: &str,
     context: &AgentRunContext,
 ) -> io::Result<BashCommandOutput> {
+    if context.cancellation.cancel_if_interrupted() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "interrupted by user",
+        ));
+    }
+    let output_block = context
+        .output
+        .as_ref()
+        .map(|output| output.start_block(crate::common::events::BlockKind::ToolOutput))
+        .transpose()?;
+    let (log_path, log_file) = create_bash_log_file(context)?;
+    let mut log = BashStreamLog {
+        file: log_file,
+        path: log_path.clone(),
+        displayed: 0,
+        truncation_reported: false,
+    };
+    let event_output = context.output.clone().zip(output_block);
+    #[cfg(unix)]
+    let status_code =
+        if let Some(session) = &context.shell_session {
+            Some(session.lock()?.run_subshell(
+                command,
+                &context.cancellation,
+                |stream, bytes| log.append(event_output.as_ref(), stream, bytes),
+            )?)
+        } else {
+            run_standalone(command, context, log, &event_output)?
+        };
+    #[cfg(not(unix))]
+    let status_code = run_standalone(command, context, log, &event_output)?;
+
+    if let Some((output, block)) = event_output {
+        output.finish_block(block, crate::common::events::Outcome::Completed)?;
+    }
+
+    let transcript = read_log_preview(&log_path, context.max_tool_bash_bytes)?.into_bytes();
+
+    Ok(BashCommandOutput {
+        command_output: CommandOutput::streamed(transcript, status_code),
+        log_path,
+    })
+}
+
+type EventOutput = (
+    crate::common::events::EventSink,
+    crate::common::events::BlockId,
+);
+
+fn run_standalone(
+    command: &str,
+    context: &AgentRunContext,
+    log: BashStreamLog,
+    event_output: &Option<EventOutput>,
+) -> io::Result<Option<i32>> {
     let mut child_command = Command::new(&context.shell);
     child_command
         .args(shell_command_args(command))
@@ -144,31 +200,13 @@ fn run_agent_shell_command(
         use std::os::unix::process::CommandExt;
         child_command.process_group(0);
     }
-    if context.cancellation.cancel_if_interrupted() {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "interrupted by user",
-        ));
-    }
-    let output_block = context
-        .output
-        .as_ref()
-        .map(|output| output.start_block(crate::common::events::BlockKind::ToolOutput))
-        .transpose()?;
-    let (log_path, log_file) = create_bash_log_file(context)?;
-    let log_file = Arc::new(Mutex::new(BashStreamLog {
-        file: log_file,
-        path: log_path.clone(),
-        displayed: 0,
-        truncation_reported: false,
-    }));
+    let log_file = Arc::new(Mutex::new(log));
     let mut child = CommandProcess {
         child: child_command.spawn()?,
         readers: Vec::new(),
     };
     let stdout = child.child.stdout.take();
     let stderr = child.child.stderr.take();
-    let event_output = context.output.clone().zip(output_block);
 
     for (stream, reader) in [
         stdout.map(|reader| Box::new(reader) as Box<dyn Read + Send>),
@@ -215,16 +253,7 @@ fn run_agent_shell_command(
     };
 
     child.join_readers()?;
-    if let Some((output, block)) = event_output {
-        output.finish_block(block, crate::common::events::Outcome::Completed)?;
-    }
-
-    let transcript = read_log_preview(&log_path, context.max_tool_bash_bytes)?.into_bytes();
-
-    Ok(BashCommandOutput {
-        command_output: CommandOutput::streamed(transcript, status_code),
-        log_path,
-    })
+    Ok(status_code)
 }
 
 /// Own the command's process group even on an early error or unwinding path.
@@ -330,13 +359,44 @@ fn read_log_preview(path: &std::path::Path, budget: usize) -> io::Result<String>
     ))
 }
 
+impl BashStreamLog {
+    fn append(&mut self, output: Option<&EventOutput>, stream: u8, bytes: &[u8]) -> io::Result<()> {
+        self.file.write_all(bytes)?;
+        self.file.flush()?;
+        if let Some((output, block)) = output {
+            // Spool and UI share the observed order of both pipes.
+            let visible = bytes
+                .len()
+                .min(MAX_TOOL_PREVIEW_BYTES.saturating_sub(self.displayed));
+            if visible > 0 {
+                output.bytes(*block, stream, &bytes[..visible])?;
+            }
+            self.displayed += visible;
+            if visible < bytes.len() && !self.truncation_reported {
+                self.truncation_reported = true;
+                output.message(
+                    crate::common::events::BlockKind::Diagnostic,
+                    &format!(
+                        "[tool preview limited to {} KiB; full output: {}]",
+                        MAX_TOOL_PREVIEW_BYTES / 1024,
+                        self.path.display()
+                    ),
+                )?;
+            }
+        } else {
+            terminal_output::with_stdout(|stdout| {
+                stdout.write_all(bytes)?;
+                stdout.flush()
+            })?;
+        }
+        Ok(())
+    }
+}
+
 fn read_command_stream<R>(
     mut reader: R,
     log_file: Arc<Mutex<BashStreamLog>>,
-    output: Option<(
-        crate::common::events::EventSink,
-        crate::common::events::BlockId,
-    )>,
+    output: Option<EventOutput>,
     cancellation: crate::common::cancellation::CancellationEvent,
     stream: u8,
 ) -> thread::JoinHandle<io::Result<()>>
@@ -353,33 +413,7 @@ where
                         let mut log = log_file
                             .lock()
                             .map_err(|_| io::Error::other("tool spool poisoned"))?;
-                        log.file.write_all(&buffer[..n])?;
-                        log.file.flush()?;
-                        if let Some((output, block)) = &output {
-                            // Spool and UI share the observed order of both pipes.
-                            let visible =
-                                n.min(MAX_TOOL_PREVIEW_BYTES.saturating_sub(log.displayed));
-                            if visible > 0 {
-                                output.bytes(*block, stream, &buffer[..visible])?;
-                            }
-                            log.displayed += visible;
-                            if visible < n && !log.truncation_reported {
-                                log.truncation_reported = true;
-                                output.message(
-                                    crate::common::events::BlockKind::Diagnostic,
-                                    &format!(
-                                        "[tool preview limited to {} KiB; full output: {}]",
-                                        MAX_TOOL_PREVIEW_BYTES / 1024,
-                                        log.path.display()
-                                    ),
-                                )?;
-                            }
-                        } else {
-                            terminal_output::with_stdout(|stdout| {
-                                stdout.write_all(&buffer[..n])?;
-                                stdout.flush()
-                            })?;
-                        }
+                        log.append(output.as_ref(), stream, &buffer[..n])?;
                     }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                     Err(err) => return Err(err),

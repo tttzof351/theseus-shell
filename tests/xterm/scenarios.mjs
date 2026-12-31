@@ -12,6 +12,13 @@ const tablePreview = i => ({
 const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
 
 export const scenarios = {
+  'agent-subshell': {
+    final: {
+      normalOnce: ['SESSION_READY', 'STATE_0_original_active', 'STATE_1_original_active', 'STATE_CHECKED', 'USER_original_active'],
+      normalExcludes: ['__THESEUS_', '__theseus_rc', '/tmp/theseus-'],
+      cursorAfter: 'tester theseus-shell> ', spinner: false,
+    },
+  },
   skills: {
     startup: {
       normalOnce: [skillNotices[0]],

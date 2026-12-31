@@ -45,6 +45,13 @@ It never falls back to the default config. Keep files with credentials out of Gi
 
 ## Shell context
 
+In an interactive session, each agent `bash` call runs in a fresh subshell of
+your current shell. It inherits the working directory, variables, functions,
+aliases and active virtual environment. Standard input comes from `/dev/null`.
+The agent can change files, but its `cd`, `export` and `exit` affect only that
+call. Run dependent commands in one call, or activate the environment yourself
+to make it available to every call. With `-p`, each call starts a separate shell.
+
 Before each user prompt, including `-p`, Theseus adds a `<reminder>` with the
 current working directory. If you ran a shell command, the same reminder
 includes the last command and up to 32 KiB of its output. After `cd`, the

@@ -20,6 +20,8 @@ use signal_hook::{
 
 mod input_forwarder;
 mod protocol;
+#[cfg(unix)]
+mod subshell;
 
 use input_forwarder::InputForwarder;
 use protocol::{
@@ -50,6 +52,29 @@ pub struct PersistentShellSession {
     resize_signal_handle: Option<SignalHandle>,
     #[cfg(unix)]
     resize_thread: Option<thread::JoinHandle<()>>,
+}
+
+/// The editor and the agent worker take turns owning the PTY protocol.
+#[derive(Clone)]
+pub(crate) struct SharedShell(Arc<Mutex<PersistentShellSession>>);
+
+impl std::fmt::Debug for SharedShell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedShell").finish_non_exhaustive()
+    }
+}
+
+impl SharedShell {
+    pub(crate) fn start(config: PersistentShellConfig) -> io::Result<Self> {
+        let session = PersistentShellSession::start(config)?;
+        Ok(Self(Arc::new(Mutex::new(session))))
+    }
+
+    pub(crate) fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, PersistentShellSession>> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("shell session poisoned"))
+    }
 }
 
 impl PersistentShellSession {
@@ -793,6 +818,105 @@ mod tests {
 
         assert_eq!(output.status_code, Some(0));
         assert_eq!(output.transcript_lossy(), "stdin:");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subshell_inherits_state_but_only_file_changes_persist() {
+        use crate::common::cancellation::CancellationEvent;
+        for shell in available_shells() {
+            let dir = TempTestDir::new();
+            let (mut session, _home) = start_clean_test_session_in_dir(&shell, dir.path());
+            fs::create_dir(dir.path().join("project")).unwrap();
+            fs::write(
+                dir.path().join("activate"),
+                "export VIRTUAL_ENV=active\n\
+                 local_var=private\n\
+                 from_rc() { printf '%s:%s' \"$local_var\" \"$VIRTUAL_ENV\"; }\n\
+                 alias via_alias=from_rc\n",
+            )
+            .unwrap();
+            assert_success(&mut session, ". ./activate; cd project", "");
+            let initial_dir = session.current_working_dir().unwrap();
+            let mut run = |cmd: &str| {
+                let mut streams = [Vec::new(), Vec::new()];
+                let status = session
+                    .run_subshell(cmd, &CancellationEvent::new(), |stream, bytes| {
+                        streams[stream as usize].extend_from_slice(bytes);
+                        Ok(())
+                    })
+                    .unwrap();
+                (status, streams.map(|data| String::from_utf8(data).unwrap()))
+            };
+            let (status, [out, err]) = run(&format!(
+                "via_alias\nprintf ':%s:%s' \"$TERM\" \"$PAGER\"\nread value || printf ':eof'\nprintf error >&2\n\
+                 printf {} > shared\ncd /; export VIRTUAL_ENV=changed; local_var=other; unalias via_alias; exit 17",
+                "x".repeat(8192)
+            ));
+            assert_eq!(out, "private:active:dumb:cat:eof", "{shell}: {err}");
+            assert_eq!(err, "error", "{shell}");
+            assert_eq!(status, 17, "{shell}");
+            assert_eq!(
+                fs::read(dir.path().join("project/shared")).unwrap().len(),
+                8192
+            );
+            let (status, [out, err]) = run("via_alias; test -f shared && exec printf ':shared'");
+            assert_eq!(out, "private:active:shared", "{shell}: {err}");
+            assert_eq!(status, 0, "{shell}");
+            let (status, _) = run("printf 'unterminated");
+            assert_ne!(status, 0, "{shell}");
+            assert_eq!(
+                initial_dir,
+                session.current_working_dir().unwrap(),
+                "{shell}"
+            );
+            assert_success(&mut session, "from_rc", "private:active");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subshell_cancellation_reaps_the_job_and_preserves_the_parent() {
+        use crate::common::cancellation::CancellationEvent;
+        for shell in available_shells() {
+            let (mut session, home) = start_clean_test_session(&shell);
+            assert_success(&mut session, "set +m; session_value=original", "");
+            let (tx, rx) = test_mpsc::channel();
+            thread::spawn(move || {
+                let _home = home;
+                let cancel = CancellationEvent::new();
+                let mut output = Vec::new();
+                let result = session.run_subshell(
+                    "session_value=agent; sleep 12 & printf 'ready\\n'; wait",
+                    &cancel,
+                    |_, bytes| {
+                        output.extend_from_slice(bytes);
+                        if output.ends_with(b"ready\n") {
+                            cancel.cancel();
+                        }
+                        Ok(())
+                    },
+                );
+                let after = session.run_command(
+                    "case $- in *m*) printf changed ;; *) printf %s \"$session_value\" ;; esac",
+                );
+                let _ = tx.send((result, output, after));
+            });
+            let (result, output, after) = rx
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap_or_else(|_| panic!("subshell not cancelled for {shell}"));
+            assert_eq!(
+                result.unwrap_err().kind(),
+                io::ErrorKind::Interrupted,
+                "{shell}"
+            );
+            assert_eq!(output, b"ready\n", "{shell}");
+            assert_eq!(
+                normalized_transcript(&after.unwrap()),
+                "original",
+                "{shell}"
+            );
+        }
     }
 
     #[cfg(unix)]

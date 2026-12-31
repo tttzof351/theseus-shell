@@ -112,6 +112,60 @@ fn tool_only_stream_never_executes_cancelled_truncated_or_invalid_calls() -> io:
 }
 
 #[test]
+fn bash_calls_inherit_the_live_shell_and_leave_it_unchanged() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    ui.app.write(
+        "/shell shell_var=original; export TOOL_ENV=active; \
+         show_state() { printf 'STATE_%s_%s_%s\\n' \"$1\" \"$shell_var\" \"$TOOL_ENV\"; }; \
+         printf 'SESSION_%s\\n' READY\r",
+    )?;
+    ui.wait(|s| s.contents().contains("SESSION_READY"))?;
+    ui.app.write("/ask check session\r")?;
+    ui.server.request()?;
+    for (index, command) in [
+        "show_state 0; cd /; shell_var=other; export TOOL_ENV=changed; exit 19",
+        "show_state 1; test -f Cargo.toml",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.server.headers()?;
+        let mut delta = tool_delta(command);
+        delta["tool_calls"][0]["id"] = json!(format!("call_state_{index}"));
+        ui.server.delta(delta)?;
+        ui.server.finish("tool_calls")?;
+        let request = ui.server.request()?;
+        let result = request["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(result["role"], "tool");
+        let text = result["content"].as_str().unwrap();
+        let status = if index == 0 { 19 } else { 0 };
+        assert!(text.starts_with(&format!("status: {status}\n")), "{text}");
+        assert!(
+            text.contains(&format!("Output:\nSTATE_{index}_original_active")),
+            "{text}"
+        );
+    }
+    ui.server.headers()?;
+    ui.server.content("STATE_CHECKED")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("STATE_CHECKED") && spinner(s).is_none())?;
+    ui.app
+        .write("/shell printf 'USER_%s_%s\\n' \"$shell_var\" \"$TOOL_ENV\"\r")?;
+    ui.wait(|s| s.contents().contains("USER_original_active"))?;
+    let history = ui.history();
+    for index in 0..2 {
+        assert_eq!(
+            history
+                .matches(&format!("STATE_{index}_original_active"))
+                .count(),
+            1
+        );
+    }
+    ui.export_xterm("agent-subshell")?;
+    ui.app.exit()
+}
+
+#[test]
 fn sse_bash_preview_keeps_editor_prompt_style_before_and_after_tool_cancel() -> io::Result<()> {
     let mut ui = Ui::start()?;
     ui.app.write("\x0c")?;
