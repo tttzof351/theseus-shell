@@ -31,11 +31,23 @@ impl Application {
             return Ok(false);
         }
         match &event {
+            Event::Key(key) if is_key_action(key.kind) && self.suggestion_key(*key) => {
+                return Ok(true);
+            }
             Event::Key(key) if is_key_action(key.kind) && self.completion_key(*key) => {
                 return Ok(true);
             }
             Event::Paste(_) => self.cancel_pending_completion(),
             _ => {}
+        }
+        // Keep the snapshot fixed while the user navigates it.
+        if matches!(&event, Event::Key(key) if is_key_action(key.kind) && key.code==KeyCode::Up)
+            && let Interaction::Editor(editor) = &mut self.interaction
+            && editor.history_position.is_none()
+            && !matches!(editor.mode, EditorMode::ApiKey(_))
+            && self.history.refresh(self.working_dir.as_deref())
+        {
+            editor.set_history(&self.history.entries);
         }
         if let Some(active) = &self.active_operation {
             if let Event::Key(key) = &event {
@@ -59,7 +71,6 @@ impl Application {
                     {
                         editor.buffer.split_line();
                     }
-                    self.sync_multiline_draft();
                     return Ok(true);
                 }
             }
@@ -177,14 +188,15 @@ impl Application {
                 };
                 self.append_text(&guidance);
                 self.interaction = Interaction::Editor(match mode {
-                    EditorMode::Ask => UnifiedEditor::ask(Some(text), &self.history),
-                    EditorMode::Shell => UnifiedEditor::shell(Some(text), &self.history),
+                    EditorMode::Ask => UnifiedEditor::ask(Some(text), &self.history.entries),
+                    EditorMode::Shell => UnifiedEditor::shell(Some(text), &self.history.entries),
                     _ => unreachable!(),
                 });
-                self.active_draft = Some((self.history.len(), kind, history_mode));
+                self.active_draft = Some((kind, history_mode));
                 Ok(true)
             }
             EditorOutcome::Cancel => {
+                self.sync_multiline_draft();
                 let cancelled_submission = match &self.interaction {
                     Interaction::Editor(editor) => Some(EditorSubmission {
                         kind: match editor.mode {
@@ -230,21 +242,22 @@ impl Application {
                 self.physical_invalidated = true;
                 Ok(true)
             }
-            EditorOutcome::Changed => {
-                self.sync_multiline_draft();
-                Ok(true)
-            }
+            EditorOutcome::Changed => Ok(true),
             EditorOutcome::Unchanged => Ok(false),
         }
     }
 
     pub(super) fn return_to_command_editor(&mut self) {
+        self.history.cancel();
         self.active_draft = None;
+        if self.pending_shell.is_none() {
+            self.history.refresh(self.working_dir.as_deref());
+        }
         let prompt = shell_prompt(self.working_dir.as_deref());
         self.interaction = Interaction::Editor(
             self.saved_picker_draft
                 .take()
-                .unwrap_or_else(|| UnifiedEditor::command(prompt, &self.history)),
+                .unwrap_or_else(|| UnifiedEditor::command(prompt, &self.history.entries)),
         );
     }
 }

@@ -2,9 +2,14 @@
 use super::{Application, Interaction, editor::EditorMode};
 use crate::{commands::parse_slash_command, input};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fs, io, path::Path};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-const MAX_PERSISTED_HISTORY: usize = 100;
+mod store;
+use store::{Snapshot, Store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -29,36 +34,97 @@ pub(super) struct HistoryEntry {
     pub(super) kind: HistoryKind,
     pub(super) mode: HistoryMode,
 }
+
+pub(super) struct History {
+    store: Option<Store>,
+    pub entries: Vec<HistoryEntry>,
+    pub suggestions: Vec<String>,
+    draft: Option<HistoryEntry>,
+}
+
+impl History {
+    pub fn open(home: Option<PathBuf>, cwd: Option<&Path>) -> Self {
+        let dir = home.map(|path| path.join(".theseus/persist"));
+        let store = dir.as_deref().and_then(|dir| match Store::open(dir) {
+            Ok(store) => Some(store),
+            Err(error) => {
+                eprintln!("History unavailable, using memory for this session: {error}");
+                None
+            }
+        });
+        let mut result = Self {
+            store,
+            entries: vec![],
+            suggestions: vec![],
+            draft: None,
+        };
+        if !result.refresh(cwd)
+            && let Some(dir) = dir
+        {
+            result.entries = load_history(&dir.join("history_command_v2.json")).unwrap_or_default();
+        }
+        result
+    }
+
+    fn access<T>(&mut self, f: impl FnOnce(&mut Store) -> rusqlite::Result<T>) -> Option<T> {
+        match f(self.store.as_mut()?) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                eprintln!("History unavailable, using memory for this session: {error}");
+                self.store = None;
+                None
+            }
+        }
+    }
+
+    pub fn refresh(&mut self, cwd: Option<&Path>) -> bool {
+        let Some(Snapshot {
+            entries,
+            suggestions,
+        }) = self.access(|store| store.snapshot(cwd))
+        else {
+            return false;
+        };
+        self.entries = entries;
+        self.suggestions = suggestions;
+        true
+    }
+
+    fn remember(&mut self, entry: HistoryEntry) {
+        self.entries.retain(|old| old != &entry);
+        self.entries.push(entry);
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(entry) = self.draft.take() {
+            self.access(Store::cancel);
+            self.remember(entry);
+        }
+    }
+
+    pub fn finish(&mut self, code: Option<i32>) {
+        self.access(|store| store.finish(code));
+    }
+}
+
 impl Application {
     pub(super) fn sync_multiline_draft(&mut self) {
-        let Some((mut slot, kind, mode)) = self.active_draft else {
+        let Some((kind, mode)) = self.active_draft else {
             return;
         };
-        let text = match &self.interaction {
-            Interaction::Editor(editor)
-                if matches!(editor.mode, EditorMode::Ask | EditorMode::Shell) =>
-            {
-                multiline_history_text(&editor.buffer.text()).to_string()
-            }
-            _ => return,
+        let Interaction::Editor(editor) = &self.interaction else {
+            return;
         };
-
-        self.history.truncate(slot.min(self.history.len()));
-        if text.is_empty() {
-            self.active_draft = Some((self.history.len(), kind, mode));
-        } else {
-            let entry = HistoryEntry { text, kind, mode };
-            self.history.retain(|existing| existing != &entry);
-            self.history.push(entry);
-            if self.history.len() > MAX_PERSISTED_HISTORY {
-                let removed = self.history.len() - MAX_PERSISTED_HISTORY;
-                self.history.drain(..removed);
-            }
-            slot = self.history.len().saturating_sub(1);
-            self.active_draft = Some((slot, kind, mode));
+        if !matches!(editor.mode, EditorMode::Ask | EditorMode::Shell)
+            || editor.history_is_browsing()
+        {
+            return;
         }
-        if let Some(path) = &self.history_path {
-            let _ = save_history(path, &self.history);
+        let text = multiline_history_text(&editor.buffer.text()).to_string();
+        let entry = HistoryEntry { text, kind, mode };
+        if self.history.draft.as_ref() != Some(&entry) {
+            self.history.access(|store| store.edit(&entry));
+            self.history.draft = (!entry.text.is_empty()).then_some(entry);
         }
     }
 
@@ -81,15 +147,10 @@ impl Application {
         if entry.text.is_empty() {
             return;
         }
-        self.history.retain(|existing| existing != &entry);
-        self.history.push(entry);
-        if self.history.len() > MAX_PERSISTED_HISTORY {
-            self.history
-                .drain(..self.history.len() - MAX_PERSISTED_HISTORY);
-        }
-        if let Some(path) = &self.history_path {
-            let _ = save_history(path, &self.history);
-        }
+        self.history
+            .access(|store| store.record(&entry, self.working_dir.as_deref()));
+        self.history.draft = None;
+        self.history.remember(entry);
     }
 
     pub(super) fn formatted_history(&self) -> String {
@@ -118,7 +179,7 @@ impl Application {
 }
 
 pub(super) fn load_history(path: &Path) -> io::Result<Vec<HistoryEntry>> {
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(Vec::new());
     }
     let history: Vec<HistoryEntry> =
@@ -153,20 +214,7 @@ fn normalize_history(history: Vec<HistoryEntry>) -> Vec<HistoryEntry> {
     history.reverse();
     history.retain(|entry| seen.insert(entry.clone()));
     history.reverse();
-    if history.len() > MAX_PERSISTED_HISTORY {
-        history.drain(..history.len() - MAX_PERSISTED_HISTORY);
-    }
     history
-}
-
-fn save_history(path: &Path, history: &[HistoryEntry]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let normalized = normalize_history(history.to_vec());
-    let mut text = serde_json::to_string_pretty(&normalized).map_err(io::Error::other)?;
-    text.push('\n');
-    fs::write(path, text)
 }
 
 #[cfg(test)]

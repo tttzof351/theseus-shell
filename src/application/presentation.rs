@@ -79,6 +79,17 @@ impl Application {
             &mut active_lines,
             &self.config.shell_settings.shell_highlight,
         );
+        if let Some(suffix) = self.suggestion() {
+            let line = &mut active_lines[cursor.line];
+            line.text.push_str(suffix);
+            line.styles.append(
+                char_len(suffix),
+                crate::terminal_renderer::CellStyle {
+                    foreground: Some(crate::terminal_renderer::TerminalColor::BrightBlack),
+                    ..Default::default()
+                },
+            );
+        }
         if let Interaction::Editor(editor) = &self.interaction {
             let rows = terminal_size
                 .height

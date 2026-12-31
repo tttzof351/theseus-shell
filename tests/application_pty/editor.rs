@@ -13,7 +13,6 @@ fn multiline_history_keeps_one_prompt_without_end_on_submit_or_cancel() -> io::R
     ] {
         for finish in ["\r", "\x03"] {
             let mut shell = ApplicationPty::start()?;
-            let history_path = shell.home.join(".theseus/persist/history_command_v2.json");
             let expected = serde_json::json!([{"text": text, "kind": kind, "mode": mode}]);
             shell.write(&format!("{command}\r"))?;
             shell.write(&format!("\x1b[200~{text}\n/end\x1b[201~"))?;
@@ -23,12 +22,12 @@ fn multiline_history_keeps_one_prompt_without_end_on_submit_or_cancel() -> io::R
                     .rfind(|row| !row.is_empty())
                     .is_some_and(|row| row.trim() == "· /end")
             })?;
-            let history: serde_json::Value = serde_json::from_slice(&fs::read(&history_path)?)?;
+            let history = serde_json::Value::Array(history_entries(&shell.home)?);
             assert_eq!(history, expected, "draft for {command}");
 
             shell.write(finish)?;
             shell.wait_until(settled_prompt_is_visible)?;
-            let history: serde_json::Value = serde_json::from_slice(&fs::read(&history_path)?)?;
+            let history = serde_json::Value::Array(history_entries(&shell.home)?);
             assert_eq!(history, expected, "finished history for {command}");
 
             // Up restores the prompt body; Down returns to the empty input.

@@ -387,7 +387,8 @@ fn web_search_config_updates_live_tools_without_leaking_keys_or_resetting_chat()
     assert!(!transcript.contains("tvly-fixture-secret"));
     assert!(!transcript.contains("mcp_discover"));
     assert!(
-        !fs::read_to_string(ui.app.home.join(".theseus/persist/history_command_v2.json"))?
+        !json!(history_entries(&ui.app.home)?)
+            .to_string()
             .contains("tvly-fixture-secret")
     );
     assert!(

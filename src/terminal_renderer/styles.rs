@@ -36,6 +36,9 @@ impl CellStyles {
             std::iter::repeat_n(style, count)
         })
     }
+    pub fn append(&mut self, length: usize, style: CellStyle) {
+        self.push_run(self.len() + length, style);
+    }
     pub fn map(&mut self, mut update: impl FnMut(&mut CellStyle)) {
         let old = std::mem::take(&mut self.runs);
         for (end, mut style) in old {

@@ -78,3 +78,25 @@ pub(crate) fn cache_key_catalog(
         }))?,
     )
 }
+
+pub(crate) fn history_entries(home: &std::path::Path) -> io::Result<Vec<serde_json::Value>> {
+    let db = rusqlite::Connection::open_with_flags(
+        home.join(".theseus/persist/history.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(io::Error::other)?;
+    let mut statement = db
+        .prepare("SELECT command,kind,mode FROM history ORDER BY id")
+        .map_err(io::Error::other)?;
+    statement
+        .query_map([], |row| {
+            Ok(serde_json::json!({
+                "text": row.get::<_,String>(0)?,
+                "kind": row.get::<_,String>(1)?,
+                "mode": row.get::<_,String>(2)?,
+            }))
+        })
+        .map_err(io::Error::other)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(io::Error::other)
+}

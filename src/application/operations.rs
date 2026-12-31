@@ -212,6 +212,7 @@ impl Application {
                 (text, if interrupted { 130 } else { 1 })
             }
         };
+        self.history.finish(Some(status_code));
         self.last_command_status = status_code;
         if self.layout_worker.is_some() && outcome != common::events::Outcome::Completed {
             self.layout_feedback = Some((self.document.version(), outcome));

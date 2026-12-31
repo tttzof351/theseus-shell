@@ -50,6 +50,17 @@ function check(terminal, expected, name) {
     const before = active.getLine(active.baseY + active.cursorY).translateToString(false, 0, active.cursorX);
     assert.equal(before, expected.cursorAfter, `${name}: cursor position within editor`);
   }
+  if (expected.suggestion !== undefined) {
+    const line = active.getLine(active.baseY + active.cursorY);
+    assert.equal(line.translateToString(true, active.cursorX), expected.suggestion, name);
+    let column = active.cursorX;
+    for (const char of expected.suggestion) {
+      const cell = line.getCell(column);
+      assert.equal(cell.getChars(), char, name);
+      assert.ok(cell.isFgPalette() && cell.getFgColor() === 8, name + ': expected gray suggestion');
+      column += cell.getWidth();
+    }
+  }
   for (const marker of expected.cyan ?? []) {
     const buffer = terminal.buffer.normal;
     const row = state.normal.split('\n').findIndex(text => text.startsWith(marker));

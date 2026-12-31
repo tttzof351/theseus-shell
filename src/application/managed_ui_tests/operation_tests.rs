@@ -516,7 +516,18 @@ fn chatgpt_remote_login_masks_paste_retries_and_cancels_without_history() {
     ui.wait(|screen| screen.contents().contains("AFTER_CANCEL"));
     let history = ui.history().join("");
     let config_dir = ui.directory.join(".theseus");
-    let commands = fs::read_to_string(config_dir.join("persist/history_command_v2.json")).unwrap();
+    let db = rusqlite::Connection::open_with_flags(
+        config_dir.join("persist/history.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let commands: String = db
+        .query_row(
+            "SELECT COALESCE(group_concat(command), '') FROM history",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     let logs = fs::read_dir(config_dir.join("logs"))
         .unwrap()
         .flatten()

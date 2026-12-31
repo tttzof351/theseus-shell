@@ -303,12 +303,8 @@ fn streaming_paste_clear_and_multiline_history_keep_draft_until_explicit_enter()
                 .is_some_and(|row| row.trim_end().ends_with('>'))
     })?;
     assert_eq!(fs::read_to_string(marker)?, "done");
-    let history: Value = serde_json::from_slice(&fs::read(
-        ui.app.home.join(".theseus/persist/history_command_v2.json"),
-    )?)?;
+    let history = history_entries(&ui.app.home)?;
     let prompts = history
-        .as_array()
-        .unwrap()
         .iter()
         .filter(|entry| entry["kind"] == "agent")
         .collect::<Vec<_>>();

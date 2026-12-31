@@ -95,6 +95,7 @@ pub struct ImageInputSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSettings {
+    pub autosuggestions: bool,
     pub completion: CompletionSettings,
     pub shell_highlight: ShellHighlightPalette,
 }
@@ -294,6 +295,7 @@ impl AgentConfig {
 impl Default for ShellSettings {
     fn default() -> Self {
         Self {
+            autosuggestions: true,
             completion: CompletionSettings::default(),
             shell_highlight: default_shell_highlight_palette(),
         }
@@ -1455,13 +1457,19 @@ mod tests {
             settings["completion"]["spec_dirs"],
             json!(["~/.theseus/completions"])
         );
+        assert_eq!(settings["autosuggestions"], true);
+        settings.as_object_mut().unwrap().remove("autosuggestions");
         settings.as_object_mut().unwrap().remove("completion");
         assert_eq!(
             AgentConfig::from_jsonc(&root.to_string()).unwrap(),
             defaults
         );
+        root["shell_settings"]["autosuggestions"] = json!("no");
+        assert!(AgentConfig::from_jsonc(&root.to_string()).is_err());
+        root["shell_settings"]["autosuggestions"] = json!(false);
         root["shell_settings"]["completion"] = json!({"enabled":false,"spec_dirs":[]});
         let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+        assert!(!config.shell_settings.autosuggestions);
         assert!(!config.shell_settings.completion.enabled);
         assert!(config.shell_settings.completion.builtin_specs);
         assert!(config.shell_settings.completion.spec_dirs.is_empty());

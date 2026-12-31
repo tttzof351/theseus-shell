@@ -100,6 +100,7 @@ impl Application {
             )?,
             None => session.run_command(command)?,
         };
+        self.history.finish(output.status_code);
         self.last_output_streamed = output.streamed;
         self.last_command_status = output.status_code.unwrap_or(1);
         if let Ok(working_dir) = session.current_working_dir()

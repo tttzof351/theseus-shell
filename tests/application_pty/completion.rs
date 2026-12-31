@@ -2,6 +2,10 @@ use super::*;
 use unicode_width::UnicodeWidthStr;
 
 fn draft(bytes: &[u8], text: &str) -> bool {
+    draft_with_cursor(bytes, text, text)
+}
+
+fn draft_with_cursor(bytes: &[u8], text: &str, typed: &str) -> bool {
     let mut parser = vt100::Parser::new(SIZE.rows, SIZE.cols, 0);
     parser.process(bytes);
     let screen = parser.screen();
@@ -11,8 +15,89 @@ fn draft(bytes: &[u8], text: &str) -> bool {
         .rows(0, SIZE.cols)
         .nth(row as usize)
         .is_some_and(|line| {
-            line.trim_end() == expected.trim_end() && usize::from(col) == expected.width()
+            line.trim_end() == expected.trim_end()
+                && usize::from(col) == "tester theseus-shell> ".width() + typed.width()
         })
+}
+
+#[test]
+fn shared_history_keeps_both_tabs_and_refreshes_on_first_up() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    let mut first = ApplicationPty::start_with_home_and_cwd(home.clone(), &cwd)?;
+    first.keep_home();
+    let mut second = ApplicationPty::start_with_home_and_cwd(home.clone(), &cwd)?;
+    second.keep_home();
+    first.write("echo TAB_ONE")?;
+    first.wait_until(|b| draft(b, "echo TAB_ONE"))?;
+    run_completed(&mut first, "TAB_ONE")?;
+    second.write("echo TAB_TWO")?;
+    second.wait_until(|b| draft(b, "echo TAB_TWO"))?;
+    run_completed(&mut second, "TAB_TWO")?;
+    first.write("draft\x1b[D\x1b[A")?;
+    first.wait_until(|b| draft(b, "echo TAB_TWO"))?;
+    second.write("/shell\rdraft in second tab")?;
+    second.wait_until(|b| screen_text(b).contains("· draft in second tab"))?;
+    first.write("\x1b[A")?;
+    first.wait_until(|b| draft(b, "echo TAB_ONE"))?;
+    first.write("\x1b[B\x1b[B")?;
+    first.wait_until(|b| draft_with_cursor(b, "draft", "draf"))?;
+    first.write("\x03")?;
+    first.exit()?;
+    second.write("\x03")?;
+    second.exit()?;
+    let mut reopened = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    // Both PTYs exited with /exit. Up collapses the two identical entries.
+    reopened.write("\x1b[A")?;
+    reopened.wait_until(|b| draft(b, "/exit"))?;
+    reopened.write("\x1b[A")?;
+    reopened.wait_until(|b| screen_text(b).contains("· draft in second tab"))?;
+    reopened.write("\x1b[A")?;
+    reopened.wait_until(|b| draft(b, "echo TAB_TWO"))?;
+    reopened.write("\x1b[A")?;
+    reopened.wait_until(|b| draft(b, "echo TAB_ONE"))?;
+    reopened.write("\x03")?;
+    reopened.exit()
+}
+
+#[test]
+fn inline_suggestion_only_executes_accepted_text() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    let trace = xterm::Trace::default();
+    let full = "echo FIRST 目录 LAST";
+    app.write(full)?;
+    app.wait_until(|b| draft(b, full))?;
+    run_completed(&mut app, "FIRST 目录 LAST")?;
+    app.write("\x0cecho FI")?;
+    let preview = app.wait_until(|b| draft_with_cursor(b, full, "echo FI"))?;
+    trace.checkpoint(preview.len(), "preview");
+    app.write("\x1b[1;3C")?;
+    let word = app.wait_until(|b| draft_with_cursor(b, full, "echo FIRST"))?;
+    trace.checkpoint(word.len(), "word");
+    let partial = run_completed(&mut app, "FIRST")?;
+    assert_eq!(
+        history_entries(&app.home)?.last().unwrap()["text"],
+        "echo FIRST"
+    );
+    trace.checkpoint(partial.len(), "partial");
+    app.write("echo FIRST ")?;
+    app.wait_until(|b| draft_with_cursor(b, full, "echo FIRST "))?;
+    app.write("\x1b")?;
+    let hidden = app.wait_until(|b| draft(b, "echo FIRST "))?;
+    trace.checkpoint(hidden.len(), "hidden");
+    app.write("目")?;
+    app.wait_until(|b| draft_with_cursor(b, full, "echo FIRST 目"))?;
+    app.write("\x1b[C")?;
+    let accepted = app.wait_until(|b| draft(b, full))?;
+    trace.checkpoint(accepted.len(), "accepted");
+    let done = run_completed(&mut app, "FIRST 目录 LAST")?;
+    trace.checkpoint(done.len(), "done");
+    trace.export("inline-suggestion", &done)?;
+    app.exit()
 }
 
 fn run_completed(app: &mut ApplicationPty, marker: &str) -> io::Result<Vec<u8>> {
@@ -223,8 +308,7 @@ fn completion_tracks_live_path_and_shell_names_without_running_the_draft() -> io
         let bytes = app.wait_until(|b| draft(b, "touch forbidden && cargo build"))?;
         assert!(!cwd.join("forbidden").exists());
         assert!(!screen_text(&bytes).contains("compgen"));
-        let history =
-            fs::read_to_string(app.home.join(".theseus/persist/history_command_v2.json"))?;
+        let history = serde_json::to_string(&history_entries(&app.home)?)?;
         assert!(!history.contains("compgen") && !history.contains("forbidden"));
         app.write("\x03")?;
         app.exit()?;
@@ -285,4 +369,47 @@ fn completion_custom_config_and_edit_during_lookup() -> io::Result<()> {
     app.wait_until(|b| screen_text(b).contains("· cargo build"))?;
     app.write("\x03")?;
     app.exit()
+}
+
+#[test]
+fn disabled_suggestions_do_not_consume_right_or_disable_tab() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(cwd.join("drafts"))?;
+    let path = cwd.join("custom.json");
+    theseus::agent::AgentConfig::load_or_create_at(&path)?;
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["shell_settings"]["autosuggestions"] = false.into();
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    let mut app = ApplicationPty::start_with_args(home, &cwd, None, &["--config", "custom.json"])?;
+    app.write("echo DISABLED_MARKER")?;
+    app.wait_until(|b| draft(b, "echo DISABLED_MARKER"))?;
+    run_completed(&mut app, "DISABLED_MARKER")?;
+    app.write("echo DIS\x1b[C")?;
+    app.wait_until(|b| draft(b, "echo DIS"))?;
+    run_completed(&mut app, "DIS")?;
+    app.write("ls dr\t")?;
+    app.wait_until(|b| draft(b, "ls drafts/"))?;
+    app.write("\x03")?;
+    app.exit()
+}
+
+#[test]
+fn interrupted_multiline_draft_survives_restart() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home.clone(), &cwd)?;
+    app.keep_home();
+    app.write("/ask\r\x1b[200~first line\nsecond line\x1b[201~")?;
+    app.wait_until(|b| screen_text(b).contains("· second line"))?;
+    app.child.kill()?;
+    app.child.wait()?;
+    drop(app);
+    let mut reopened = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    reopened.write("\x1b[A")?;
+    reopened.wait_until(|b| screen_text(b).contains("· first line\n· second line"))?;
+    reopened.write("\x1b[B")?;
+    reopened.wait_until(|b| draft(b, ""))?;
+    reopened.exit()
 }

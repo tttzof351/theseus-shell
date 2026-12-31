@@ -32,6 +32,7 @@ pub(crate) struct ApplicationPty {
     writer: Box<dyn Write + Send>,
     transcript: Arc<Mutex<Vec<u8>>>,
     pub(crate) home: PathBuf,
+    keep_home: bool,
 }
 impl ApplicationPty {
     pub(crate) fn start() -> io::Result<Self> {
@@ -117,6 +118,7 @@ impl ApplicationPty {
             writer,
             transcript,
             home,
+            keep_home: false,
         };
         shell.wait_until(settled_prompt_is_visible)?;
         Ok(shell)
@@ -125,6 +127,10 @@ impl ApplicationPty {
     pub(crate) fn write(&mut self, text: &str) -> io::Result<()> {
         self.writer.write_all(text.as_bytes())?;
         self.writer.flush()
+    }
+
+    pub(crate) fn keep_home(&mut self) {
+        self.keep_home = true;
     }
 
     pub(crate) fn transcript_len(&self) -> usize {
@@ -178,7 +184,9 @@ impl ApplicationPty {
 impl Drop for ApplicationPty {
     fn drop(&mut self) {
         let _ = self.child.kill();
-        let _ = fs::remove_dir_all(&self.home);
+        if !self.keep_home {
+            let _ = fs::remove_dir_all(&self.home);
+        }
         let _ = self.master.resize(SIZE);
     }
 }

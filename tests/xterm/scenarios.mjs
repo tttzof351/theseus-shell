@@ -12,6 +12,30 @@ const tablePreview = i => ({
 const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
 
 export const scenarios = {
+  'inline-suggestion': {
+    preview: {
+      cursorAfter: 'tester theseus-shell> echo FI',
+      suggestion: 'RST 目录 LAST',
+    },
+    word: {
+      cursorAfter: 'tester theseus-shell> echo FIRST',
+      suggestion: ' 目录 LAST',
+    },
+    partial: {
+      cursorAfter: 'tester theseus-shell> ',
+      screenContains: ['> echo FIRST\nFIRST'],
+      screenExcludes: ['目录 LAST'],
+    },
+    hidden: {
+      cursorAfter: 'tester theseus-shell> echo FIRST ',
+      screenExcludes: ['目录 LAST'],
+    },
+    accepted: { cursorAfter: 'tester theseus-shell> echo FIRST 目录 LAST' },
+    done: {
+      cursorAfter: 'tester theseus-shell> ',
+      screenContains: ['> echo FIRST 目录 LAST\nFIRST 目录 LAST'],
+    },
+  },
   'completion-paths': {
     menu: {
       cursorAfter: 'tester theseus-shell> cat Мои\\ документы/',

@@ -25,6 +25,8 @@ LLM service.
 The traces cover the following scenarios.
 
 - Tab completion, cancellation, menu selection and a personal specification
+- inline history suggestions, gray suffix styling, cursor position, partial
+  acceptance, dismissal and execution of accepted text only
 - path completion through command execution, including escaped spaces, Cyrillic
   menu filtering and cursor placement after emoji and CJK characters
 - two agent subshell calls followed by a user command with the original shell state

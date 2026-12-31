@@ -144,12 +144,9 @@ impl Application {
             Some(SlashCommand::Ask) => {
                 let rest = trimmed.strip_prefix("/ask").unwrap_or_default().trim();
                 if rest.is_empty() {
-                    self.interaction = Interaction::Editor(UnifiedEditor::ask(None, &self.history));
-                    self.active_draft = Some((
-                        self.history.len(),
-                        HistoryKind::Agent,
-                        HistoryMode::MultiLineAsk,
-                    ));
+                    self.interaction =
+                        Interaction::Editor(UnifiedEditor::ask(None, &self.history.entries));
+                    self.active_draft = Some((HistoryKind::Agent, HistoryMode::MultiLineAsk));
                     self.append_text(&format!(
                         "Enter multiline input. Type {} on a new line to finish.\n",
                         input::MULTILINE_SUBMIT_COMMAND
@@ -167,12 +164,8 @@ impl Application {
                 let rest = trimmed.strip_prefix("/shell").unwrap_or_default().trim();
                 if rest.is_empty() {
                     self.interaction =
-                        Interaction::Editor(UnifiedEditor::shell(None, &self.history));
-                    self.active_draft = Some((
-                        self.history.len(),
-                        HistoryKind::Shell,
-                        HistoryMode::MultiLineShell,
-                    ));
+                        Interaction::Editor(UnifiedEditor::shell(None, &self.history.entries));
+                    self.active_draft = Some((HistoryKind::Shell, HistoryMode::MultiLineShell));
                     self.append_text(&format!(
                         "Enter multiline shell command. Type {} on a new line to run.\n",
                         input::MULTILINE_SUBMIT_COMMAND

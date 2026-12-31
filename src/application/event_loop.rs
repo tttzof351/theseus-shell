@@ -127,6 +127,10 @@ pub(super) fn run_interactive_application(
             dirty = true;
         }
         dirty |= app.poll_completion();
+        // Persist one draft per input batch, including changes made by Tab.
+        if dirty {
+            app.sync_multiline_draft();
+        }
         dirty |= app.poll_operation()?;
         let (width, height) = size()?;
         let terminal_size = TerminalSize::new(width, height);

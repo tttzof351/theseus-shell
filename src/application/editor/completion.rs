@@ -97,11 +97,9 @@ impl Application {
             && !ch.is_whitespace()
             && editor.narrow_matches(ch)
         {
-            self.sync_multiline_draft();
             return true;
         }
         if editor.menu_key(key.code) {
-            self.sync_multiline_draft();
             return true;
         }
         if !tab {
@@ -114,6 +112,9 @@ impl Application {
         {
             return true;
         }
+        // Tab owns the resulting draft. Do not overlay a different history
+        // suffix on the item the user just chose.
+        editor.suggestion_hidden = true;
         let cursor = editor.buffer.cursor;
         let line = editor.buffer.current_line();
         let Some(token) = Token::parse(line, cursor.char_offset, editor.mode, cursor.line == 0)
@@ -182,7 +183,6 @@ impl Application {
             && !result.items.is_empty()
         {
             editor.show_matches(result.items.into_iter().collect(), pending.reverse);
-            self.sync_multiline_draft();
         }
         true
     }

@@ -161,7 +161,8 @@ fn image_input_settings_jsonc(settings: &ImageInputSettings) -> String {
 
 fn shell_settings_jsonc(settings: &ShellSettings) -> String {
     format!(
-        "{{\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
+        "{{\n    \"autosuggestions\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
+        settings.autosuggestions,
         pretty_json_indented(&json!(settings.completion), "    "),
         pretty_json_indented(
             &shell_highlight_palette_json(&settings.shell_highlight),
@@ -391,6 +392,7 @@ fn read_shell_settings(object: &Map<String, Value>) -> io::Result<ShellSettings>
         }
     }
     Ok(ShellSettings {
+        autosuggestions: read_optional_bool_field(settings, "autosuggestions")?.unwrap_or(true),
         shell_highlight,
         completion,
     })

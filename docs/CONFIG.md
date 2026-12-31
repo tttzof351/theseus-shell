@@ -69,6 +69,31 @@ and `/compact` omits it from the summary and recent questions.
 Older sessions still load. Earlier versions of Theseus may be unable to
 resume sessions that contain working directory or shell command reminders.
 
+## Command history and inline suggestions
+
+In the main prompt, type the beginning of a previous shell command to see a
+gray suggestion. Theseus prefers commands used in this directory, then more
+frequent and more recent commands. Matching runs locally. Agent requests,
+multiline drafts and API key fields never supply suggestions.
+
+- **→** accepts the entire suffix. **Alt+→** accepts the next word.
+- **Esc** hides the suggestion until you edit the line. **Tab** uses completion.
+- **Enter** submits only the text you have typed or accepted.
+
+Set `shell_settings.autosuggestions` to `false` to disable suggestions independently
+of Tab. Existing configs default to `true`.
+
+Tabs share `~/.theseus/persist/history.sqlite3`. **↑** starts browsing a fresh
+snapshot. **↓** past the newest entry restores your draft and cursor. Repeated
+commands appear once. The database keeps roughly 10,000 entries, and the editor
+uses the latest 1,000 distinct entries. It stores input, working directory,
+session ID, timing and exit status when available. Command output stays out of
+this database. Secrets typed directly in commands can appear in history.
+
+On first launch, Theseus imports `history_command_v2.json` from the same directory
+and leaves it untouched. Older versions continue writing to the JSON file.
+After a successful import, later JSON changes are ignored.
+
 ## Tab completion
 
 Press **Tab** to insert a unique match. For multiple matches, Theseus inserts
@@ -88,6 +113,7 @@ These defaults also apply to older configs and files selected with `--config`.
 ```jsonc
 {
   "shell_settings": {
+    "autosuggestions": true,
     "completion": {
       "enabled": true,
       "builtin_specs": true,

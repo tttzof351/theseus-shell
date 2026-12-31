@@ -12,7 +12,7 @@ use picker::PickerState;
 use shell_commands::{default_shell_path, shell_prompt};
 use std::{env, io, path::PathBuf};
 
-use history::{HistoryEntry, HistoryKind, HistoryMode, load_history};
+use history::{History, HistoryKind, HistoryMode};
 use resume::ResumeSession;
 
 pub use startup::run;
@@ -83,8 +83,7 @@ struct Application {
     transcript_changed: bool,
     pending_submissions: Vec<PendingSubmission>,
     interaction: Interaction,
-    history: Vec<HistoryEntry>,
-    history_path: Option<PathBuf>,
+    history: History,
     command_records: Vec<CommandRecord>,
     config: AgentConfig,
     config_path: PathBuf,
@@ -98,7 +97,7 @@ struct Application {
     completions: editor::completion::Service,
     shell_session: Option<SharedShell>,
     last_shell_command: Option<ShellCommandContext>,
-    active_draft: Option<(usize, HistoryKind, HistoryMode)>,
+    active_draft: Option<(HistoryKind, HistoryMode)>,
     exit_requested: bool,
     physical_invalidated: bool,
     last_output_streamed: bool,
@@ -125,17 +124,9 @@ impl Application {
             logger.clone(),
         )?;
         let working_dir = env::current_dir().ok();
-        let history_path = home_dir().map(|home| {
-            home.join(".theseus")
-                .join("persist")
-                .join("history_command_v2.json")
-        });
-        let history = history_path
-            .as_deref()
-            .and_then(|path| load_history(path).ok())
-            .unwrap_or_default();
+        let history = History::open(home_dir(), working_dir.as_deref());
         let prompt = shell_prompt(working_dir.as_deref());
-        let interaction = Interaction::Editor(UnifiedEditor::command(prompt, &history));
+        let interaction = Interaction::Editor(UnifiedEditor::command(prompt, &history.entries));
         let shell_path = default_shell_path();
         let mut app = Self {
             document: output_document::OutputDocument::default(),
@@ -150,7 +141,6 @@ impl Application {
             pending_submissions: Vec::new(),
             interaction,
             history,
-            history_path,
             command_records: Vec::new(),
             config: init.config,
             config_path: init.path,

@@ -10,6 +10,7 @@ use crate::{
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
+mod autosuggestion;
 mod buffer;
 pub(super) mod completion;
 use buffer::EditorBuffer;
@@ -75,6 +76,8 @@ pub(super) struct UnifiedEditor {
     pub(super) history_indices: Vec<usize>,
     pub(super) history_position: Option<usize>,
     pub(super) history_draft: String,
+    history_cursor: VirtualCursor,
+    suggestion_hidden: bool,
     pub(super) recalled_mode: Option<HistoryMode>,
     pub(super) completion: Option<Box<completion::Menu>>,
 }
@@ -110,10 +113,33 @@ impl UnifiedEditor {
         continuation_prompt: &str,
         history: &[HistoryEntry],
     ) -> Self {
-        let history_indices = history
+        let mut editor = Self {
+            mode,
+            buffer: EditorBuffer::new(),
+            prompt,
+            continuation_prompt: continuation_prompt.to_string(),
+            history: vec![],
+            history_indices: vec![],
+            suggestion_hidden: false,
+            history_cursor: VirtualCursor {
+                line: 0,
+                char_offset: 0,
+            },
+            history_position: None,
+            history_draft: String::new(),
+            recalled_mode: None,
+            completion: None,
+        };
+        editor.set_history(history);
+        editor
+    }
+
+    pub(super) fn set_history(&mut self, history: &[HistoryEntry]) {
+        self.history = history.to_vec();
+        self.history_indices = history
             .iter()
             .enumerate()
-            .filter(|(_, entry)| match mode {
+            .filter(|(_, entry)| match self.mode {
                 EditorMode::Command => true,
                 EditorMode::Ask => entry.kind == HistoryKind::Agent,
                 EditorMode::Shell => entry.kind == HistoryKind::Shell,
@@ -121,18 +147,6 @@ impl UnifiedEditor {
             })
             .map(|(index, _)| index)
             .collect();
-        Self {
-            mode,
-            buffer: EditorBuffer::new(),
-            prompt,
-            continuation_prompt: continuation_prompt.to_string(),
-            history: history.to_vec(),
-            history_indices,
-            history_position: None,
-            history_draft: String::new(),
-            recalled_mode: None,
-            completion: None,
-        }
     }
 
     pub(super) fn render_lines(&self) -> (Vec<RenderLine>, VirtualCursor) {
@@ -429,6 +443,7 @@ impl UnifiedEditor {
     }
 
     pub(super) fn prepare_edit(&mut self) {
+        self.suggestion_hidden = false;
         self.completion = None;
     }
 
@@ -465,6 +480,7 @@ impl UnifiedEditor {
         let next_position = match self.history_position {
             None => {
                 self.history_draft = self.buffer.text();
+                self.history_cursor = self.buffer.cursor;
                 self.history_indices.len() - 1
             }
             Some(position) => position.saturating_sub(1),
@@ -478,6 +494,7 @@ impl UnifiedEditor {
         };
         if position + 1 >= self.history_indices.len() {
             self.buffer.replace_with(&self.history_draft);
+            self.buffer.cursor = self.history_cursor;
             self.stop_history();
         } else {
             self.restore_history(position + 1);
