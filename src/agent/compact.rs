@@ -96,8 +96,11 @@ impl Agent {
             recent_user_messages,
             &summary_result.summary,
         );
+        let recent_user_messages = self.trajectory.len().saturating_sub(3);
+        self.trajectory
+            .extend(super::skills::latest_manual(&old_trajectory).map(|(_, entry)| entry.clone()));
+        self.skills.reset();
         let after_messages = self.trajectory.len();
-        let recent_user_messages = after_messages.saturating_sub(3);
 
         Ok(CompactOutcome::Compacted(CompactResult {
             before_messages,

@@ -181,11 +181,12 @@ impl PlainFrontend {
             // arrive as a single complete block; tool lines above are live.
             block.ansi.push(block.text.as_bytes());
             block.ansi.finish();
-            let writer: &mut dyn Write = if block.kind == BlockKind::Diagnostic {
-                stderr
-            } else {
-                stdout
-            };
+            let writer: &mut dyn Write =
+                if matches!(block.kind, BlockKind::Diagnostic | BlockKind::Notice) {
+                    stderr
+                } else {
+                    stdout
+                };
             for line in block.ansi.lines() {
                 writeln!(writer, "{}", line.text)?;
             }

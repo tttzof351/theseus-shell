@@ -17,10 +17,11 @@ const DEFAULT_MCP_TIMEOUT_SECONDS: usize = 60;
 impl AgentConfig {
     pub(super) fn to_jsonc(&self) -> String {
         format!(
-            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"shell_settings\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
+            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"shell_settings\": {},\n  \"skills\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
             llm_request_settings_jsonc(&self.llm_request_settings),
             agent_settings_jsonc(&self.agent_settings),
             shell_settings_jsonc(&self.shell_settings),
+            pretty_json_indented(&json!(self.skills), "  "),
             pretty_json_indented(&json!(self.web_search), "  "),
             mcp_servers_jsonc(&self.mcp_servers),
         )
@@ -46,6 +47,7 @@ impl AgentConfig {
             agent_settings: read_agent_settings(object)?,
             shell_settings: read_shell_settings(object)?,
             llm_request_settings: read_llm_request_settings(object)?,
+            skills: read_skills(object)?,
             web_search: if object.contains_key("web_search") {
                 let settings = read_object_ref(object, "web_search")?;
                 WebSearchSettings {
@@ -61,6 +63,41 @@ impl AgentConfig {
             mcp_servers: read_mcp_servers(object)?,
         })
     }
+}
+
+fn read_skills(object: &Map<String, Value>) -> io::Result<super::SkillsSettings> {
+    use std::path::Component;
+    let Some(value) = object.get("skills") else {
+        return Ok(Default::default());
+    };
+    let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, format!("skills: {msg}"));
+    read_object_ref(object, "skills")?;
+    let settings: super::SkillsSettings =
+        serde_json::from_value(value.clone()).map_err(|e| invalid(&e.to_string()))?;
+    if !(1..=8).contains(&settings.max_depth) {
+        return Err(invalid("max_depth must be between 1 and 8"));
+    }
+    for path in &settings.project_dirs {
+        if path.as_os_str().is_empty()
+            || path.is_absolute()
+            || path.starts_with("~")
+            || path.components().any(|c| c == Component::ParentDir)
+        {
+            return Err(invalid(
+                "project_dirs must be relative paths within the project",
+            ));
+        }
+    }
+    for path in &settings.global_dirs {
+        if !(path.is_absolute() || path.starts_with("~"))
+            || path.components().any(|c| c == Component::ParentDir)
+        {
+            return Err(invalid(
+                "global_dirs must be absolute or start with ~/ and contain no ..",
+            ));
+        }
+    }
+    Ok(settings)
 }
 
 pub(crate) fn config_input(value: Value) -> CstInputValue {

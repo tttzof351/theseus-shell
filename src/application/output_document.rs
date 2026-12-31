@@ -83,6 +83,11 @@ impl Block {
                     }
                 }
             };
+            if self.kind == BlockKind::Notice {
+                for line in &mut lines {
+                    super::ansi::style_notice(line);
+                }
+            }
             if self.kind == BlockKind::Reasoning {
                 for line in &mut lines {
                     line.styles.map(|style| {

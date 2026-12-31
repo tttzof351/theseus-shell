@@ -7,7 +7,7 @@ use super::{
     shell_commands::shell_prompt,
 };
 use crate::{
-    agent::{AgentConfig, AgentRunContext},
+    agent::{AgentConfig, AgentRunContext, worker::Operation},
     common,
     logging::AppLogger,
     terminal_renderer::RenderLine,
@@ -26,12 +26,13 @@ impl Application {
             shell_highlight: self.config.shell_settings.shell_highlight.clone(),
             env_vars: self.shell_env.clone(),
             working_dir: self.working_dir.clone(),
+            skill_snapshot: self.skill_preview.pending.take(),
             last_shell_command: self.last_shell_command.take(),
             logger: Some(self.logger.clone()),
             ..AgentRunContext::default()
         };
         self.start_operation(
-            crate::agent::worker::Operation::Run {
+            Operation::Run {
                 prompt: prompt.into(),
                 context: Box::new(context),
             },
@@ -41,11 +42,20 @@ impl Application {
 
     pub(super) fn start_operation(
         &mut self,
-        operation: crate::agent::worker::Operation,
+        operation: Operation,
         input: String,
     ) -> io::Result<()> {
         if self.active_operation.is_some() {
             return Err(io::Error::other("an operation is already running"));
+        }
+        if matches!(
+            operation,
+            Operation::ListSkills { .. }
+                | Operation::Resume(_)
+                | Operation::Compact
+                | Operation::Configure { .. }
+        ) {
+            self.skill_preview.pending = None;
         }
         let active = self.agent.start(operation, input)?;
         self.document.start_operation(active.id);
@@ -128,6 +138,14 @@ impl Application {
             },
         };
         let mut completion = active.checked_completion(completion);
+        let skills = self.pending_skills.take().and_then(|rx| {
+            if completion.result.is_ok() && completion.outcome == common::events::Outcome::Completed
+            {
+                rx.try_recv().ok().filter(|items| !items.is_empty())
+            } else {
+                None
+            }
+        });
         let catalog = self.pending_models.take().and_then(|models| {
             if completion.result.is_err()
                 || completion.outcome != common::events::Outcome::Completed
@@ -201,6 +219,10 @@ impl Application {
             output,
             status_code: Some(status_code),
         });
+        if let Some(skills) = skills {
+            self.show_skills(skills);
+            return Ok(true);
+        }
         if let Some(kind) = select_model {
             self.use_saved_key(kind)?;
             return Ok(true);
@@ -233,11 +255,14 @@ impl Application {
         self.config = init.config;
         self.logger = AppLogger::start_session()?;
         self.apply_configuration("Agent context has been reset.\n".into(), "/reset")?;
+        if self.terminal.is_some() {
+            self.refresh_skill_preview();
+        }
         Ok(())
     }
 
     pub(super) fn compact_agent(&mut self) -> io::Result<()> {
-        self.start_operation(crate::agent::worker::Operation::Compact, "/compact".into())
+        self.start_operation(Operation::Compact, "/compact".into())
     }
 }
 

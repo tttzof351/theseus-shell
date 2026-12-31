@@ -92,6 +92,7 @@ fn install_channel_fault(
     let (completion_tx, completion) = std::sync::mpsc::channel();
     app.document.start_operation(id);
     app.active_operation = Some(ActiveOperation {
+        show_progress: true,
         id,
         events,
         completion,
@@ -169,6 +170,13 @@ fn run_script(
         }
         let command: Value = serde_json::from_slice(&fs::read(path)?)?;
         match command["action"].as_str().unwrap() {
+            "notice-and-mcp" => {
+                output.finish_block(block, Outcome::Completed)?;
+                output.message(BlockKind::Notice, command["text"].as_str().unwrap())?;
+                block = output.start_block(BlockKind::Markdown)?;
+                output.activity("Discovering MCP tools", "")?;
+                continue;
+            }
             "next" => {
                 output.finish_block(block, Outcome::Completed)?;
                 block = output.start_block(match command["text"].as_str().unwrap() {

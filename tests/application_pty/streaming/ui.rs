@@ -25,8 +25,10 @@ impl Snapshot {
 impl Ui {
     pub(super) fn start() -> io::Result<Self> {
         let (home, server) = SseServer::start()?;
-        let app =
-            ApplicationPty::start_with_home_and_cwd(home, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+        Self::start_in(home, server, Path::new(env!("CARGO_MANIFEST_DIR")))
+    }
+    pub(super) fn start_in(home: PathBuf, server: SseServer, cwd: &Path) -> io::Result<Self> {
+        let app = ApplicationPty::start_with_home_and_cwd(home, cwd)?;
         Ok(Self {
             app,
             server,

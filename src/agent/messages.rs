@@ -133,9 +133,12 @@ pub(super) struct TrajectoryConfig {
     pub(super) model: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub(super) enum TrajectoryMessage {
+    Reminder {
+        reminder: super::skills::Reminder,
+    },
     Config {
         config: TrajectoryConfig,
     },
@@ -145,6 +148,37 @@ pub(super) enum TrajectoryMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         usage: Option<Box<ChatUsage>>,
     },
+}
+
+// Discriminate by the top-level keys. An untagged fallback could otherwise
+// accept a corrupt reminder as a chat message (or hide a chat message).
+impl<'de> Deserialize<'de> for TrajectoryMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut record = serde_json::Map::<String, Value>::deserialize(deserializer)?;
+        let decode = || -> serde_json::Result<Self> {
+            match (
+                record.remove("reminder"),
+                record.remove("config"),
+                record.contains_key("role"),
+            ) {
+                (Some(value), None, false) => Ok(Self::Reminder {
+                    reminder: serde_json::from_value(value)?,
+                }),
+                (None, Some(value), false) => Ok(Self::Config {
+                    config: serde_json::from_value(value)?,
+                }),
+                (None, None, true) => {
+                    let usage =
+                        serde_json::from_value(record.remove("usage").unwrap_or(Value::Null))?;
+                    let message = serde_json::from_value(Value::Object(record))?;
+                    Ok(Self::Chat { message, usage })
+                }
+                _ => Err(serde_json::Error::custom("Invalid trajectory message type")),
+            }
+        };
+        decode().map_err(D::Error::custom)
+    }
 }
 
 impl ChatMessage {
@@ -283,14 +317,14 @@ impl TrajectoryMessage {
     pub(super) fn message(&self) -> Option<&ChatMessage> {
         match self {
             Self::Chat { message, .. } => Some(message),
-            Self::Config { .. } => None,
+            Self::Config { .. } | Self::Reminder { .. } => None,
         }
     }
 
     pub(super) fn usage(&self) -> Option<&ChatUsage> {
         match self {
             Self::Chat { usage, .. } => usage.as_deref(),
-            Self::Config { .. } => None,
+            Self::Config { .. } | Self::Reminder { .. } => None,
         }
     }
 }

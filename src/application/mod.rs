@@ -37,6 +37,7 @@ mod plain;
 mod presentation;
 mod resume;
 mod shell_commands;
+mod skills;
 mod startup;
 mod state;
 mod terminal;
@@ -49,6 +50,7 @@ enum Interaction {
     Editor(UnifiedEditor),
     Config(PickerState, Vec<config_ui::ConfigAction>),
     Models(PickerState, model_catalog::ModelCatalogSource),
+    Skills(PickerState, Vec<crate::agent::skills::Skill>),
     Resume(PickerState, Vec<ResumeSession>),
 }
 
@@ -86,6 +88,7 @@ struct Application {
     command_records: Vec<CommandRecord>,
     config: AgentConfig,
     config_path: PathBuf,
+    skill_preview: skills::SkillPreview,
     agent: crate::agent::worker::AgentWorker,
     logger: AppLogger,
     shell_path: PathBuf,
@@ -101,8 +104,9 @@ struct Application {
     pending_command_log: Option<String>,
     terminal: Option<terminal::TerminalController>,
     plain: Option<plain::PlainFrontend>,
+    pending_skills: Option<std::sync::mpsc::Receiver<Vec<crate::agent::skills::Skill>>>,
     pending_models: Option<std::sync::mpsc::Receiver<model_catalog::ModelCatalog>>,
-    saved_model_draft: Option<UnifiedEditor>,
+    saved_picker_draft: Option<UnifiedEditor>,
     pending_config_confirmation: Option<config_ui::ConfigCompletion>,
     layout_worker: Option<document_layout::Worker>,
     prepared_layout: Option<IndexedPhysicalLayout>,
@@ -148,6 +152,7 @@ impl Application {
             command_records: Vec::new(),
             config: init.config,
             config_path: init.path,
+            skill_preview: Default::default(),
             agent,
             logger,
             shell_path,
@@ -163,8 +168,9 @@ impl Application {
             pending_command_log: None,
             terminal: None,
             plain: None,
+            pending_skills: None,
             pending_models: None,
-            saved_model_draft: None,
+            saved_picker_draft: None,
             pending_config_confirmation: None,
             layout_worker: None,
             prepared_layout: None,

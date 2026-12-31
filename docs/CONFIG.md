@@ -43,6 +43,21 @@ Theseus creates the default file on first use. If you explicitly select a
 missing or invalid file, it exits with code 2 and reports the error on stderr.
 It never falls back to the default config. Keep files with credentials out of Git.
 
+## Agent Skills
+
+By default, the model receives skill names, descriptions and absolute paths
+from the project and your home directory. For untrusted checkouts, you can
+keep only personal skills with this setting.
+
+```jsonc
+{
+  "skills": { "project_dirs": [] }
+}
+```
+
+Set `skills.enabled` to `false` to disable Skills entirely. See
+[Agent Skills](SKILLS.md#configuration) for search paths and a `SKILL.md` example.
+
 ## OpenRouter
 
 OpenRouter is the default provider. Choose **Model providers → OpenRouter**

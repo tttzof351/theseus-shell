@@ -89,9 +89,25 @@ fn execute_tool(
             }),
         );
     }
-    log_tool_call(&**tool, arguments, context)?;
+    // Only defer the preview for a file advertised in this turn's catalog.
+    let skill = if name == "read_file" && !context.skill_paths.is_empty() {
+        super::paths::expanded_path_arg_with_home(
+            arguments,
+            "path",
+            None,
+            context.working_dir.as_deref(),
+        )
+        .ok()
+        .and_then(|path| path.canonicalize().ok())
+        .and_then(|path| context.skill_paths.get(&path))
+    } else {
+        None
+    };
+    if skill.is_none() {
+        log_tool_call(&**tool, arguments, context)?;
+    }
 
-    let result = tool.execute(arguments, context);
+    let mut result = tool.execute(arguments, context);
 
     if context.cancellation.cancel_if_interrupted() {
         if let Some(logger) = &context.logger {
@@ -109,6 +125,15 @@ fn execute_tool(
         ));
     }
 
+    if let Some(skill) = skill {
+        if let Ok(output) = &mut result
+            && output.read_content
+        {
+            output.skill_read = Some(skill.clone());
+        } else {
+            log_tool_call(&**tool, arguments, context)?;
+        }
+    }
     let output = match result {
         Ok(output) => {
             if let Some(logger) = &context.logger {
@@ -189,6 +214,65 @@ mod tests {
             .unwrap();
             assert!(output.text.contains("disabled"));
         }
+    }
+
+    #[test]
+    fn skill_preview_requires_nonempty_file_data_and_an_enabled_read() {
+        use crate::common::{
+            cancellation::CancellationEvent,
+            events::{BlockKind, EventSink, OutputEvent},
+        };
+        let path = std::env::temp_dir().join(format!("theseus-skill-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "a".repeat(500)).unwrap();
+        let (sink, events) = EventSink::channel(CancellationEvent::new());
+        let mut ctx = AgentRunContext {
+            output: Some(sink),
+            skill_paths: [(path.canonicalize().unwrap(), "test".to_string())].into(),
+            ..Default::default()
+        };
+        let read = |ctx: &AgentRunContext, start| {
+            execute_tool(
+                "read_file",
+                &["read_file".into()],
+                &WebSearchSettings::default(),
+                &json!({"path":path,"start_line":start}),
+                ctx,
+            )
+            .unwrap()
+        };
+        assert_eq!(read(&ctx, 1).skill_read.as_deref(), Some("test"));
+        assert!(events.try_recv().is_err());
+        assert!(read(&ctx, 10).skill_read.is_none());
+        ctx.max_tool_output_bytes = 16;
+        assert!(read(&ctx, 1).skill_read.is_none());
+        assert_eq!(
+            events
+                .try_iter()
+                .filter(|e| matches!(
+                    e.event,
+                    OutputEvent::BlockStarted {
+                        kind: BlockKind::ToolPreview,
+                        ..
+                    }
+                ))
+                .count(),
+            2
+        );
+        ctx.cancellation.cancel();
+        assert_eq!(
+            execute_tool(
+                "read_file",
+                &["read_file".into()],
+                &WebSearchSettings::default(),
+                &json!({"path":path}),
+                &ctx
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(events.try_recv().is_err());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

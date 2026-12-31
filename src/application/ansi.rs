@@ -162,6 +162,11 @@ pub(super) fn apply_sgr(parameters: &str, style: &mut CellStyle) {
     }
 }
 
+pub(super) fn style_notice(line: &mut RenderLine) {
+    line.styles
+        .map(|style| style.foreground = Some(TerminalColor::Cyan));
+}
+
 /// Retain main-screen bytes around a TUI rather than dropping the entire shell
 /// command. Parsing the mode changes also avoids matching CSI-looking text in
 /// OSC/DCS payloads. The retained bytes keep their original ANSI/UTF-8 encoding.
@@ -332,7 +337,10 @@ pub(super) fn style_interaction_lines(
                 style_prompt(line);
             }
         }
-        Interaction::Config(..) | Interaction::Models(..) | Interaction::Resume(_, _) => {
+        Interaction::Config(..)
+        | Interaction::Models(..)
+        | Interaction::Skills(..)
+        | Interaction::Resume(_, _) => {
             for (index, line) in lines.iter_mut().enumerate() {
                 if index == 0 {
                     line.style_range(

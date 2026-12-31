@@ -7,6 +7,7 @@ mod llm;
 mod loops;
 mod mcp;
 mod messages;
+pub(crate) mod skills;
 mod spinner;
 mod status;
 mod streaming;
@@ -16,5 +17,5 @@ mod tools;
 pub(crate) mod worker;
 
 pub(crate) use compact::CompactOutcome;
-pub use config::{AgentConfig, ConfigInit, McpServerConfig, McpTransport};
+pub use config::{AgentConfig, ConfigInit, McpServerConfig, McpTransport, SkillsSettings};
 pub use core::{Agent, AgentRunContext, ShellCommandContext};

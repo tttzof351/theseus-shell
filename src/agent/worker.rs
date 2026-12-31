@@ -26,6 +26,14 @@ pub(crate) enum Operation {
         prompt: String,
         context: Box<AgentRunContext>,
     },
+    ListSkills {
+        dir: Option<PathBuf>,
+        reply: Sender<Vec<super::skills::Skill>>,
+    },
+    ActivateSkill {
+        dir: Option<PathBuf>,
+        skill: super::skills::Skill,
+    },
     Compact,
     Mcp,
     Resume(PathBuf),
@@ -72,6 +80,7 @@ pub(crate) struct ActiveOperation {
     pub output_error: Option<&'static str>,
     pub started: std::time::Instant,
     pub input: String,
+    pub show_progress: bool,
 }
 
 impl ActiveOperation {
@@ -218,6 +227,10 @@ impl AgentWorker {
     }
 
     pub(crate) fn start(&self, operation: Operation, input: String) -> io::Result<ActiveOperation> {
+        let show_progress = !matches!(
+            operation,
+            Operation::ListSkills { .. } | Operation::ActivateSkill { .. }
+        );
         let cancellation = CancellationEvent::new();
         let (output, events) = EventSink::channel(cancellation.clone());
         let id = output.operation();
@@ -257,6 +270,7 @@ impl AgentWorker {
             ));
         }
         Ok(ActiveOperation {
+            show_progress,
             id,
             events,
             completion,
@@ -347,6 +361,17 @@ pub(crate) fn execute(
             context.output = Some(output.clone());
             context.cancellation = cancellation.clone();
             return agent.run_with_context_result(&prompt, *context);
+        }
+        Operation::ListSkills { dir, reply } => {
+            let items = agent.list_skills(dir.as_deref(), cancellation, output)?;
+            reply
+                .send(items)
+                .map_err(|_| io::Error::other("Skill picker closed"))?;
+            Ok(String::new())
+        }
+        Operation::ActivateSkill { dir, skill } => {
+            agent.activate_skill(dir.as_deref(), &skill, cancellation, output)?;
+            Ok(String::new())
         }
         Operation::Mcp => {
             let text = agent.mcp_status_text();

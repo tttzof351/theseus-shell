@@ -31,10 +31,18 @@ impl Agent {
         self.request_completion_for_messages(messages, true, "chat", cancellation)
     }
 
-    fn completion_messages(&self) -> Vec<messages::ChatMessage> {
+    pub(super) fn completion_messages(&self) -> Vec<messages::ChatMessage> {
         self.trajectory
             .iter()
-            .filter_map(|entry| entry.message().cloned())
+            .enumerate()
+            .filter_map(|(i, entry)| match entry {
+                TrajectoryMessage::Reminder { reminder } if self.skills.selected(i) => {
+                    Some(messages::ChatMessage::user(reminder.render(
+                        self.build_in_tools.iter().any(|t| t == "read_file"),
+                    )))
+                }
+                _ => entry.message().cloned(),
+            })
             .collect()
     }
 

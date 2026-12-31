@@ -24,6 +24,7 @@ use crate::common::events::EventSink;
 
 #[derive(Clone)]
 pub struct Agent {
+    pub(super) skills: super::skills::Skills,
     pub(super) provider: super::config::Provider,
     pub(super) chatgpt: Option<super::chatgpt::Session>,
     pub(super) base_url: String,
@@ -64,6 +65,9 @@ pub struct AgentRunContext {
     pub logger: Option<AppLogger>,
     pub(crate) cancellation: CancellationEvent,
     pub(crate) output: Option<EventSink>,
+    pub(crate) announce_skills: bool,
+    pub(crate) skill_snapshot: Option<super::skills::SkillSnapshot>,
+    pub(crate) skill_paths: BTreeMap<PathBuf, String>,
     pub(crate) image_input: ImageInputSettings,
     pub(crate) max_tool_output_bytes: usize,
     pub(crate) max_tool_bash_bytes: usize,
@@ -154,6 +158,7 @@ impl Agent {
                     .unwrap_or(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS) as u64,
             ),
             build_in_tools: config.agent_settings.build_in_tools,
+            skills: super::skills::Skills::new(config.skills),
             web_search: config.web_search,
             mcp: McpManager::new(config.mcp_servers),
             system_prompt,
@@ -171,6 +176,7 @@ impl Agent {
     }
 
     pub fn reset_context(&mut self) {
+        self.skills.reset();
         self.trajectory = initial_trajectory(self.model_name(), self.system_prompt.clone());
         self.latest_request_usage.set(None);
     }
@@ -217,6 +223,7 @@ impl Agent {
         if cancellation.cancel_if_interrupted() {
             return Err(io::ErrorKind::Interrupted.into());
         }
+        self.skills.reset();
         self.trajectory = messages;
         let latest = self.trajectory.iter().rev().find(|entry| {
             entry
@@ -344,6 +351,9 @@ impl Default for AgentRunContext {
             logger: None,
             cancellation: CancellationEvent::new(),
             output: None,
+            announce_skills: false,
+            skill_snapshot: None,
+            skill_paths: Default::default(),
             image_input: ImageInputSettings::default(),
             max_tool_output_bytes: super::config::models::DEFAULT_MAX_TOOL_OUTPUT_BYTES,
             max_tool_bash_bytes: super::config::models::DEFAULT_MAX_TOOL_BASH_BYTES,
@@ -479,6 +489,8 @@ mod tests {
         let previous = serde_json::to_value(&agent.trajectory).unwrap();
         for source in [
             r#"{"messages":[]}"#,
+            r#"{"messages":[{"role":"user","content":"question","reminder":{}}]}"#,
+            r#"{"messages":[{"reminder":{},"config":{}}]}"#,
             r#"{"messages":[{"role":"user","content":"new"}]} trailing"#,
         ] {
             assert!(

@@ -274,6 +274,20 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                     selected.map_or(PickerOutcome::Cancel, PickerOutcome::Submit),
                 )?;
             }
+            Interaction::Skills(picker, _) => {
+                println!("{}", picker.title);
+                for (index, item) in picker.items.iter().enumerate() {
+                    println!("{}. {} — {}", index + 1, item.label, item.detail);
+                }
+                let selected = read_plain_line(input)?
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .and_then(|i| i.checked_sub(1))
+                    .and_then(|i| picker.items.get(i))
+                    .map(|item| item.id.clone());
+                app.finish_skill_picker(
+                    selected.map_or(PickerOutcome::Cancel, PickerOutcome::Submit),
+                )?;
+            }
             Interaction::Resume(picker, _) => {
                 println!("{}", picker.title);
                 for (index, item) in picker.items.iter().enumerate() {
@@ -372,6 +386,7 @@ fn run_headless(prompt: &str, init: ConfigInit) -> io::Result<i32> {
         crate::agent::worker::Operation::Run {
             prompt: prompt.into(),
             context: Box::new(AgentRunContext {
+                announce_skills: true,
                 logger: Some(logger.clone()),
                 ..AgentRunContext::default()
             }),

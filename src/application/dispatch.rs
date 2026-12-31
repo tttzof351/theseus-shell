@@ -110,6 +110,13 @@ impl Application {
                 self.last_shell_command = None;
                 self.append_markdown(&self.agent.status_text());
             }
+            Some(SlashCommand::Skills) => {
+                if trimmed != "/skills" {
+                    self.append_text("Usage: /skills\n");
+                } else {
+                    self.open_skills()?;
+                }
+            }
             Some(SlashCommand::Mcp) => {
                 self.last_shell_command = None;
                 self.start_operation(crate::agent::worker::Operation::Mcp, "/mcp".into())?;

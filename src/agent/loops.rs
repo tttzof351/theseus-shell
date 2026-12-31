@@ -54,6 +54,8 @@ impl Agent {
             return Ok(error.into());
         }
 
+        self.prepare_skills(&mut context)?;
+        let mut reported_skills = std::collections::HashSet::new();
         if let Some(shell_command) = context.last_shell_command.as_ref() {
             self.push_message(ChatMessage::user(format!(
                 "Last shell command: {}\nCommand output:\n{}",
@@ -137,8 +139,22 @@ impl Agent {
                     TruncatePosition::Middle,
                 );
                 let interrupted = output.text == INTERRUPTED_TOOL_OUTPUT;
+                let skill_read = output.skill_read.take();
                 self.push_tool_output_message(tool_call.id, output);
                 self.write_trajectory();
+                if !interrupted
+                    && let Some(name) = skill_read
+                    && reported_skills.insert(name.clone())
+                {
+                    // Finish pending tool-call pairs even if the UI cancels during publication.
+                    if let Err(err) = super::skills::notice(
+                        context.output.as_ref(),
+                        &format!("Skill read: {name}"),
+                    ) && err.kind() != io::ErrorKind::Interrupted
+                    {
+                        return Err(err);
+                    }
+                }
                 if interrupted {
                     for pending_tool_call in tool_calls {
                         self.push_tool_output_message(
@@ -366,6 +382,7 @@ mod tests {
             requests
         });
         let mut config = AgentConfig::default_empty();
+        config.skills.enabled = false;
         config.llm_request_settings.openrouter.base_url = url;
         config.llm_request_settings.openrouter.retries = 1;
         config
@@ -497,6 +514,7 @@ mod tests {
             ]
         }));
         let mut config = AgentConfig::default_empty();
+        config.skills.enabled = false;
         config.llm_request_settings.openrouter.base_url = base_url;
         config
             .llm_request_settings

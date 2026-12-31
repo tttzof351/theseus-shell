@@ -39,3 +39,6 @@ fn log_events(home: &Path) -> io::Result<Vec<Value>> {
     }
     Ok(events)
 }
+
+#[path = "streaming/skills.rs"]
+mod skills;

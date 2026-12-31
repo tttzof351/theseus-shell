@@ -2,6 +2,30 @@ use super::*;
 use std::{net::TcpListener, sync::mpsc};
 
 #[test]
+fn skill_notice_and_mcp_share_color_but_only_notice_stays_in_history() {
+    let mut ui = UiPty::start();
+    let notice = "◆ Skill read: review";
+    let activity = "Discovering MCP tools";
+    ui.write("MY_DRAFT");
+    ui.command("notice-and-mcp", notice);
+    ui.wait(|s| {
+        [notice, activity].iter().all(|marker| {
+            s.rows(0, s.size().1).enumerate().any(|(i, row)| {
+                row.contains(marker)
+                    && s.cell(i as u16, 0).is_some_and(|cell| {
+                        cell.fgcolor() == vt100::Color::Idx(6) && !cell.bold() && !cell.italic()
+                    })
+            })
+        })
+    });
+    ui.command("finish", "");
+    ui.wait(|s| !s.contents().contains(activity) && s.contents().contains("MY_DRAFT"));
+    let history = ui.history().join("\n");
+    assert_eq!(history.matches(notice).count(), 1);
+    assert!(!history.contains(activity));
+}
+
+#[test]
 fn operation_without_activity_shows_only_spinner_and_preserves_draft() {
     let mut ui = UiPty::start_with_options(None, true);
     ui.write("INITIAL_ACTIVITY_DRAFT");

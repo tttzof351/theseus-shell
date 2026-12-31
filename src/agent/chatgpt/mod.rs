@@ -261,6 +261,7 @@ mod tests {
             .join(format!("theseus-chatgpt-{}", Uuid::new_v4()))
             .join("config.jsonc");
         let mut config = AgentConfig::default_empty();
+        crate::agent::test_http::install_skill(&mut config, path.parent().unwrap());
         let id = Uuid::new_v4();
         let settings = &mut config.llm_request_settings;
         settings.provider = Provider::ChatGpt;
@@ -448,6 +449,11 @@ mod tests {
                 assert!(request.get("max_tokens").is_none());
                 assert!(request.get("messages").is_none());
                 assert_eq!(request["input"][0]["role"], "developer");
+                assert_eq!(
+                    body.matches("REVIEW_FIXTURE").count(),
+                    usize::from(step < 2)
+                );
+                assert!(!body.contains("PRIVATE_BODY"));
                 write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
                 let item = match step {
                     0 => {

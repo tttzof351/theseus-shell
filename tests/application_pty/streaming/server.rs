@@ -112,6 +112,7 @@ impl SseServer {
                 "agent_settings": {"max_turns": 5, "max_tool_output_bytes": 32768,
                     "max_tool_bash_bytes": 8192, "max_context_tokens": 200000,
                     "max_resume_traj": 100, "build_in_tools": ["bash"], "system_prompt": ["test"]},
+                "skills": { "enabled": false },
                 "mcp_servers": {}
             }))?,
         )?;

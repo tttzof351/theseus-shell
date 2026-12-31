@@ -36,6 +36,8 @@ trait AgentTool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ToolOutput {
     pub(super) text: String,
+    pub(super) read_content: bool,
+    pub(super) skill_read: Option<String>,
     pub(super) attachments: Vec<ToolAttachment>,
 }
 
@@ -55,6 +57,8 @@ impl ToolOutput {
         Self {
             text: text.into(),
             attachments: Vec::new(),
+            read_content: false,
+            skill_read: None,
         }
     }
 }

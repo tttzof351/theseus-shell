@@ -21,6 +21,9 @@ pub(super) fn run_interactive_application(
     mut app: Application,
     exit_when_command_editor_returns: bool,
 ) -> io::Result<i32> {
+    if !exit_when_command_editor_returns {
+        app.refresh_skill_preview();
+    }
     app.ensure_shell_session()?;
     app.terminal = Some(terminal::TerminalController::enter()?);
     let mut stdout = io::BufWriter::new(app.terminal.as_ref().unwrap().writer());
@@ -100,6 +103,7 @@ pub(super) fn run_interactive_application(
                 && Some(path) != previous_dir.as_ref()
             {
                 terminal::report_working_directory(&mut stdout, path)?;
+                app.refresh_skill_preview();
             }
             let (width, height) = crossterm::terminal::size()?;
             let size = TerminalSize::new(width, height);

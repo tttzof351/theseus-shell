@@ -1,9 +1,24 @@
 //! Loopback HTTP fixture for checking JSON bodies and authentication headers.
 use std::{
+    fs,
     io::Read,
     net::{TcpListener, TcpStream},
+    path::Path,
     time::Duration,
 };
+
+/// Give a loopback provider a known catalog regardless of the developer's cwd or HOME.
+pub(super) fn install_skill(config: &mut super::AgentConfig, root: &Path) {
+    let dir = root.join("skills/review");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: review\ndescription: REVIEW_FIXTURE\n---\nPRIVATE_BODY\n",
+    )
+    .unwrap();
+    config.skills.project_dirs.clear();
+    config.skills.global_dirs = vec![root.join("skills").canonicalize().unwrap()];
+}
 
 pub(super) fn receive(listener: &TcpListener) -> (TcpStream, String, String) {
     let (mut stream, _) = listener.accept().unwrap();

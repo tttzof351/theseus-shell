@@ -35,6 +35,7 @@ pub(crate) enum BlockKind {
     Reasoning,
     ToolPreview,
     ToolOutput,
+    Notice,
     Diagnostic,
 }
 

@@ -46,8 +46,16 @@ impl Application {
             self.screen_cache.push_render_line(&RenderLine::plain(text));
         }
         if let Some(status) = self.operation_status_line() {
-            self.screen_cache
-                .push_render_line(&RenderLine::plain(status));
+            let mut line = RenderLine::plain(status);
+            if self
+                .document
+                .activity
+                .as_ref()
+                .is_some_and(|(phase, _)| phase == "Discovering MCP tools")
+            {
+                super::ansi::style_notice(&mut line);
+            }
+            self.screen_cache.push_render_line(&line);
         }
         let base = self.screen_cache.lines.len();
         let (mut active_lines, cursor, cursor_visible) = match &mut self.interaction {
@@ -58,6 +66,7 @@ impl Application {
             }
             Interaction::Config(picker, _)
             | Interaction::Models(picker, _)
+            | Interaction::Skills(picker, _)
             | Interaction::Resume(picker, _) => picker.render_lines(
                 terminal_size.height.saturating_sub(5).min(16),
                 terminal_size.width,
@@ -85,6 +94,9 @@ impl Application {
 
     pub(super) fn operation_status_line(&self) -> Option<String> {
         let active = self.active_operation.as_ref()?;
+        if !active.show_progress {
+            return None;
+        }
         let (phase, detail) = self
             .document
             .activity

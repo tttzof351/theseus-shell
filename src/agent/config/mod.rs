@@ -19,8 +19,31 @@ pub struct AgentConfig {
     pub agent_settings: AgentSettings,
     pub shell_settings: ShellSettings,
     pub llm_request_settings: LlmRequestSettings,
+    pub skills: SkillsSettings,
     pub web_search: WebSearchSettings,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkillsSettings {
+    pub enabled: bool,
+    pub project_dirs: Vec<PathBuf>,
+    pub global_dirs: Vec<PathBuf>,
+    pub search_parents: bool,
+    pub max_depth: usize,
+}
+
+impl Default for SkillsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            project_dirs: vec![".agents/skills".into()],
+            global_dirs: vec!["~/.theseus/skills".into()],
+            search_parents: false,
+            max_depth: 1,
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -236,6 +259,7 @@ impl AgentConfig {
                     header,
                 },
             },
+            skills: Default::default(),
             web_search: WebSearchSettings::default(),
             mcp_servers: BTreeMap::new(),
         }
@@ -1348,6 +1372,7 @@ mod tests {
                     ]),
                 },
             },
+            skills: Default::default(),
             web_search: WebSearchSettings::default(),
             mcp_servers: BTreeMap::from([(
                 "docs".to_string(),
@@ -1373,7 +1398,13 @@ mod tests {
         assert!(text.contains("\"type\": \"http\""));
         assert!(text.contains("\"timeout\": 45000"));
         assert!(text.contains("\"disabled\": true"));
-        assert!(!text.contains("\"enabled\""));
+        let parsed = jsonc_parser::parse_to_serde_value::<serde_json::Value>(
+            &text,
+            &super::jsonc_parse_options(),
+        )
+        .unwrap();
+        assert_eq!(parsed["skills"]["enabled"], true);
+        assert!(parsed["mcp_servers"]["docs"].get("enabled").is_none());
         assert!(!text.contains("\"transport\""));
         assert!(!text.contains("\"timeout_seconds\""));
         let loaded = AgentConfig::load_or_create_at(&path).unwrap();
@@ -1382,6 +1413,44 @@ mod tests {
         assert_eq!(loaded.config, config);
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn skills_default_when_missing_preserve_empty_lists_and_validate_search_bounds() {
+        let defaults = AgentConfig::default_empty();
+        let mut root = jsonc_parser::parse_to_serde_value::<serde_json::Value>(
+            &defaults.to_jsonc(),
+            &super::jsonc_parse_options(),
+        )
+        .unwrap();
+        assert_eq!(root["skills"]["global_dirs"], json!(["~/.theseus/skills"]));
+        root.as_object_mut().unwrap().remove("skills");
+        assert_eq!(
+            AgentConfig::from_jsonc(&root.to_string()).unwrap(),
+            defaults
+        );
+        root["skills"] = json!({"enabled":false,"global_dirs":[],"project_dirs":[]});
+        let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+        assert!(!config.skills.enabled);
+        assert!(config.skills.project_dirs.is_empty() && config.skills.global_dirs.is_empty());
+        assert_eq!(config.skills.max_depth, 1);
+        assert_eq!(AgentConfig::from_jsonc(&config.to_jsonc()).unwrap(), config);
+        for bad in [
+            json!(null),
+            json!({"max_depth":0}),
+            json!({"max_depth":9}),
+            json!({"project_dirs":["../bad"]}),
+            json!({"global_dirs":["relative"]}),
+            json!({"unknown":true}),
+        ] {
+            root["skills"] = bad;
+            assert!(AgentConfig::from_jsonc(&root.to_string()).is_err());
+        }
+        let duplicate =
+            defaults
+                .to_jsonc()
+                .replacen("\"skills\": {", "\"skills\": {\"enabled\": false,", 1);
+        assert!(AgentConfig::from_jsonc(&duplicate).is_err());
     }
 
     #[test]

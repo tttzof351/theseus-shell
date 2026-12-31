@@ -13,6 +13,7 @@ pub enum SlashCommand {
     Resume,
     Shell,
     Status,
+    Skills,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         name: "/resume",
         description: "resume agent session",
         allows_trailing_input: false,
+    },
+    SlashCommandSpec {
+        command: SlashCommand::Skills,
+        name: "/skills",
+        description: "browse and activate skills",
+        allows_trailing_input: true,
     },
     SlashCommandSpec {
         command: SlashCommand::Mcp,
@@ -125,6 +132,12 @@ mod tests {
         assert_eq!(parse_slash_command("/compact"), Some(SlashCommand::Compact));
         assert_eq!(parse_slash_command("/status"), Some(SlashCommand::Status));
         assert_eq!(parse_slash_command("/mcp"), Some(SlashCommand::Mcp));
+        assert_eq!(parse_slash_command("/skills"), Some(SlashCommand::Skills));
+        assert_eq!(
+            parse_slash_command("/skills help"),
+            Some(SlashCommand::Skills)
+        );
+        assert_eq!(parse_slash_command("/skills/bin"), None);
         assert_eq!(parse_slash_command("/resume"), Some(SlashCommand::Resume));
         assert_eq!(parse_slash_command("/help"), Some(SlashCommand::Help));
         assert_eq!(parse_slash_command("/shell"), Some(SlashCommand::Shell));

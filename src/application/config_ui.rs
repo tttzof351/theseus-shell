@@ -493,7 +493,7 @@ impl Application {
             })
             .collect();
         if let Interaction::Editor(editor) = &self.interaction {
-            self.saved_model_draft = Some(editor.clone());
+            self.saved_picker_draft = Some(editor.clone());
         }
         self.interaction = Interaction::Models(
             PickerState::new(title, items, true).with_selected_id(current),

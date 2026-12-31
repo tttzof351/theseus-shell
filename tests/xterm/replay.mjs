@@ -50,6 +50,17 @@ function check(terminal, expected, name) {
     const before = active.getLine(active.baseY + active.cursorY).translateToString(false, 0, active.cursorX);
     assert.equal(before, expected.cursorAfter, `${name}: cursor position within editor`);
   }
+  for (const marker of expected.cyan ?? []) {
+    const buffer = terminal.buffer.normal;
+    const row = state.normal.split('\n').findIndex(text => text.startsWith(marker));
+    assert.ok(row >= 0, `${name}: missing notice ${marker}`);
+    const line = buffer.getLine(row);
+    for (let i = 0; i < marker.length; i++) {
+      const cell = line.getCell(i);
+      assert.ok(cell.isFgPalette() && cell.getFgColor() === 6, `${name}: expected cyan at column ${i}`);
+      assert.ok(!cell.isBold() && !cell.isItalic(), `${name}: unexpected notice style`);
+    }
+  }
   for (const marker of expected.bold ?? []) {
     let found = false;
     for (let y = active.baseY; y < active.baseY + terminal.rows; y++) {

@@ -59,6 +59,7 @@ fn server(
 }
 fn agent(url: String) -> Agent {
     let mut config = AgentConfig::default_empty();
+    config.skills.enabled = false;
     config.llm_request_settings.openrouter.base_url = url;
     config.llm_request_settings.openrouter.retries = 1;
     config
@@ -716,6 +717,8 @@ fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let mut config = AgentConfig::default_empty();
+    let root = std::env::temp_dir().join(format!("theseus-zai-{}", uuid::Uuid::new_v4()));
+    crate::agent::test_http::install_skill(&mut config, &root);
     let settings = &mut config.llm_request_settings;
     settings.provider = Provider::Zai;
     settings.zai.api_key = "old-key".into();
@@ -752,6 +755,8 @@ fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
             assert!(headers.contains("authorization: bearer zai-fixture-key\r\n"));
             assert!(!headers.contains("router-secret"));
             assert!(!body.contains("zai-fixture-key") && !body.contains("router-model"));
+            assert_eq!(body.matches("REVIEW_FIXTURE").count(), 1);
+            assert!(!body.contains("PRIVATE_BODY"));
             let req: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(req["model"], "glm-5.4");
             assert_eq!(req["tool_stream"], true);
@@ -788,6 +793,7 @@ fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
     let result = agent.run("run fixture").unwrap();
     assert_eq!(result, "ZAI_OK\n");
     server.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -796,6 +802,7 @@ fn zai_does_not_follow_redirects_to_metered_api() {
         stream.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /api/paas/v4/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
     });
     let mut config = AgentConfig::default_empty();
+    config.skills.enabled = false;
     config.llm_request_settings.provider = Provider::Zai;
     config.llm_request_settings.zai.api_key = "zai-fixture".into();
     let mut agent = Agent::new(config);
@@ -812,6 +819,7 @@ fn zai_unauthorized_explains_key_replacement_without_echoing_the_response() {
         write!(stream, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     });
     let mut config = AgentConfig::default_empty();
+    config.skills.enabled = false;
     config.llm_request_settings.provider = Provider::Zai;
     config.llm_request_settings.zai.api_key = "abc1".into();
     let mut agent = Agent::new(config);

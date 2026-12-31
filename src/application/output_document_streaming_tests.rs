@@ -90,6 +90,7 @@ fn real_sse_usage_and_outcomes_reuse_source_cache_origins_and_prepared_lines() {
             }
         });
         let mut config = AgentConfig::default_empty();
+        config.skills.enabled = false;
         config.llm_request_settings.openrouter.base_url = url;
         config
             .llm_request_settings

@@ -98,6 +98,10 @@ impl Application {
                 let outcome = picker.handle_key(*key);
                 self.finish_model_picker(outcome)
             }
+            Interaction::Skills(picker, _) => {
+                let outcome = picker.handle_key(*key);
+                self.finish_skill_picker(outcome)
+            }
             Interaction::Resume(picker, _) => {
                 let outcome = picker.handle_key(*key);
                 self.finish_resume_picker(outcome)
@@ -221,7 +225,7 @@ impl Application {
         self.active_draft = None;
         let prompt = shell_prompt(self.working_dir.as_deref());
         self.interaction = Interaction::Editor(
-            self.saved_model_draft
+            self.saved_picker_draft
                 .take()
                 .unwrap_or_else(|| UnifiedEditor::command(prompt, &self.history)),
         );

@@ -183,14 +183,14 @@ fn read_file_with_home(
         .and_then(Value::as_bool)
         .unwrap_or(true);
 
-    Ok(ToolOutput::text(read_line_chunk(
+    read_line_chunk(
         &path,
         start_line,
         end_line,
         line_numbers,
         max_output_bytes,
         report_remaining_lines,
-    )?))
+    )
 }
 
 fn is_supported_image_path(path: &Path) -> bool {
@@ -221,6 +221,8 @@ fn read_image_file(path: &Path, image_input: &ImageInputSettings) -> io::Result<
     let data_url = format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(encoded));
 
     Ok(ToolOutput {
+        read_content: false,
+        skill_read: None,
         text: format!(
             "Read image {} (image/jpeg, {width}x{height}).",
             path.display()
@@ -242,14 +244,16 @@ fn read_line_chunk(
     line_numbers: bool,
     max_output_bytes: usize,
     report_remaining_lines: bool,
-) -> io::Result<String> {
+) -> io::Result<ToolOutput> {
+    let mut first_content_end = None;
+    let mut truncated = false;
     let mut reader = BufReader::new(File::open(path)?);
     let mut output = String::new();
     let mut line_number = 1usize;
 
     while line_number < start_line {
         if reader.skip_until(b'\n')? == 0 {
-            return Ok(output);
+            return Ok(ToolOutput::text(output));
         }
         line_number = line_number.saturating_add(1);
     }
@@ -264,12 +268,14 @@ fn read_line_chunk(
         if line_numbers {
             let prefix = format!("{line_number:>6}│ ");
             if !append_bounded(&mut output, &prefix, max_output_bytes) {
+                truncated = true;
                 break;
             }
         }
 
         let available = max_output_bytes.saturating_sub(output.len());
         if available == 0 {
+            truncated = true;
             mark_truncated(&mut output, max_output_bytes);
             break;
         }
@@ -288,10 +294,15 @@ fn read_line_chunk(
             }
             Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
         };
+        if let Some(c) = text.chars().next() {
+            first_content_end.get_or_insert(output.len() + c.len_utf8());
+        }
         if !append_bounded(&mut output, text, max_output_bytes) {
+            truncated = true;
             break;
         }
         if !line_complete {
+            truncated = true;
             mark_truncated(&mut output, max_output_bytes);
             break;
         }
@@ -307,11 +318,15 @@ fn read_line_chunk(
                 "\n"
             };
             let notice = format!("{separator}... {remaining_lines} lines to end...");
-            append_bounded(&mut output, &notice, max_output_bytes);
+            truncated |= !append_bounded(&mut output, &notice, max_output_bytes);
         }
     }
 
-    Ok(output)
+    // A line-number prefix or a truncation marker alone is not a successful read.
+    let mut result = ToolOutput::text(output);
+    result.read_content = first_content_end
+        .is_some_and(|end| !truncated || end <= truncation_content_limit(max_output_bytes));
+    Ok(result)
 }
 
 fn count_remaining_lines(reader: &mut impl BufRead) -> io::Result<usize> {

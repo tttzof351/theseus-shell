@@ -9,7 +9,26 @@ const tablePreview = i => ({
   spinner: true,
 });
 
+const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
+
 export const scenarios = {
+  skills: {
+    startup: {
+      normalOnce: [skillNotices[0]],
+      cyan: [skillNotices[0]],
+      cursorAfter: 'tester theseus-shell> ', spinner: false,
+    },
+    picker: {
+      screenContains: ['Available skills', 'review [project]', 'release [global]'],
+      spinner: false,
+    },
+    final: {
+      normalOnce: [...skillNotices, 'REVIEW_DONE', 'SKILLS_FINISHED'],
+      normalExcludes: ['read_file', 'BODY_', 'Available skills', 'Search: '],
+      cyan: skillNotices,
+      cursorAfter: 'tester theseus-shell> ', spinner: false,
+    },
+  },
   'model-providers': {
     main: {
       screenContains: ['1. Select model — test/model', '2. Model providers — OpenRouter', '3. Web search providers — None'],

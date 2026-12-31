@@ -53,6 +53,9 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
         .and_then(|v| v.as_object())
         .ok_or_else(|| invalid("config root must be an object"))?;
     unique_keys(root, "config")?;
+    if let Some(skills) = root.get_object("skills") {
+        unique_keys(skills, "skills")?;
+    }
     if let Some(web) = root.get_object("web_search") {
         unique_keys(web, "web_search")?;
     }
@@ -257,6 +260,7 @@ mod tests {
   },
   "agent_settings": {"max_turns": 5, "max_context_tokens": 8192, "max_tool_output_bytes": 512,
     "max_resume_traj": 5, "build_in_tools": [], "system_prompt": ["example"]},
+  "skills": { /* preserve */ "enabled": false, "project_dirs": [] },
   "mcp_servers": {},
   "other": {"base_url": "keep", "header": 1}
 }"#;
@@ -286,6 +290,8 @@ mod tests {
         fs::set_permissions(&file.0, fs::Permissions::from_mode(0o640)).unwrap();
         let init = AgentConfig::load_or_create_at(&file.0).unwrap();
         assert!(!init.created);
+        assert!(!init.config.skills.enabled);
+        assert!(init.config.skills.project_dirs.is_empty());
         let settings = &init.config.llm_request_settings;
         assert_eq!(settings.provider, Provider::OpenRouter);
         let router = &settings.openrouter;
