@@ -626,6 +626,13 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
         .as_object_mut()
         .unwrap()
         .remove("zai");
+    cache_key_catalog(
+        &home,
+        "zai",
+        "zai-secret-fixture",
+        &["glm-5.3", "glm-5.3-flash", "new-model"],
+    )?;
+    old["llm_request_settings"]["openrouter"]["body"]["model"] = "openrouter/free".into();
     old["llm_request_settings"]["openrouter"]["header"]["Authorization"] =
         "Bearer saved-router".into();
     old["chatgpt_auth"] = serde_json::json!({"host":uuid::Uuid::new_v4(),"accounts":[]});
@@ -655,7 +662,7 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
     app.write("zai-secret-fixture")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Z.ai API key: ****"))?;
     app.write("\r")?;
-    app.wait_until(|bytes| screen_text(bytes).contains("> glm-5.4 (saved)"))?;
+    app.wait_until(|bytes| screen_text(bytes).contains("new-model"))?;
     let saved = read()?;
     assert_eq!(saved["llm_request_settings"]["provider"], "openrouter");
     assert_eq!(
@@ -710,6 +717,18 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
         selected["llm_request_settings"]["zai"]
     );
     assert_eq!(restored, old);
+    app.write("/config\r\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("> openrouter/free (current)"))?;
+    app.write("\x1b[200~custom/private-deployment\x1b[201~")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("> Use custom model ID"))?;
+    app.write("\r")?;
+    app.wait_until(|bytes| {
+        screen_text(bytes).contains("OpenRouter activated · custom/private-deployment")
+    })?;
+    assert_eq!(
+        read()?["llm_request_settings"]["openrouter"]["body"]["model"],
+        "custom/private-deployment"
+    );
     assert!(!String::from_utf8_lossy(&app.transcript()).contains("zai-secret-fixture"));
     assert!(!app.home.join(".theseus/config.jsonc").exists());
     app.exit()

@@ -519,6 +519,14 @@ fn read_key_provider(
             &format!("must be {}", provider.endpoint()),
         ));
     }
+    if section.contains_key("models_url")
+        && read_string_field(section, "models_url")? != provider.models_url()
+    {
+        return Err(invalid(
+            "models_url",
+            &format!("must be {}", provider.models_url()),
+        ));
+    }
     // Removing a key leaves an explicit empty string and preserves the selected model.
     if selected == provider.provider() || section.contains_key("api_key") {
         config.api_key = read_string_field(section, "api_key")?;
@@ -528,11 +536,9 @@ fn read_key_provider(
     }
     if section.contains_key("model") {
         config.model = read_string_field(section, "model")?;
-        if config.model.trim().is_empty() {
+        if !config.model.is_empty() && config.model.trim().is_empty() {
             return Err(invalid("model", "must not be empty"));
         }
-    } else if provider.fire_pass(&config.api_key) {
-        config.model = super::key_provider::FIRE_PASS_ROUTE.into();
     }
     config.retries = read_optional_usize_field(section, "retries")?.unwrap_or(config.retries);
     config.connect_timeout_seconds = read_optional_usize_field(section, "connect_timeout_seconds")?

@@ -216,7 +216,7 @@ pub struct ConfigInit {
 impl AgentConfig {
     pub(crate) fn default_empty() -> Self {
         let mut body = Map::new();
-        body.insert("model".to_string(), json!(models::DEFAULT_MODEL));
+        body.insert("model".to_string(), json!(""));
         body.insert("stream".to_string(), json!(true));
         body.insert("tool_choice".to_string(), json!("auto"));
         body.insert("parallel_tool_calls".to_string(), json!(true));
@@ -460,7 +460,7 @@ mod tests {
                 .openrouter
                 .body
                 .get("model"),
-            Some(&json!(models::DEFAULT_MODEL))
+            Some(&json!(""))
         );
         assert_eq!(
             init.config

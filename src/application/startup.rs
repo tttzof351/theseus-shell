@@ -242,8 +242,11 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                     selected.map_or(PickerOutcome::Cancel, PickerOutcome::Submit),
                 )?;
             }
-            Interaction::Models(picker, _) => {
+            Interaction::Models(picker, source) => {
                 println!("{}", picker.title);
+                if matches!(source, super::model_catalog::ModelCatalogSource::Api(..)) {
+                    println!("Search or enter model ID:");
+                }
                 for item in &picker.items {
                     println!("{} — {}", item.label, item.detail);
                 }
@@ -269,7 +272,8 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                             terms.iter().all(|term| haystack.contains(term))
                         })
                     })
-                    .map(|item| item.id.clone());
+                    .map(|item| item.id.clone())
+                    .or_else(|| picker.custom_id(&query));
                 app.finish_model_picker(
                     selected.map_or(PickerOutcome::Cancel, PickerOutcome::Submit),
                 )?;

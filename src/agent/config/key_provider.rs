@@ -9,8 +9,6 @@ pub(crate) enum KeyProvider {
     Fireworks,
 }
 
-pub(crate) const FIRE_PASS_ROUTE: &str = "accounts/fireworks/routers/kimi-fast-latest";
-
 impl KeyProvider {
     pub(crate) fn provider(self) -> Provider {
         match self {
@@ -33,18 +31,10 @@ impl KeyProvider {
         }
     }
 
-    pub(crate) fn models(self) -> &'static [&'static str] {
+    pub(crate) fn models_url(self) -> &'static str {
         match self {
-            Self::Zai => &["glm-5.4", "glm-5.3", "glm-5.3-flash"],
-            Self::Fireworks => &[
-                "accounts/fireworks/models/glm-5p3-flash",
-                "accounts/fireworks/models/glm-5p3",
-                "accounts/fireworks/models/deepseek-v4p1-flash-1017",
-                "accounts/fireworks/models/kimi-k3p2-flash",
-                "accounts/fireworks/models/kimi-k3p1-pro",
-                "accounts/fireworks/models/minimax-m3",
-                "accounts/fireworks/models/qwen3p7-plus",
-            ],
+            Self::Zai => "https://api.z.ai/api/coding/paas/v4/models",
+            Self::Fireworks => "https://api.fireworks.ai/inference/v1/models",
         }
     }
 
@@ -59,7 +49,8 @@ impl KeyProvider {
         ApiKeySettings {
             base_url: self.endpoint().into(),
             api_key: String::new(),
-            model: self.models()[0].into(),
+            model: String::new(),
+            models_url: self.models_url().into(),
             retries: models::DEFAULT_LLM_REQUEST_RETRIES,
             connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
             stream_idle_timeout_seconds: models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
@@ -70,11 +61,18 @@ impl KeyProvider {
         self == Self::Fireworks && api_key.starts_with("fpk_")
     }
 
+    pub(crate) fn accepts_model(self, api_key: &str, id: &str) -> bool {
+        !id.trim().is_empty()
+            && (!self.fire_pass(api_key)
+                || id
+                    .strip_prefix("accounts/fireworks/routers/")
+                    .is_some_and(|route| !route.is_empty()))
+    }
+
     pub(crate) fn saved_model(self, settings: &super::LlmRequestSettings) -> Option<&str> {
         let config = self.settings(settings);
-        (!self.fire_pass(&config.api_key)
-            || config.model.starts_with("accounts/fireworks/routers/"))
-        .then_some(&config.model)
+        self.accepts_model(&config.api_key, &config.model)
+            .then_some(&config.model)
     }
 
     pub(crate) fn request(self, config: ApiKeySettings) -> RequestSettings {
@@ -107,6 +105,7 @@ impl KeyProvider {
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ApiKeySettings {
     pub base_url: String,
+    pub models_url: String,
     pub api_key: String,
     pub model: String,
     pub retries: usize,
@@ -135,12 +134,14 @@ mod tests {
             serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
         let settings = &mut root["llm_request_settings"];
         assert_eq!(settings["zai"]["base_url"], KeyProvider::Zai.endpoint());
-        assert_eq!(settings["zai"]["model"], "glm-5.4");
+        assert_eq!(settings["zai"]["model"], "");
+        assert_eq!(settings["zai"]["models_url"], KeyProvider::Zai.models_url());
         assert_eq!(settings["zai"]["api_key"], "");
         settings["provider"] = json!("zai");
         for invalid in [
             json!({}),
             json!({"api_key":"test", "model":false}),
+            json!({"api_key":"test", "models_url":"https://other.test/models"}),
             json!({"api_key":"test", "base_url":"https://api.z.ai/api/paas/v4/chat/completions"}),
             json!({"api_key":"test", "stream_idle_timeout_seconds":0}),
             json!({"api_key":"test", "model":" "}),
@@ -173,7 +174,8 @@ mod tests {
             settings["fireworks"],
             json!({
                 "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
-                "model":"accounts/fireworks/models/glm-5p3-flash",
+                "models_url":"https://api.fireworks.ai/inference/v1/models",
+                "model":"",
                 "api_key":"", "retries":3, "connect_timeout_seconds":30, "stream_idle_timeout_seconds":60
             })
         );
@@ -207,6 +209,10 @@ mod tests {
         assert!(!agent.status_text().contains("fw_secret"));
         root["llm_request_settings"]["fireworks"] = json!({"api_key":"fpk_secret"});
         let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
-        assert_eq!(config.llm_request_settings.fireworks.model, FIRE_PASS_ROUTE);
+        assert_eq!(config.llm_request_settings.fireworks.model, "");
+        assert_eq!(
+            config.llm_request_settings.fireworks.models_url,
+            KeyProvider::Fireworks.models_url()
+        );
     }
 }

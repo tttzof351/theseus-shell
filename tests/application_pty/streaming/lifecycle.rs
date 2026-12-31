@@ -418,9 +418,15 @@ fn pasting_zai_key_preserves_the_active_conversation() -> io::Result<()> {
     ui.wait(|s| s.contents().contains("3. Z.ai — Not configured"))?;
     ui.app.write("\x1b[B\x1b[B\r")?;
     ui.wait(|s| s.contents().contains("Z.ai API key:"))?;
+    cache_key_catalog(
+        &ui.app.home,
+        "zai",
+        &key,
+        &["glm-from-catalog", "glm-5.3-flash"],
+    )?;
     ui.app.write(&format!("\x1b[200~{key}\r\n\x1b[201~\r"))?;
     ui.wait(|s| {
-        s.contents().contains("glm-5.4 (saved)") && s.contents().contains("glm-5.3-flash")
+        s.contents().contains("> glm-from-catalog") && s.contents().contains("glm-5.3-flash")
     })?;
     ui.xterm_checkpoint("zai-models");
     ui.app.write("\x03")?;
@@ -469,6 +475,16 @@ fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()
         Ok(serde_json::from_slice::<Value>(&fs::read(&path)?)?["llm_request_settings"].clone())
     };
     let original = read()?;
+    cache_key_catalog(
+        &ui.app.home,
+        "fireworks",
+        "fw_fixture_hidden",
+        &[
+            "accounts/fireworks/models/glm-5p3-flash",
+            "accounts/fireworks/models/kimi-k3p2-flash",
+            "accounts/fireworks/models/new-model",
+        ],
+    )?;
     assert!(original.get("fireworks").is_none());
     let open = "/config\r\x1b[B\r\x1b[B\x1b[B\x1b[B\r";
     ui.app.write(open)?;
@@ -477,19 +493,18 @@ fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()
     ui.wait(|s| s.contents().contains("Fireworks AI API key: ****"))?;
     ui.xterm_checkpoint("masked");
     ui.app.write("\r")?;
-    ui.wait(|s| {
-        s.contents().contains("glm-5p3-flash (saved)") && s.contents().contains("kimi-k3p2-flash")
-    })?;
+    ui.wait(|s| s.contents().contains("new-model") && s.contents().contains("kimi-k3p2-flash"))?;
     ui.xterm_checkpoint("models");
     ui.app.write("\x03")?;
     ui.wait(|s| s.contents().contains("Config cancelled"))?;
-    let saved = read()?;
+    let mut saved = read()?;
+    assert_eq!(saved["fireworks"]["model"], "");
     assert_eq!(saved["fireworks"]["api_key"], "fw_fixture_hidden");
     assert_eq!(saved["provider"], "openrouter");
     ui.app.write(open)?;
     ui.wait(|s| s.contents().contains("Use saved API key"))?;
     ui.app.write("\r")?;
-    ui.wait(|s| s.contents().contains("Select model (Fireworks AI)"))?;
+    ui.wait(|s| s.contents().contains("Select model (Fireworks AI, cache)"))?;
     ui.app.write("kimi-k3p2\r")?;
     ui.wait(|s| {
         s.contents()
@@ -517,6 +532,7 @@ fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()
     ui.wait(|s| s.contents().contains("test/model (saved)"))?;
     ui.app.write("\r")?;
     ui.wait(|s| s.contents().contains("OpenRouter activated · test/model"))?;
+    saved["fireworks"]["model"] = "accounts/fireworks/models/glm-5p3-flash".into();
     let mut restored = read()?;
     assert_eq!(
         restored

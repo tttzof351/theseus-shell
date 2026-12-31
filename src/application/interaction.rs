@@ -73,6 +73,16 @@ impl Application {
         let Event::Key(key) = &event else {
             let outcome = match &mut self.interaction {
                 Interaction::Editor(editor) => Some(editor.handle_event(event)),
+                Interaction::Models(picker, _) => {
+                    if let Event::Paste(text) = &event {
+                        picker
+                            .query
+                            .extend(text.trim().chars().filter(|c| !c.is_control()));
+                        picker.refresh();
+                        return Ok(true);
+                    }
+                    None
+                }
                 _ => None,
             };
             if let Some(outcome) = outcome {

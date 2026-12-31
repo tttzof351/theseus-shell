@@ -62,6 +62,32 @@ impl Agent {
     ) -> io::Result<CompletionResponse> {
         self.latest_request_usage.set(None);
         super::config::validate_stream_settings(&self.body, None)?;
+        // A saved key can outlive a cancelled picker. Never let the server
+        // select an implicit model, or send a Fire Pass key to a regular model.
+        use super::config::{KeyProvider, models};
+        let model = self
+            .body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let valid = match self.provider {
+            Provider::Fireworks => {
+                let key = self
+                    .header
+                    .get("Authorization")
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .unwrap_or_default();
+                KeyProvider::Fireworks.accepts_model(key, model)
+            }
+            Provider::Zai => !model.is_empty(),
+            Provider::OpenRouter if self.base_url == models::DEFAULT_BASE_URL => !model.is_empty(),
+            _ => true,
+        };
+        if !valid {
+            return Err(io::Error::other(
+                "Select a model for this key in /config → Select model.",
+            ));
+        }
         let message_count = messages.len();
         let request = self.build_completion_request_with_tools(messages, include_tools)?;
         let request_id = next_request_id();
@@ -609,8 +635,32 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_selection_does_not_send_a_request_without_a_compatible_model() {
+        use crate::agent::config::Provider;
+        use crate::common::cancellation::CancellationEvent;
+        for provider in [Provider::OpenRouter, Provider::Zai, Provider::Fireworks] {
+            let mut config = AgentConfig::default_empty();
+            config.llm_request_settings.provider = provider;
+            config.llm_request_settings.fireworks.api_key = "fpk_test".into();
+            config.llm_request_settings.fireworks.model =
+                "accounts/fireworks/models/not-a-router".into();
+            let agent = Agent::new(config);
+            let error = agent
+                .request_completion(&CancellationEvent::new())
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("/config"), "{error}");
+        }
+    }
+
+    #[test]
     fn completion_request_preserves_configured_body_and_overlays_runtime_fields() {
         let mut config = AgentConfig::default_empty();
+        config
+            .llm_request_settings
+            .openrouter
+            .body
+            .insert("model".into(), json!("fixture/model"));
         config.agent_settings.build_in_tools = vec!["read_file".to_string()];
         config
             .llm_request_settings
@@ -629,7 +679,7 @@ mod tests {
             .unwrap();
         let request = request.as_object().unwrap();
 
-        assert_eq!(request.get("model"), Some(&json!("openrouter/free")));
+        assert_eq!(request.get("model"), Some(&json!("fixture/model")));
         assert_eq!(request.get("temperature"), Some(&json!(0.2)));
         assert_eq!(request.get("tool_choice"), Some(&json!("none")));
         assert!(request.get("messages").is_some());

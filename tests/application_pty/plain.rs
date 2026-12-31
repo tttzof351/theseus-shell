@@ -162,6 +162,25 @@ fn plain_config_finishes_key_setup_and_preserves_selection_on_cancel_or_removal(
                 .clone(),
         )
     };
+    cache_key_catalog(&home, "zai", "fixture-key", &["glm-5.3"])?;
+    cache_key_catalog(
+        &home,
+        "zai",
+        "replacement-fixture-key",
+        &["different-model"],
+    )?;
+    cache_key_catalog(
+        &home,
+        "fireworks",
+        "fpk_fixture-key",
+        &["accounts/fireworks/routers/test-route"],
+    )?;
+    cache_key_catalog(
+        &home,
+        "fireworks",
+        "fw_fixture-key",
+        &["accounts/fireworks/models/glm-5p3-flash"],
+    )?;
     let output = run("2\n3\nfixture-key\nglm-5.3\n")?;
     assert!(output.contains("Z.ai activated · glm-5.3"));
     assert_eq!(read()?["provider"], "zai");
@@ -181,9 +200,7 @@ fn plain_config_finishes_key_setup_and_preserves_selection_on_cancel_or_removal(
     assert_eq!(read()?, removed);
 
     let output = run("2\n4\nfpk_fixture-key\n\n")?;
-    assert!(
-        output.contains("Fireworks AI activated · accounts/fireworks/routers/kimi-fast-latest")
-    );
+    assert!(output.contains("Fireworks AI activated · accounts/fireworks/routers/test-route"));
     assert!(!output.contains("glm-5p3-flash"));
     let active = read()?;
     assert_eq!(active["zai"], removed["zai"]);
@@ -196,6 +213,11 @@ fn plain_config_finishes_key_setup_and_preserves_selection_on_cancel_or_removal(
         "accounts/fireworks/models/glm-5p3-flash"
     );
     assert_eq!(changed["fireworks"]["api_key"], "fw_fixture-key");
+    run("1\naccounts/acme/deployments/custom\n")?;
+    assert_eq!(
+        read()?["fireworks"]["model"],
+        "accounts/acme/deployments/custom"
+    );
     run("2\n4\n3\n2\n")?;
     let disconnected = read()?;
     assert_eq!(disconnected["provider"], "fireworks");

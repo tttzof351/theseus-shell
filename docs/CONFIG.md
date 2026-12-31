@@ -17,6 +17,13 @@ the same selection preserves the current one. Use `/status` to check the result.
 Removing the selected provider’s key leaves it selected without access until
 you reconnect or choose another provider.
 
+OpenRouter, Z.ai and Fireworks AI load models when you open the picker.
+Theseus caches results for an hour. Z.ai and Fireworks have separate caches
+for each API key. If the service is unavailable, the picker labels any stale
+results. To use an unlisted model, type or paste its full ID and press **Enter**
+when **Use custom model ID** appears. An existing selection remains available
+even if the catalog omits it. Startup and `-p` use the saved model directly.
+
 ## Choose a config file
 
 Theseus uses `~/.theseus/config.jsonc` by default. The examples below show
@@ -121,8 +128,7 @@ Token refresh uses a temporary write lock and preserves existing file permission
 2. Choose **Model providers → Z.ai** in `/config`. Paste the key and press **Enter**.
    Theseus masks the input and saves the key in plain text in the selected config.
    If a key is already saved, choose **Use saved API key** or **Update API key**.
-3. The model list opens automatically. Select `glm-5.4` (default), `glm-5.3`
-   or `glm-5.3-flash`.
+3. Select a model from the Coding Plan catalog.
 
 Theseus uses the [Coding Plan Chat Completions endpoint](https://docs.z.ai/devpack/tool/others)
 for interactive and `-p` requests. It never follows redirects or switches to the
@@ -137,11 +143,11 @@ Saving a Z.ai key adds the section without changing other providers.
 3. Select a model to activate Fireworks for both interactive and `-p` requests.
    Use **Select model** to change it later. Check the active model with `/status`.
 
-The built-in list starts with `accounts/fireworks/models/glm-5p3-flash`.
-For a [Fire Pass key](https://docs.fireworks.ai/firepass) (`fpk_…`), the picker
-offers `accounts/fireworks/routers/kimi-fast-latest`. To use another model or
-deployment, set its full ID in `llm_request_settings.fireworks.model` and run
-`/reset`. Choose a model that supports [tool calls](https://docs.fireworks.ai/guides/function-calling).
+The picker skips models that Fireworks marks as incompatible with chat or
+tool calls. You can also enter a custom deployment ID.
+For a [Fire Pass key](https://docs.fireworks.ai/firepass) (`fpk_…`), use a
+router enabled for your pass. If catalog access is restricted, enter the full
+`accounts/fireworks/routers/…` ID from the Fire Pass page.
 
 Theseus sends streaming requests directly to the
 [Fireworks Chat Completions endpoint](https://docs.fireworks.ai/getting-started/quickstart).
@@ -165,7 +171,7 @@ options when editing it.
       "connect_timeout_seconds": 30,
       "request_timeout_seconds": 180,
       "stream_idle_timeout_seconds": 60,
-      "body": { "model": "openrouter/free", "stream": true },
+      "body": { "model": "", "stream": true },
       "header": { "Authorization": "", "Content-Type": "application/json" }
     },
     "chatgpt": {
@@ -176,16 +182,18 @@ options when editing it.
     },
     "zai": {
       "base_url": "https://api.z.ai/api/coding/paas/v4/chat/completions",
+      "models_url": "https://api.z.ai/api/coding/paas/v4/models",
       "api_key": "",
-      "model": "glm-5.4",
+      "model": "",
       "retries": 3,
       "connect_timeout_seconds": 30,
       "stream_idle_timeout_seconds": 60
     },
     "fireworks": {
       "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
+      "models_url": "https://api.fireworks.ai/inference/v1/models",
       "api_key": "",
-      "model": "accounts/fireworks/models/glm-5p3-flash",
+      "model": "",
       "retries": 3,
       "connect_timeout_seconds": 30,
       "stream_idle_timeout_seconds": 60
@@ -193,6 +201,9 @@ options when editing it.
   }
 }
 ```
+
+The Z.ai and Fireworks URLs are fixed. Older configs can omit `models_url`.
+If no model is set, choose one in `/config` before sending a request.
 
 Selecting a ChatGPT model in `/config` adds `account` and `model` under
 `chatgpt`. Theseus accepts only the exact [Responses API URL](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)

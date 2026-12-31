@@ -452,7 +452,7 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
     ui.write("\x03");
     ui.wait(|screen| screen.contents().contains("Config cancelled"));
     assert_eq!(read().provider, Provider::ChatGpt);
-    assert_eq!(read().openrouter.body["model"], "openrouter/free");
+    assert_eq!(read().openrouter.body["model"], "");
 
     open_providers(&mut ui);
     ui.write("\r");

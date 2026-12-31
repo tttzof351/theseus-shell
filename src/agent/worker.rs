@@ -47,6 +47,7 @@ pub(crate) enum Operation {
         authorization: String,
     },
     ModelCatalog {
+        request: super::config::model_catalog::CatalogRequest,
         reply: Sender<super::config::model_catalog::ModelCatalog>,
     },
     Configure {
@@ -343,9 +344,9 @@ pub(crate) fn execute(
             }
             Ok(String::new())
         }
-        Operation::ModelCatalog { reply } => {
-            output.activity("Loading models", "OpenRouter catalog")?;
-            let catalog = super::config::model_catalog::load_openrouter_models(cancellation)?;
+        Operation::ModelCatalog { request, reply } => {
+            output.activity("Loading models", "")?;
+            let catalog = request.load(cancellation)?;
             if cancellation.is_cancelled() {
                 return Err(io::ErrorKind::Interrupted.into());
             }

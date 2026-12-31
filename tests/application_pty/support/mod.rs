@@ -55,3 +55,26 @@ pub(crate) fn cache_router_catalog(home: &std::path::Path, model: &str) -> io::R
         }))?,
     )
 }
+
+pub(crate) fn cache_key_catalog(
+    home: &std::path::Path,
+    provider: &str,
+    key: &str,
+    ids: &[&str],
+) -> io::Result<()> {
+    use aws_lc_rs::digest;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let dir = home.join(".theseus/persist");
+    std::fs::create_dir_all(&dir)?;
+    let hash = URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, key.as_bytes()));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let models: Vec<_> = ids.iter().map(|id| serde_json::json!({"id":id})).collect();
+    std::fs::write(
+        dir.join(format!("{provider}_models_{hash}.json")),
+        serde_json::to_vec(&serde_json::json!({
+            "fetched_at_unix":now.as_secs(), "models":models,
+        }))?,
+    )
+}

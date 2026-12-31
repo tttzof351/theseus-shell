@@ -721,6 +721,7 @@ fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
     crate::agent::test_http::install_skill(&mut config, &root);
     let settings = &mut config.llm_request_settings;
     settings.provider = Provider::Zai;
+    settings.zai.model = "glm-5.4".into();
     settings.zai.api_key = "old-key".into();
     settings.zai.retries = 1;
     settings
@@ -804,6 +805,7 @@ fn zai_does_not_follow_redirects_to_metered_api() {
     let mut config = AgentConfig::default_empty();
     config.skills.enabled = false;
     config.llm_request_settings.provider = Provider::Zai;
+    config.llm_request_settings.zai.model = "fixture-model".into();
     config.llm_request_settings.zai.api_key = "zai-fixture".into();
     let mut agent = Agent::new(config);
     agent.base_url = url;
@@ -821,6 +823,7 @@ fn zai_unauthorized_explains_key_replacement_without_echoing_the_response() {
     let mut config = AgentConfig::default_empty();
     config.skills.enabled = false;
     config.llm_request_settings.provider = Provider::Zai;
+    config.llm_request_settings.zai.model = "fixture-model".into();
     config.llm_request_settings.zai.api_key = "abc1".into();
     let mut agent = Agent::new(config);
     agent.base_url = url;
@@ -930,6 +933,7 @@ fn fireworks_rejects_redirects_and_hides_invalid_keys() {
         let mut config = AgentConfig::default_empty();
         config.skills.enabled = false;
         config.llm_request_settings.provider = Provider::Fireworks;
+        config.llm_request_settings.fireworks.model = "fixture-model".into();
         config.llm_request_settings.fireworks.api_key = "fw_secret".into();
         let mut agent = Agent::new(config);
         agent.base_url = url;

@@ -21,6 +21,7 @@ pub(super) struct PickerState {
     pub(super) searchable: bool,
     page_size: usize,
     wrap_details: bool,
+    custom_id: bool,
 }
 
 impl PickerState {
@@ -35,7 +36,21 @@ impl PickerState {
             searchable,
             page_size: 10,
             wrap_details: false,
+            custom_id: false,
         }
+    }
+
+    pub(super) fn with_custom_id(mut self, enabled: bool) -> Self {
+        self.custom_id = enabled;
+        self
+    }
+
+    pub(super) fn custom_id(&self, query: &str) -> Option<String> {
+        let id = query.trim();
+        (self.custom_id
+            && !id.is_empty()
+            && !id.chars().any(|c| c.is_whitespace() || c.is_control()))
+        .then(|| id.to_owned())
     }
 
     pub(super) fn with_wrapped_details(mut self) -> Self {
@@ -108,7 +123,9 @@ impl PickerState {
             KeyCode::Enter => {
                 return self
                     .selected_item()
-                    .map(|item| PickerOutcome::Submit(item.id.clone()))
+                    .map(|item| item.id.clone())
+                    .or_else(|| self.custom_id(&self.query))
+                    .map(PickerOutcome::Submit)
                     .unwrap_or(PickerOutcome::Changed);
             }
             KeyCode::Backspace if self.searchable => {
@@ -131,14 +148,26 @@ impl PickerState {
     ) -> (Vec<RenderLine>, VirtualCursor, bool) {
         let mut lines = vec![RenderLine::plain(truncate_for_width(&self.title, width))];
         if self.searchable {
+            let prompt = if self.custom_id {
+                "Search or enter model ID: "
+            } else {
+                "Search: "
+            };
             lines.push(RenderLine::new(
-                "Search: ",
-                truncate_for_width(&self.query, width.saturating_sub(char_len("Search: "))),
+                prompt,
+                truncate_for_width(&self.query, width.saturating_sub(char_len(prompt))),
             ));
         }
         let capacity = viewport_rows.max(1);
         if self.filtered.is_empty() {
-            lines.push(RenderLine::plain("  No matches"));
+            let message = if self.custom_id(&self.query).is_some() {
+                "> Use custom model ID"
+            } else if self.custom_id && self.items.is_empty() {
+                "  Enter the full model ID"
+            } else {
+                "  No matches"
+            };
+            lines.push(RenderLine::plain(message));
         } else if self.wrap_details {
             self.render_wrapped_items(&mut lines, capacity, width);
             if self.page_size < self.filtered.len() {

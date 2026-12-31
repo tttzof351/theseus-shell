@@ -132,6 +132,7 @@ impl Agent {
                 .body
                 .get("model")
                 .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
                 .map(str::to_string),
             system_prompt.clone(),
         );
@@ -188,6 +189,7 @@ impl Agent {
         self.body
             .get("model")
             .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
             .map(str::to_string)
     }
 
@@ -610,6 +612,11 @@ mod tests {
     #[test]
     fn stores_initial_context_on_agent() {
         let mut config = AgentConfig::default_empty();
+        config
+            .llm_request_settings
+            .openrouter
+            .body
+            .insert("model".into(), serde_json::json!("fixture/model"));
         config.llm_request_settings.openrouter.base_url = "https://example.test/chat".to_string();
         config
             .llm_request_settings
@@ -621,7 +628,7 @@ mod tests {
         assert_eq!(agent.trajectory.len(), 2);
         assert!(matches!(
             &agent.trajectory[0],
-            TrajectoryMessage::Config { config } if config.model.as_deref() == Some("openrouter/free")
+            TrajectoryMessage::Config { config } if config.model.as_deref() == Some("fixture/model")
         ));
         assert_eq!(agent.trajectory[1].message().unwrap().role, "system");
         assert_eq!(agent.max_agent_turns, models::DEFAULT_MAX_AGENT_TURNS);

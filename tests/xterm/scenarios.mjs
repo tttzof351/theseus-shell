@@ -18,7 +18,7 @@ export const scenarios = {
       normalExcludes: ['fw_fixture_hidden'],
     },
     models: {
-      screenContains: ['Select model (Fireworks AI)', 'glm-5p3-flash (saved)', 'kimi-k3p2-flash'],
+      screenContains: ['Select model (Fireworks AI, cache)', 'new-model', 'kimi-k3p2-flash'],
       normalExcludes: ['fw_fixture_hidden'],
     },
     status: {
@@ -28,7 +28,7 @@ export const scenarios = {
     final: {
       normalOnce: ['Fireworks AI activated · accounts/fireworks/models/kimi-k3p2-flash',
         'Fireworks AI activated · accounts/fireworks/models/glm-5p3-flash', 'OpenRouter activated · test/model'],
-      normalExcludes: ['fw_fixture_hidden', 'Select model (Fireworks AI)'],
+      normalExcludes: ['fw_fixture_hidden', 'Select model (Fireworks AI, cache)'],
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
   },
@@ -71,7 +71,7 @@ export const scenarios = {
       screenContains: ['1. Select model — test/model', '2. Model providers — OpenRouter', '3. Web search providers — None'],
     },
     'zai-models': {
-      screenContains: ['Select model (Z.ai GLM Coding Plan)', '> glm-5.4 (saved)', 'glm-5.3-flash'],
+      screenContains: ['Select model (Z.ai GLM Coding Plan, cache)', '> glm-from-catalog', 'glm-5.3-flash'],
       normalExcludes: ['abcdef01'],
     },
     'router-models': {
@@ -80,7 +80,7 @@ export const scenarios = {
     },
     final: {
       normalOnce: ['BEFORE_KEY_CHANGE', 'Config cancelled', 'OpenRouter activated · test/model', 'AFTER_KEY_CHANGE'],
-      normalExcludes: ['abcdef01', 'updated-fixture', 'Use saved API key', 'glm-5.4 (saved)'],
+      normalExcludes: ['abcdef01', 'updated-fixture', 'Use saved API key', 'glm-from-catalog'],
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
   },

@@ -9,7 +9,7 @@ use crate::agent::{
     chatgpt::{self, Action},
     config::{
         KeyProvider, LlmRequestSettings, Provider, has_authorization, model_catalog,
-        model_catalog::ModelCatalogSource,
+        model_catalog::{CatalogRequest, CatalogStatus, ModelCatalogSource},
     },
     worker::Operation,
 };
@@ -62,10 +62,11 @@ fn active_model(settings: &LlmRequestSettings) -> Option<&str> {
             .openrouter
             .body
             .get("model")
-            .and_then(Value::as_str),
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty()),
         Provider::ChatGpt => settings.chatgpt.model.as_deref(),
-        Provider::Zai => Some(&settings.zai.model),
-        Provider::Fireworks => Some(&settings.fireworks.model),
+        Provider::Zai => KeyProvider::Zai.saved_model(settings),
+        Provider::Fireworks => KeyProvider::Fireworks.saved_model(settings),
     }
 }
 
@@ -261,7 +262,7 @@ impl Application {
                 && settings.chatgpt.account == Some(account.id);
             if account.signed_in {
                 if quick && active {
-                    return self.load_models(Some(Action::Models(account.id)));
+                    return self.chatgpt_action(Action::Models(account.id));
                 }
                 options.push((
                     ConfigAction::Account(account.id),
@@ -295,7 +296,7 @@ impl Application {
 
     fn choose_login(&mut self, account: Option<Uuid>) -> io::Result<()> {
         if self.terminal.is_none() {
-            return self.load_models(Some(Action::Login(account, None)));
+            return self.chatgpt_action(Action::Login(account, None));
         }
         self.menu(
             "Continue with ChatGPT",
@@ -317,11 +318,11 @@ impl Application {
 
     pub(super) fn use_saved_key(&mut self, kind: ApiKeyKind) -> io::Result<()> {
         match kind {
-            ApiKeyKind::OpenRouter => self.load_models(None)?,
-            ApiKeyKind::Provider(provider) => self.show_model_catalog(model_catalog::key_models(
-                provider,
-                &self.config.llm_request_settings,
-            )),
+            ApiKeyKind::OpenRouter => self.load_catalog(CatalogRequest::OpenRouter)?,
+            ApiKeyKind::Provider(provider) => {
+                let key = &provider.settings(&self.config.llm_request_settings).api_key;
+                self.load_catalog(CatalogRequest::Key(provider, key.clone()))?;
+            }
             ApiKeyKind::Tavily => self.save_config_patch(ConfigPatch::WebSearchDisabled(false))?,
         }
         Ok(())
@@ -345,13 +346,23 @@ impl Application {
         }
     }
 
-    fn load_models(&mut self, chatgpt: Option<Action>) -> io::Result<()> {
+    fn load_catalog(&mut self, request: CatalogRequest) -> io::Result<()> {
+        self.start_catalog(true, |reply| Operation::ModelCatalog { request, reply })
+    }
+
+    fn chatgpt_action(&mut self, action: Action) -> io::Result<()> {
+        self.start_catalog(!matches!(action, Action::Logout(_)), |reply| {
+            Operation::ChatGpt { action, reply }
+        })
+    }
+
+    fn start_catalog(
+        &mut self,
+        expect_models: bool,
+        operation: impl FnOnce(std::sync::mpsc::Sender<model_catalog::ModelCatalog>) -> Operation,
+    ) -> io::Result<()> {
         let (reply, models) = std::sync::mpsc::channel();
-        let expect_models = !matches!(chatgpt, Some(Action::Logout(_)));
-        let operation = match chatgpt {
-            Some(action) => Operation::ChatGpt { action, reply },
-            None => Operation::ModelCatalog { reply },
-        };
+        let operation = operation(reply);
         self.start_operation(operation, "/config".into())?;
         self.pending_models = expect_models.then_some(models);
         if !matches!(self.interaction, Interaction::Editor(_)) {
@@ -396,13 +407,13 @@ impl Application {
                 self.return_to_command_editor();
                 self.finish_pending_command_log();
             }
-            Account(id) => self.load_models(Some(Action::Models(id)))?,
-            Logout(id) => self.load_models(Some(Action::Logout(id)))?,
+            Account(id) => self.chatgpt_action(Action::Models(id))?,
+            Logout(id) => self.chatgpt_action(Action::Logout(id))?,
             Login(account) => self.choose_login(account)?,
-            Browser(account) => self.load_models(Some(Action::Login(account, None)))?,
+            Browser(account) => self.chatgpt_action(Action::Login(account, None))?,
             Remote(account) => {
                 let (prompt, channel) = super::chatgpt_login::LoginPrompt::new();
-                self.load_models(Some(Action::Login(account, Some(channel))))?;
+                self.chatgpt_action(Action::Login(account, Some(channel)))?;
                 self.interaction = Interaction::ChatGptLogin(Box::new(prompt));
             }
             Cancel => self.cancel_config(),
@@ -444,13 +455,13 @@ impl Application {
     }
 
     pub(super) fn show_model_catalog(&mut self, catalog: model_catalog::ModelCatalog) {
-        let title = format!(
+        let mut title = format!(
             "Select model {}",
             model_catalog_source_label(&catalog.source)
         );
         let settings = &self.config.llm_request_settings;
         let (provider, current) = match catalog.source {
-            ModelCatalogSource::Key(key) => (key.provider(), key.saved_model(settings)),
+            ModelCatalogSource::Api(Some(key), _) => (key.provider(), key.saved_model(settings)),
             ModelCatalogSource::ChatGpt(id) => (
                 Provider::ChatGpt,
                 settings
@@ -465,7 +476,8 @@ impl Application {
                     .openrouter
                     .body
                     .get("model")
-                    .and_then(Value::as_str),
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty()),
             ),
         };
         let marker = if settings.provider == provider {
@@ -474,7 +486,12 @@ impl Application {
             " (saved)"
         };
         let mut models = catalog.models;
-        // A custom endpoint or a fallback catalog may omit the saved model.
+        if let ModelCatalogSource::Api(Some(key), _) = catalog.source
+            && key.fire_pass(&key.settings(settings).api_key)
+        {
+            title.push_str(" · Fire Pass · accounts/fireworks/routers/…");
+        }
+        // A custom deployment may be absent from the provider's catalog.
         // Keep it selectable without adding unlisted models to ChatGPT accounts.
         if provider != Provider::ChatGpt
             && let Some(id) = current.filter(|id| !id.trim().is_empty())
@@ -508,7 +525,9 @@ impl Application {
             self.saved_picker_draft = Some(editor.clone());
         }
         self.interaction = Interaction::Models(
-            PickerState::new(title, items, true).with_selected_id(current),
+            PickerState::new(title, items, true)
+                .with_selected_id(current)
+                .with_custom_id(provider != Provider::ChatGpt),
             catalog.source,
         );
     }
@@ -520,7 +539,17 @@ impl Application {
                     return Ok(false);
                 };
                 let patch = match source {
-                    ModelCatalogSource::Key(provider) => {
+                    ModelCatalogSource::Api(Some(provider), _) => {
+                        let key = &provider.settings(&self.config.llm_request_settings).api_key;
+                        if !provider.accepts_model(key, &model) {
+                            self.append_text(
+                                "Fire Pass requires an accounts/fireworks/routers/ ID.\n",
+                            );
+                            self.return_to_command_editor();
+                            self.last_command_status = 1;
+                            self.finish_pending_command_log();
+                            return Ok(true);
+                        }
                         ConfigPatch::ProviderModel(*provider, model)
                     }
                     ModelCatalogSource::ChatGpt(id) => ConfigPatch::ChatGpt(*id, model),
@@ -638,15 +667,18 @@ impl Application {
     }
 }
 
-fn model_catalog_source_label(source: &ModelCatalogSource) -> &'static str {
-    match source {
-        ModelCatalogSource::Key(KeyProvider::Zai) => "(Z.ai GLM Coding Plan)",
-        ModelCatalogSource::Key(KeyProvider::Fireworks) => "(Fireworks AI)",
-        ModelCatalogSource::ChatGpt(_) => "(ChatGPT plan)",
-        ModelCatalogSource::Fresh => "(OpenRouter)",
-        ModelCatalogSource::Cache => "(OpenRouter, cache)",
-        ModelCatalogSource::StaleCache => "(OpenRouter, stale cache)",
-        ModelCatalogSource::Fallback => "(OpenRouter, fallback)",
+fn model_catalog_source_label(source: &ModelCatalogSource) -> String {
+    let ModelCatalogSource::Api(key, status) = source else {
+        return "(ChatGPT plan)".into();
+    };
+    let name = key.map_or("OpenRouter", |p| ApiKeyKind::Provider(p).title());
+    match status {
+        CatalogStatus::Fresh => format!("({name})"),
+        CatalogStatus::Cache => format!("({name}, cache)"),
+        CatalogStatus::StaleCache => format!("({name}, stale cache)"),
+        CatalogStatus::Unavailable => format!("({name}, catalog unavailable)"),
+        CatalogStatus::Empty => format!("({name}, empty catalog)"),
+        CatalogStatus::AccessDenied(code) => format!("({name}, catalog denied · HTTP {code})"),
     }
 }
 

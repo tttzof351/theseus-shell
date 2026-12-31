@@ -99,6 +99,7 @@ impl Agent {
             .body
             .get("model")
             .and_then(|value| value.as_str())
+            .filter(|id| !id.is_empty())
             .unwrap_or("n/a");
         use super::config::Provider;
         let (auth_label, auth_value) = match self.provider {
@@ -334,6 +335,11 @@ mod tests {
     #[test]
     fn formats_status_from_trajectory_usage() {
         let mut config = AgentConfig::default_empty();
+        config
+            .llm_request_settings
+            .openrouter
+            .body
+            .insert("model".into(), serde_json::json!("fixture/model"));
         config.llm_request_settings.openrouter.base_url = "https://example.test/chat".to_string();
         config
             .llm_request_settings
@@ -379,7 +385,7 @@ mod tests {
         let status = agent.status_text();
 
         assert!(status.starts_with("| --- | --- |\n| Metric | Value |"));
-        assert!(status.contains("| **model** | openrouter/free |"));
+        assert!(status.contains("| **model** | fixture/model |"));
         assert!(status.contains("| **api key** | sec\\*\\*\\*\\* |"));
         assert!(status.contains("| **context tokens** | 10 |"));
         assert!(status.contains("| **cost** | $0.001000 |"));
