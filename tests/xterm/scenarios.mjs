@@ -12,6 +12,26 @@ const tablePreview = i => ({
 const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
 
 export const scenarios = {
+  'editing-shortcuts': {
+    cut: {
+      cursorAfter: 'tester theseus-shell> echo путь/',
+      normalExcludes: ['猫'],
+    },
+    undone: {
+      cursorAfter: 'tester theseus-shell> echo путь/',
+      screenContains: ['> echo путь/猫'],
+    },
+    restored: {
+      cursorAfter: 'tester theseus-shell> echo путь/',
+      screenContains: ['> echo путь/猫'],
+      normalExcludes: ['TEMP', 'DRAFT'],
+    },
+    done: {
+      cursorAfter: 'tester theseus-shell> ',
+      screenContains: ['> echo путь/猫\nпуть/猫'],
+      normalExcludes: ['TEMP', 'DRAFT'],
+    },
+  },
   'history-search': {
     menu: {
       screenContains: ['Search: echo SE', 'Enter: insert'],

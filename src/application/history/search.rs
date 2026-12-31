@@ -65,7 +65,11 @@ fn insert(editor: &mut UnifiedEditor, entry: &HistoryEntry) -> EditorOutcome {
     }
     editor.stop_history();
     editor.prepare_edit();
-    editor.buffer.replace_with(&entry.editor_text(editor.mode));
+    let text = entry.editor_text(editor.mode);
+    if editor.buffer.text() != text {
+        editor.checkpoint();
+    }
+    editor.buffer.replace_with(&text);
     EditorOutcome::Changed
 }
 

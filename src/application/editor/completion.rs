@@ -4,7 +4,7 @@ mod sources;
 mod spec;
 mod token;
 
-use super::{EditorMode, UnifiedEditor};
+use super::{EditorBuffer, EditorMode, UnifiedEditor};
 use crate::{
     agent::config::CompletionSettings,
     application::{
@@ -115,6 +115,7 @@ impl Application {
         // Tab owns the resulting draft. Do not overlay a different history
         // suffix on the item the user just chose.
         editor.suggestion_hidden = true;
+        editor.undo.typing = false;
         let cursor = editor.buffer.cursor;
         let line = editor.buffer.current_line();
         let Some(token) = Token::parse(line, cursor.char_offset, editor.mode, cursor.line == 0)
@@ -195,8 +196,7 @@ impl Application {
 #[derive(Debug, Clone)]
 pub(in crate::application) struct Menu {
     token: Token,
-    original: String,
-    original_cursor: usize,
+    original: EditorBuffer,
     items: Vec<(String, String)>,
     selected: usize,
 }
@@ -209,14 +209,16 @@ impl UnifiedEditor {
         else {
             return;
         };
+        let original = self.buffer.clone();
         if items.len() == 1 {
             self.buffer.cursor.char_offset = token.end;
             self.buffer
                 .replace_before_cursor(token.start, &token.render(&items[0].0));
+            if original.lines != self.buffer.lines {
+                self.undo.push(original);
+            }
             return;
         }
-        let original =
-            line[byte_offset(line, token.start)..byte_offset(line, token.end)].to_string();
         let selected = if reverse { items.len() - 1 } else { 0 };
         let mut common = items[0].0.as_str();
         for (name, _) in &items[1..] {
@@ -236,7 +238,6 @@ impl UnifiedEditor {
         self.completion = Some(Box::new(Menu {
             token,
             original,
-            original_cursor: cursor.char_offset,
             items,
             selected,
         }));
@@ -278,26 +279,30 @@ impl UnifiedEditor {
         match key {
             KeyCode::Tab | KeyCode::Down => menu.selected = (menu.selected + 1) % count,
             KeyCode::BackTab | KeyCode::Up => menu.selected = (menu.selected + count - 1) % count,
-            KeyCode::Esc | KeyCode::Enter => {
-                let menu = self.completion.take().unwrap();
-                let start = menu.token.start;
+            KeyCode::Esc => self.buffer = self.completion.take().unwrap().original,
+            KeyCode::Enter => {
                 self.buffer.cursor.char_offset = menu.token.end;
-                if key == KeyCode::Esc {
-                    self.buffer.replace_before_cursor(start, &menu.original);
-                    self.buffer.cursor.char_offset = menu.original_cursor;
-                } else {
-                    self.buffer.replace_before_cursor(
-                        start,
-                        &menu.token.render(&menu.items[menu.selected].0),
-                    );
-                }
+                self.buffer.replace_before_cursor(
+                    menu.token.start,
+                    &menu.token.render(&menu.items[menu.selected].0),
+                );
+                self.finish_completion();
             }
             _ => {
-                self.completion = None;
+                self.finish_completion();
                 return false;
             }
         }
         true
+    }
+
+    // Common prefix, filtering and acceptance form a single edit.
+    pub(super) fn finish_completion(&mut self) {
+        if let Some(menu) = self.completion.take()
+            && menu.original.lines != self.buffer.lines
+        {
+            self.undo.push(menu.original);
+        }
     }
 
     pub(in crate::application) fn append_completions(
@@ -346,13 +351,16 @@ mod tests {
             assert_eq!(editor.buffer.text(), "git checkout -- tail");
             assert_eq!(editor.buffer.cursor.char_offset, "git checkout".len());
             assert!(editor.completion.is_none());
+            editor.undo_edit();
+            assert_eq!(editor.buffer.text(), "git che -- tail");
+            assert_eq!(editor.buffer.cursor.char_offset, "git che".len());
         }
     }
 
     #[test]
     fn common_prefix_and_cancel_preserve_adjacent_arguments() {
         let mut editor = UnifiedEditor::command(String::new(), &[]);
-        editor.buffer.replace_with("echo 猫 | git c -- tail");
+        editor.handle_paste("echo 猫 | git c -- tail");
         editor.buffer.cursor.char_offset = "echo 猫 | git c".chars().count();
         let original = editor.buffer.clone();
         editor.show_matches(choices(), false);
@@ -369,5 +377,11 @@ mod tests {
         editor.show_matches(choices(), false);
         editor.menu_key(KeyCode::Enter);
         assert_eq!(editor.buffer.text(), "echo 猫 | git checkout -- tail");
+        editor.undo_edit();
+        assert_eq!(editor.buffer.text(), "echo 猫 | git cherry-pick -- tail");
+        editor.undo_edit();
+        assert_eq!(editor.buffer, original);
+        editor.undo_edit();
+        assert!(editor.buffer.is_empty(), "Esc must not add an undo step");
     }
 }

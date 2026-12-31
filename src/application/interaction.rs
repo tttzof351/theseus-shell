@@ -77,7 +77,7 @@ impl Application {
                     if matches!(editor.mode, EditorMode::Ask | EditorMode::Shell)
                         && key.code == KeyCode::Enter
                     {
-                        editor.buffer.split_line();
+                        editor.split_line();
                     }
                     return Ok(true);
                 }

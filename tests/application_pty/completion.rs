@@ -532,3 +532,56 @@ fn history_search_refreshes_across_tabs_beyond_arrow_limit_and_excludes_live_dra
     second.write("\x03")?;
     second.exit()
 }
+
+#[test]
+fn editing_shortcuts_cut_yank_and_undo_without_leaking_drafts() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    let trace = xterm::Trace::default();
+    app.write("\x0cecho путь/猫\x01")?;
+    app.wait_until(|b| draft_with_cursor(b, "echo путь/猫", ""))?;
+    app.write("\x05\x17")?;
+    let cut = app.wait_until(|b| draft(b, "echo путь/"))?;
+    trace.checkpoint(cut.len(), "cut");
+    app.write("\x19\x1b[D\x15")?;
+    app.wait_until(|b| draft_with_cursor(b, "猫", ""))?;
+    app.write("\x19\x0b")?;
+    app.wait_until(|b| draft(b, "echo путь/"))?;
+    app.write("\x1f")?;
+    let undone = app.wait_until(|b| draft_with_cursor(b, "echo путь/猫", "echo путь/"))?;
+    trace.checkpoint(undone.len(), "undone");
+    app.write("\x1b[200~TEMP\nDRAFT\x1b[201~")?;
+    app.wait_until(|b| screen_text(b).contains("· DRAFT猫"))?;
+    app.write("\x1f")?;
+    let restored = app.wait_until(|b| draft_with_cursor(b, "echo путь/猫", "echo путь/"))?;
+    trace.checkpoint(restored.len(), "restored");
+    let done = run_completed(&mut app, "путь/猫")?;
+    trace.checkpoint(done.len(), "done");
+    trace.export("editing-shortcuts", &done)?;
+    assert_eq!(
+        history_entries(&app.home)?.last().unwrap()["text"],
+        "echo путь/猫"
+    );
+    app.exit()
+}
+
+#[test]
+fn undo_reverts_tab_and_each_inline_acceptance_in_one_step() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(cwd.join("Мои документы"))?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    app.write("echo Мо\t")?;
+    app.wait_until(|b| draft(b, r"echo Мои\ документы/"))?;
+    app.write("\x1f")?;
+    app.wait_until(|b| draft(b, "echo Мо"))?;
+    app.write("ре синее")?;
+    run_completed(&mut app, "Море синее")?;
+    app.write("echo М\x1b[1;3C\x1b[C")?;
+    app.wait_until(|b| draft(b, "echo Море синее"))?;
+    app.write("\x1f")?;
+    app.wait_until(|b| draft(b, "echo Море"))?;
+    app.write("\x1f")?;
+    app.wait_until(|b| draft(b, "echo М"))?;
+    run_completed(&mut app, "М")?;
+    app.exit()
+}

@@ -182,29 +182,41 @@ impl EditorBuffer {
             self.move_left();
             return;
         }
-        let chars = self.current_line().chars().collect::<Vec<_>>();
-        let mut index = self.cursor.char_offset;
-        while index > 0 && chars[index - 1].is_whitespace() {
-            index -= 1;
-        }
-        while index > 0 && !chars[index - 1].is_whitespace() {
-            index -= 1;
-        }
-        self.cursor.char_offset = index;
+        self.cursor.char_offset = self.previous_word();
         self.goal_column = None;
     }
 
+    fn previous_word(&self) -> usize {
+        word_starts(self.current_line())
+            .take_while(|&start| start < self.cursor.char_offset)
+            .last()
+            .unwrap_or(0)
+    }
+
     pub(in crate::application) fn move_word_right(&mut self) {
-        let chars = self.current_line().chars().collect::<Vec<_>>();
-        let mut index = self.cursor.char_offset;
-        while index < chars.len() && !chars[index].is_whitespace() {
-            index += 1;
-        }
-        while index < chars.len() && chars[index].is_whitespace() {
-            index += 1;
-        }
-        self.cursor.char_offset = index;
+        let next = word_starts(self.current_line())
+            .find(|&start| start > self.cursor.char_offset)
+            .unwrap_or_else(|| char_len(self.current_line()));
+        self.cursor.char_offset = next;
         self.goal_column = None;
+    }
+
+    pub(super) fn cut_range(&self, key: char) -> std::ops::Range<usize> {
+        let cursor = self.cursor.char_offset;
+        match key {
+            'u' => 0..cursor,
+            'w' => self.previous_word()..cursor,
+            'k' => cursor..char_len(self.current_line()),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn cut(&mut self, range: std::ops::Range<usize>) -> String {
+        let line = &mut self.lines[self.cursor.line];
+        let bytes = byte_offset(line, range.start)..byte_offset(line, range.end);
+        self.cursor.char_offset = range.start;
+        self.goal_column = None;
+        line.drain(bytes).collect()
     }
 
     pub(in crate::application) fn replace_before_cursor(
@@ -223,6 +235,33 @@ impl EditorBuffer {
         self.cursor.char_offset = start + char_len(replacement);
         self.goal_column = None;
     }
+}
+
+// Share component boundaries between word movement and Ctrl+W. Quoted
+// and escaped spaces are part of a filename, including in unfinished input.
+fn word_starts(line: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut after_slash = false;
+    let mut in_word = false;
+    line.chars().enumerate().filter_map(move |(i, ch)| {
+        let space = !escaped && quote.is_none() && ch.is_whitespace();
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        }
+        // A leading slash belongs to its own argument. Repeated Ctrl+W
+        // on "cd /tmp" should leave "cd /", then "cd ".
+        let start = !space && (!in_word || (after_slash && ch != '/'));
+        in_word = !space;
+        after_slash = ch == '/';
+        start.then_some(i)
+    })
 }
 
 #[cfg(test)]

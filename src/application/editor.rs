@@ -13,6 +13,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 mod autosuggestion;
 mod buffer;
 pub(super) mod completion;
+mod editing;
 use buffer::EditorBuffer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,9 +76,10 @@ pub(super) struct UnifiedEditor {
     pub(super) history: Vec<HistoryEntry>,
     pub(super) history_indices: Vec<usize>,
     pub(super) history_position: Option<usize>,
-    pub(super) history_draft: String,
-    history_cursor: VirtualCursor,
+    history_draft: Option<Box<(EditorBuffer, editing::Undo)>>,
     suggestion_hidden: bool,
+    undo: editing::Undo,
+    cut_text: String,
     pub(super) recalled_mode: Option<HistoryMode>,
     pub(super) completion: Option<Box<completion::Menu>>,
 }
@@ -132,12 +134,10 @@ impl UnifiedEditor {
             history: vec![],
             history_indices: vec![],
             suggestion_hidden: false,
-            history_cursor: VirtualCursor {
-                line: 0,
-                char_offset: 0,
-            },
+            undo: editing::Undo::default(),
+            cut_text: String::new(),
             history_position: None,
-            history_draft: String::new(),
+            history_draft: None,
             recalled_mode: None,
             completion: None,
         };
@@ -230,6 +230,9 @@ impl UnifiedEditor {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> EditorOutcome {
+        if !matches!(key.code, KeyCode::Char(ch) if is_plain_text_key(key) && !ch.is_control()) {
+            self.undo.typing = false;
+        }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return EditorOutcome::Cancel;
         }
@@ -283,14 +286,34 @@ impl UnifiedEditor {
         }
 
         match key.code {
+            KeyCode::Char('a') if key.modifiers == KeyModifiers::CONTROL => self.buffer.move_home(),
+            KeyCode::Char('e') if key.modifiers == KeyModifiers::CONTROL => self.buffer.move_end(),
+            KeyCode::Char(ch @ ('u' | 'k' | 'w')) if key.modifiers == KeyModifiers::CONTROL => {
+                self.cut(ch)
+            }
+            KeyCode::Char('y') if key.modifiers == KeyModifiers::CONTROL => self.yank(),
+            KeyCode::Char('_' | '-')
+                if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT) =>
+            {
+                self.undo_edit()
+            }
+            KeyCode::Char('_') if key.modifiers == KeyModifiers::CONTROL => self.undo_edit(),
             KeyCode::Enter => return self.handle_enter(),
             KeyCode::Backspace => {
                 self.prepare_edit();
-                self.buffer.backspace();
+                if self.buffer.cursor.char_offset > 0 || self.buffer.cursor.line > 0 {
+                    self.checkpoint();
+                    self.buffer.backspace();
+                }
             }
             KeyCode::Delete => {
                 self.prepare_edit();
-                self.buffer.delete();
+                if self.buffer.cursor.char_offset < char_len(self.buffer.current_line())
+                    || self.buffer.cursor.line + 1 < self.buffer.lines.len()
+                {
+                    self.checkpoint();
+                    self.buffer.delete();
+                }
             }
             KeyCode::Left if key.modifiers.contains(KeyModifiers::SUPER) => {
                 self.buffer.move_home();
@@ -353,6 +376,10 @@ impl UnifiedEditor {
             }
             KeyCode::Char(ch) if is_plain_text_key(key) && !ch.is_control() => {
                 self.prepare_edit();
+                if !self.undo.typing {
+                    self.checkpoint();
+                    self.undo.typing = true;
+                }
                 self.buffer.insert_char(ch);
             }
             _ => return EditorOutcome::Unchanged,
@@ -374,7 +401,7 @@ impl UnifiedEditor {
         match self.mode {
             EditorMode::Command => {
                 if shell::input_syntax::should_read_shell_continuation(&self.buffer.text()) {
-                    self.buffer.split_line();
+                    self.split_line();
                     EditorOutcome::Changed
                 } else {
                     self.submit(SubmissionKind::Command)
@@ -392,7 +419,7 @@ impl UnifiedEditor {
                     };
                     self.submit(kind)
                 } else {
-                    self.buffer.split_line();
+                    self.split_line();
                     EditorOutcome::Changed
                 }
             }
@@ -421,8 +448,18 @@ impl UnifiedEditor {
             self.buffer.insert_text(&filtered);
             return EditorOutcome::Changed;
         }
-        self.buffer.insert_text(text);
-        self.completion = None;
+        if text
+            .chars()
+            .any(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t'))
+        {
+            self.checkpoint();
+            self.buffer.insert_text(text);
+        }
+        if self.buffer.lines.len() > 1 {
+            // A pasted newline in an editable recall must not turn it into a
+            // read-only multiline history preview.
+            self.stop_history();
+        }
         let ended_with_newline = text.ends_with(['\r', '\n']);
         if allow_submit
             && self.mode == EditorMode::Command
@@ -450,7 +487,7 @@ impl UnifiedEditor {
 
     pub(super) fn prepare_edit(&mut self) {
         self.suggestion_hidden = false;
-        self.completion = None;
+        self.finish_completion();
     }
 
     pub(super) fn history_is_browsing(&self) -> bool {
@@ -475,6 +512,7 @@ impl UnifiedEditor {
     }
 
     pub(super) fn stop_history(&mut self) {
+        self.history_draft = None;
         self.history_position = None;
         self.recalled_mode = None;
     }
@@ -485,8 +523,10 @@ impl UnifiedEditor {
         }
         let next_position = match self.history_position {
             None => {
-                self.history_draft = self.buffer.text();
-                self.history_cursor = self.buffer.cursor;
+                self.history_draft = Some(Box::new((
+                    self.buffer.clone(),
+                    std::mem::take(&mut self.undo),
+                )));
                 self.history_indices.len() - 1
             }
             Some(position) => position.saturating_sub(1),
@@ -499,8 +539,9 @@ impl UnifiedEditor {
             return;
         };
         if position + 1 >= self.history_indices.len() {
-            self.buffer.replace_with(&self.history_draft);
-            self.buffer.cursor = self.history_cursor;
+            if let Some(draft) = self.history_draft.take() {
+                (self.buffer, self.undo) = *draft;
+            }
             self.stop_history();
         } else {
             self.restore_history(position + 1);
@@ -515,6 +556,7 @@ impl UnifiedEditor {
         else {
             return;
         };
+        self.undo = editing::Undo::default();
         self.buffer.replace_with(&entry.editor_text(self.mode));
         self.history_position = Some(position);
         self.recalled_mode = Some(entry.mode);
@@ -539,7 +581,8 @@ mod tests {
         editor.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
 
         assert_eq!(editor.buffer.text(), "git status");
-        assert_eq!(editor.history_draft, "draft");
+        editor.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(editor.buffer.text(), "draft");
     }
 
     #[test]

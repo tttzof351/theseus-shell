@@ -69,6 +69,22 @@ and `/compact` omits it from the summary and recent questions.
 Older sessions still load. Earlier versions of Theseus may be unable to
 resume sessions that contain working directory or shell command reminders.
 
+## Editing commands
+
+These shortcuts work at the main prompt and in multiline `/ask` and `/shell`.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+A` / `Ctrl+E` | Move to the start or end of the current line |
+| `Ctrl+W` | Cut the previous word or path component |
+| `Ctrl+U` / `Ctrl+K` | Cut from the cursor to the start or end of the line |
+| `Ctrl+Y` | Insert the last cut from this draft |
+| `Ctrl+_` | Undo an edit and restore the cursor |
+
+A run of typing, a paste, a Tab completion or each accepted inline suggestion
+takes one undo step. Quoted and escaped spaces stay inside a word. Cut text
+and undo steps are local to the draft. API key fields keep neither.
+
 ## Command history and inline suggestions
 
 In the main prompt, type the beginning of a previous shell command to see a

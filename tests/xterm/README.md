@@ -25,6 +25,7 @@ LLM service.
 The traces cover the following scenarios.
 
 - Tab completion, cancellation, menu selection and a personal specification
+- command editing, cut and yank, undo of a multiline paste and Unicode cursor placement
 - Ctrl+R and `/history` search, cursor restoration, selection and insertion
 - inline history suggestions, gray suffix styling, cursor position, partial
   acceptance, dismissal and execution of accepted text only

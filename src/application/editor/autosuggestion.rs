@@ -37,6 +37,7 @@ impl Application {
             return false;
         };
         if let Some(text) = accepted {
+            editor.checkpoint();
             editor
                 .buffer
                 .replace_before_cursor(editor.buffer.cursor.char_offset, &text);
