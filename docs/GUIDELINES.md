@@ -1,11 +1,16 @@
 # Development guidelines
 
-Run commands from the repository root. Requires Linux/macOS, Rust from
-[Cargo.toml](../Cargo.toml) (`rust-version`), Vim, and Node.js 22+ for xterm.js.
+Run commands from the repository root. Requires Linux/macOS, Docker, Rust from
+[Cargo.toml](../Cargo.toml) (`rust-version`), Vim and Node.js 22+ for xterm.js.
 
 ## Required checks
 
-Run after Rust code changes:
+Before pushing code, tests or dependency changes, and before every release,
+run the host checks below **and** [Docker with xterm.js](#docker-with-xtermjs).
+Both must pass on the final changes. Report failures or skipped checks.
+For documentation-only changes, verify links and commands.
+
+### Host checks
 
 ```sh
 cargo fmt --check
@@ -14,14 +19,29 @@ cargo test --locked --all-targets --all-features
 ```
 
 Use `cargo fmt` to fix formatting. Fix warnings and failing tests rather than
-weakening checks or timeouts. For documentation-only changes, check links and commands.
+weakening checks or timeouts.
 
-On Linux, run the [PTY performance tests](../tests/application_pty/performance.rs)
-with `cargo test --locked --test application_pty performance::`.
+### Docker with xterm.js
 
-## Terminal checks
+Start Docker and run the [check script](../tests/docker/check.sh) from the repository root.
 
-Run for input/output, rendering, streaming or PTY changes, and before releases:
+```sh
+./tests/docker/check.sh
+```
+
+The script builds the [Ubuntu 24.04 image](../tests/docker/Dockerfile) and runs
+fmt, Clippy, the full Rust suite (including Linux PTY performance tests), Vim
+and xterm.js inside it. Each run records fresh PTY traces in `target/xterm/run-*`.
+Replaying old traces or running xterm.js only on the host leaves this check incomplete.
+
+Docker uses the host architecture by default. On Apple Silicon, use
+`DOCKER_DEFAULT_PLATFORM=linux/amd64 ./tests/docker/check.sh` to match Ubuntu CI.
+Emulation can slow timing-sensitive tests.
+
+### Host terminal checks
+
+Also run on the host for input/output, rendering, streaming or PTY changes,
+and before releases.
 
 ```sh
 # Install once, and again after package-lock.json changes
@@ -39,9 +59,7 @@ or use a blanket `cargo test -- --ignored`.
 Shell tests also exercise `bash` from `PATH`, so Bash 5 can be checked alongside
 the system Bash 3.2 on macOS.
 
-xterm.js records new PTY output and checks it with the real emulator. Artifacts:
-`target/xterm/run-*`. See [the xterm.js guide](../tests/xterm/README.md) for replay,
-coverage and known limits. An old recording does not verify a new application fix.
+See [the xterm.js guide](../tests/xterm/README.md) for replay, coverage and known limits.
 
 ## Focused tests
 
@@ -50,46 +68,24 @@ cargo test --locked --lib
 cargo test --locked --lib application::managed_ui_tests
 cargo test --locked --test application_pty
 cargo test --locked --test application_pty streaming::
+cargo test --locked --test application_pty performance::  # Linux only
 cargo test --locked --all-targets --all-features -- --list
 ```
 
 Filter by test name and add `-- --nocapture` for diagnostics. Run
 `cargo test --locked --doc` when changing executable Rustdoc examples.
-Add regression coverage at the relevant layer; report checks run and any failures/skips.
-
-## Linux tests via Docker
-
-Start Docker, then build the [Ubuntu 24.04 test image](../tests/docker/Dockerfile)
-from the repository root:
-
-```sh
-docker build -t theseus-tests:local \
-  --build-arg RUST_VERSION="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" \
-  tests/docker
-
-docker run --rm -it \
-  --mount "type=bind,source=$PWD,target=/work/theseus-shell" \
-  theseus-tests:local bash
-```
-
-Inside the container, run **Required checks** and **Terminal checks** above.
-Sources and `target/xterm/run-*` are shared with the host;
-Linux build files stay in the container. `exit` removes the container.
-Rebuild the image after changing `rust-version`.
-
-Docker uses the host architecture by default. To match Ubuntu CI on Apple Silicon,
-add `--platform linux/amd64` to both commands; emulation can slow timing-sensitive tests.
+Add regression coverage at the relevant layer.
 
 ## Releases
 
 1. Bump `[package].version` in [Cargo.toml](../Cargo.toml).
    `rust-version` is the compiler requirement, not the application version.
-2. Synchronize the lock file, run all checks above, and build:
+2. Synchronize the lock file, run [all required checks](#required-checks) and build.
 
 ```sh
 cargo update --workspace  # Add --offline if registry data is cached
 git diff -- Cargo.toml Cargo.lock
-# Run the required and terminal checks above
+# Run host checks, host terminal checks and ./tests/docker/check.sh
 cargo build --locked --release
 git diff --check
 ```

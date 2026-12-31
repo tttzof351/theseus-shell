@@ -51,6 +51,11 @@ fn looks_like_english_agent_prompt(command: &str, working_dir: Option<&Path>) ->
     }
 
     let tokens = command.split_whitespace().collect::<Vec<_>>();
+    // cd is a shell builtin even on systems without a cd executable in PATH.
+    if tokens.first() == Some(&"cd") {
+        return false;
+    }
+
     let lead_index = english_agent_lead_word_index(&tokens);
     let is_short_direct_lead_command = lead_index
         .map(|index| tokens.len().saturating_sub(index) <= 2)
@@ -306,6 +311,15 @@ mod tests {
     #[test]
     fn routes_known_path_command_to_shell() {
         assert_eq!(classify_command("ls downloads", None), CommandRoute::Shell);
+    }
+
+    #[test]
+    fn routes_cd_to_shell_without_checking_the_destination() {
+        assert_eq!(classify_command("cd other", None), CommandRoute::Shell);
+        assert_eq!(
+            classify_command("cd missing-directory", None),
+            CommandRoute::Shell
+        );
     }
 
     #[test]

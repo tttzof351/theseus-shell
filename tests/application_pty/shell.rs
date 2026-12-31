@@ -28,7 +28,9 @@ fn interactive_shell_reports_startup_and_changed_directories_to_the_terminal() -
     app.write("cd missing-directory\r")?;
     app.wait_until(|bytes| {
         let screen = screen_text(bytes);
-        screen.contains("cd missing-directory") && screen.matches("tester папка #1%>").count() >= 2
+        // Both the submitted command and the shell's error must name the directory.
+        screen.matches("missing-directory").count() >= 2
+            && screen.matches("tester папка #1%>").count() >= 2
     })?;
     app.write("cd ..\r")?;
     let bytes = app.wait_until(|bytes| {
