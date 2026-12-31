@@ -23,6 +23,13 @@ fn fixture() -> io::Result<(PathBuf, PathBuf, SseServer)> {
     Ok((home, cwd, server))
 }
 
+fn directory_reminder(cwd: &Path) -> Value {
+    let path = cwd.canonicalize().unwrap();
+    json!({"role":"user", "content":format!(
+        "<reminder>\n<working_dir>{}</working_dir>\n</reminder>", path.display()
+    )})
+}
+
 fn read_twice(server: &SseServer, cwd: &Path) -> io::Result<()> {
     let path = ".agents/skills/review/SKILL.md";
     let mut calls = vec![];
@@ -160,12 +167,12 @@ fn skills_picker_activates_once_and_reads_publish_one_notice_across_resize() -> 
             .unwrap()
             .contains("BODY_review")
     );
-    assert!(
-        messages[3]["content"]
-            .as_str()
-            .unwrap()
-            .contains("SHELL_MARKER")
-    );
+    let shell = messages[3]["content"].as_str().unwrap();
+    assert_eq!(messages[3]["role"], "user");
+    assert!(shell.starts_with("<reminder>\n"));
+    assert!(shell.contains("<command>printf 'SHELL_%s\\n' MARKER</command>"));
+    assert!(shell.contains("<output>SHELL_MARKER"));
+    assert!(shell.ends_with("</output>\n</shell_command>\n</reminder>"));
     assert_eq!(messages[4]["content"], "review changes");
     assert_eq!(first["tools"].as_array().unwrap().len(), 1);
     assert_eq!(first["tools"][0]["function"]["name"], "read_file");
@@ -174,6 +181,17 @@ fn skills_picker_activates_once_and_reads_publish_one_notice_across_resize() -> 
     ui.resize(26, 78)?;
     ui.app.write("/ask continue\r")?;
     let next = ui.server.request()?;
+    assert_eq!(next["messages"][3], messages[3]);
+    let turns = next["messages"].as_array().unwrap();
+    assert_eq!(turns[turns.len() - 2], directory_reminder(&cwd));
+    assert_eq!(turns.last().unwrap()["content"], "continue");
+    assert_eq!(
+        next["messages"]
+            .to_string()
+            .matches("<shell_command>")
+            .count(),
+        1
+    );
     assert_eq!(
         next["messages"]
             .to_string()
@@ -213,6 +231,8 @@ fn skills_headless_notices_only_go_to_stderr() -> io::Result<()> {
         .stderr(std::process::Stdio::piped())
         .spawn()?;
     let request = server.request()?;
+    assert_eq!(request["messages"][2], directory_reminder(&cwd));
+    assert_eq!(request["messages"][3]["content"], "review changes");
     assert!(
         request["messages"][1]["content"]
             .as_str()
@@ -239,9 +259,12 @@ fn skills_compact_keeps_selected_instructions_out_of_the_summary() -> io::Result
     ui.app.write("\r")?;
     wait_for_skills_command(&ui, 1)?;
     ui.wait(|s| s.contents().contains("Skill activated: review") && !s.hide_cursor())?;
+    ui.app.write("printf 'COMPACT_%s\\n' MARKER\r")?;
+    ui.wait(|s| s.contents().contains("COMPACT_MARKER"))?;
     ui.app.write("/ask first\r")?;
     let first = ui.server.request()?;
     assert!(first["messages"].to_string().contains("BODY_review"));
+    assert!(first["messages"].to_string().contains("COMPACT_MARKER"));
     ui.server.headers()?;
     ui.server.content("FIRST_ANSWER")?;
     ui.server.finish("stop")?;
@@ -249,13 +272,17 @@ fn skills_compact_keeps_selected_instructions_out_of_the_summary() -> io::Result
     ui.app.write("/compact\r")?;
     let compact = ui.server.request()?;
     assert!(!compact["messages"].to_string().contains("<reminder>"));
+    assert!(!compact["messages"].to_string().contains("COMPACT_MARKER"));
     ui.server.headers()?;
     ui.server.content("SUMMARY")?;
     ui.server.finish("stop")?;
     ui.wait(|s| s.contents().contains("Agent context compacted") && spinner(s).is_none())?;
     ui.app.write("/ask second\r")?;
     let next = ui.server.request()?;
+    let turns = next["messages"].as_array().unwrap();
+    assert_eq!(turns[turns.len() - 2], directory_reminder(&cwd));
     let messages = next["messages"].to_string();
+    assert!(!messages.contains("COMPACT_MARKER"));
     assert_eq!(messages.matches("BODY_review").count(), 1);
     assert_eq!(messages.matches("<available_skills>").count(), 1);
     ui.server.headers()?;
@@ -274,7 +301,9 @@ fn skills_empty_directory_stays_silent_and_normal_files_keep_previews() -> io::R
     let mut ui = Ui::start_in(home, server, &cwd)?;
     ui.app.write("/ask read\r")?;
     let first = ui.server.request()?;
-    assert!(!first["messages"].to_string().contains("<reminder>"));
+    assert_eq!(first["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(first["messages"][1], directory_reminder(&cwd));
+    assert_eq!(first["messages"][2]["content"], "read");
     ui.server.headers()?;
     ui.server.delta(json!({"role":"assistant","tool_calls":[{
         "index": 0, "id": "other", "type": "function",
@@ -283,6 +312,10 @@ fn skills_empty_directory_stays_silent_and_normal_files_keep_previews() -> io::R
     ui.server.finish("tool_calls")?;
     let next = ui.server.request()?;
     assert!(next["messages"].to_string().contains("unregistered"));
+    assert_eq!(
+        next["messages"].to_string().matches("<reminder>").count(),
+        1
+    );
     ui.server.headers()?;
     ui.server.content("ORDINARY_FILE")?;
     ui.server.finish("stop")?;
@@ -405,9 +438,14 @@ fn skills_directory_notices_skip_unchanged_globals_and_intermediate_reminders() 
     let request = ui.server.request()?;
     let messages = request["messages"].to_string();
     assert_eq!(messages.matches("<available_skills>").count(), 1);
-    assert!(messages.contains("one/two</working_dir>"));
+    let catalog = request["messages"][1]["content"].as_str().unwrap();
+    let shell = request["messages"][2]["content"].as_str().unwrap();
+    assert!(catalog.contains("one/two</working_dir>"));
+    assert!(shell.contains("one/two</working_dir>"));
     assert!(!messages.contains("Check review"));
-    assert!(messages.contains("Last shell command: cd two && false"));
+    assert!(shell.contains("<command>cd two &amp;&amp; false</command>"));
+    assert_eq!(messages.matches("<shell_command>").count(), 1);
+    assert!(!messages.contains("go()"));
     ui.server.headers()?;
     ui.server.content("READY_IN_TWO")?;
     ui.server.finish("stop")?;
@@ -437,7 +475,13 @@ fn disabled_skills_are_silent_at_start_after_cd_and_on_file_reads() -> io::Resul
     wait_for_skills_command(&ui, 1)?;
     ui.app.write("/ask read\r")?;
     let first = ui.server.request()?;
-    assert!(!first["messages"].to_string().contains("<reminder>"));
+    let messages = first["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    let shell = messages[1]["content"].as_str().unwrap();
+    assert!(shell.starts_with("<reminder>\n"));
+    assert!(shell.contains("<command>cd sub</command>"));
+    assert!(shell.contains("theseus-shell/sub</working_dir>"));
+    assert_eq!(messages[2]["content"], "read");
     ui.server.headers()?;
     ui.server.delta(json!({"role":"assistant","tool_calls":[{
         "index": 0, "id": "read", "type": "function",

@@ -18,6 +18,7 @@ use super::{
     config::Provider,
     messages,
     messages::{ChatResponse, TrajectoryMessage},
+    reminder::Reminder,
     spinner::Spinner,
     tools::tool_schemas,
 };
@@ -32,14 +33,20 @@ impl Agent {
     }
 
     pub(super) fn completion_messages(&self) -> Vec<messages::ChatMessage> {
+        let read_file = self.build_in_tools.iter().any(|t| t == "read_file");
         self.trajectory
             .iter()
             .enumerate()
             .filter_map(|(i, entry)| match entry {
-                TrajectoryMessage::Reminder { reminder } if self.skills.selected(i) => {
-                    Some(messages::ChatMessage::user(reminder.render(
-                        self.build_in_tools.iter().any(|t| t == "read_file"),
-                    )))
+                TrajectoryMessage::Reminder { reminder } => {
+                    let include = match reminder {
+                        // Shell context belongs to its original turn, independent of cwd.
+                        Reminder::WorkingDirectory { .. } | Reminder::ShellCommand { .. } => true,
+                        Reminder::SkillsCatalog { .. } | Reminder::Skill { .. } => {
+                            self.skills.selected(i)
+                        }
+                    };
+                    include.then(|| messages::ChatMessage::user(reminder.render(read_file)))
                 }
                 _ => entry.message().cloned(),
             })

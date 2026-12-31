@@ -1,11 +1,14 @@
 //! Skills are context records. Only the current directory's selection is projected into chat.
 mod discovery;
-use super::{Agent, AgentRunContext, SkillsSettings, messages::TrajectoryMessage};
+use super::{
+    Agent, AgentRunContext, SkillsSettings, messages::TrajectoryMessage, reminder::Reminder,
+};
 use crate::common::{
     cancellation::CancellationEvent,
     events::{BlockKind, EventSink},
 };
-use discovery::{Version, scan};
+pub(super) use discovery::Version;
+use discovery::scan;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -31,85 +34,7 @@ pub(crate) struct Skill {
     pub active: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Reminder {
-    SkillsCatalog {
-        working_dir: PathBuf,
-        entries: Vec<Entry>,
-    },
-    Skill {
-        working_dir: PathBuf,
-        name: String,
-        path: PathBuf,
-        file_version: Version,
-        instructions: String,
-    },
-}
-
-impl std::fmt::Debug for Reminder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::SkillsCatalog { .. } => "SkillsCatalog",
-            Self::Skill { .. } => "Skill",
-        })
-    }
-}
-
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-fn location(path: &Path) -> String {
-    escape(&path.to_string_lossy())
-}
-
-impl Entry {
-    fn render(&self) -> String {
-        format!(
-            "<skill><name>{}</name><description>{}</description><location>{}</location></skill>\n",
-            escape(&self.name),
-            escape(&self.description),
-            location(&self.path)
-        )
-    }
-}
-
 impl Reminder {
-    pub(super) fn render(&self, read_file: bool) -> String {
-        match self {
-            Self::SkillsCatalog {
-                working_dir,
-                entries,
-            } => {
-                let hint = if read_file {
-                    "When relevant, use read_file with path and start_line=1 to read SKILL.md. Continue in chunks if needed. Skip instructions already provided. Resolve references relative to the skill directory."
-                } else {
-                    "The user can activate a skill with /skills."
-                };
-                format!(
-                    "<reminder>\n<working_dir>{}</working_dir>\nAvailable skills for this directory. {hint}\n<available_skills>\n{}</available_skills>\n</reminder>",
-                    location(working_dir),
-                    entries.iter().map(Entry::render).collect::<String>()
-                )
-            }
-            Self::Skill {
-                working_dir,
-                name,
-                path,
-                instructions,
-                ..
-            } => format!(
-                "<reminder>\nThe user explicitly activated this skill for the current directory.\n<working_dir>{}</working_dir>\n<skill><name>{}</name><base_dir>{}</base_dir><instructions>{}</instructions></skill>\n</reminder>",
-                location(working_dir),
-                escape(name),
-                location(path.parent().unwrap_or(working_dir)),
-                escape(instructions)
-            ),
-        }
-    }
-
     fn matches(&self, cwd: &Path, skill: &Skill) -> bool {
         let Self::Skill {
             working_dir,
@@ -125,15 +50,6 @@ impl Reminder {
             && name == &skill.entry.name
             && path == &skill.entry.path
             && file_version == &skill.version
-    }
-}
-
-impl TrajectoryMessage {
-    fn reminder(&self) -> Option<&Reminder> {
-        match self {
-            Self::Reminder { reminder } => Some(reminder),
-            _ => None,
-        }
     }
 }
 

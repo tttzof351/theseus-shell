@@ -7,6 +7,7 @@ mod llm;
 mod loops;
 mod mcp;
 mod messages;
+mod reminder;
 pub(crate) mod skills;
 mod spinner;
 mod status;

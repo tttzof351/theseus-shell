@@ -29,7 +29,8 @@ Ask the agent to review your changes, or run `theseus -p 'Review my Rust changes
 Theseus silently includes the current catalog of names, descriptions and
 absolute paths in the model request.
 The model can use the existing `read_file` tool to read relevant instructions.
-If no skills are found, Theseus adds nothing to the request and stays silent.
+If no skills are found, Theseus skips the skill catalog and stays silent.
+The [working directory reminder](CONFIG.md#shell-context) still accompanies each prompt.
 
 To include the full instructions yourself, type `/skills`, search by name or
 description and press **Enter**. **Esc** or **Ctrl+C** cancels. The picker

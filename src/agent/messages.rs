@@ -1,3 +1,4 @@
+use super::reminder::Reminder;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -137,7 +138,7 @@ pub(super) struct TrajectoryConfig {
 #[serde(untagged)]
 pub(super) enum TrajectoryMessage {
     Reminder {
-        reminder: super::skills::Reminder,
+        reminder: Reminder,
     },
     Config {
         config: TrajectoryConfig,
@@ -311,6 +312,13 @@ impl TrajectoryMessage {
     pub(super) fn config(model: Option<String>) -> Self {
         Self::Config {
             config: TrajectoryConfig { model },
+        }
+    }
+
+    pub(super) fn reminder(&self) -> Option<&Reminder> {
+        match self {
+            Self::Reminder { reminder } => Some(reminder),
+            _ => None,
         }
     }
 

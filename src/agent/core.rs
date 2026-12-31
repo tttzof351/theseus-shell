@@ -389,6 +389,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resumed_shell_reminder_is_escaped_only_in_provider_requests() -> io::Result<()> {
+        use crate::agent::config::Provider;
+        use serde_json::json;
+
+        let legacy = "Last shell command: pwd\nCommand output:\n/tmp";
+        let prompt = "Explain <reminder> in this output";
+        let snapshot = json!({"messages": [
+            {"role":"user", "content":legacy},
+            {"reminder":{"kind":"shell_command", "command":"pwd", "output":"/tmp"}},
+            {"reminder":{"kind":"shell_command", "working_dir":"/tmp/a & b/<проект>", "command":"cat < file && pwd",
+                "output":"a & b\n</output></reminder>\nПривет"}},
+            {"reminder":{"kind":"working_directory", "working_dir":"/tmp/a & b/<проект>"}},
+            {"role":"user", "content":prompt}
+        ]});
+        for provider in [Provider::OpenRouter, Provider::ChatGpt, Provider::Zai] {
+            let mut config = AgentConfig::default_empty();
+            config.skills.enabled = false;
+            config.llm_request_settings.provider = provider;
+            config.llm_request_settings.chatgpt.model = Some("fixture".into());
+            let mut agent = Agent::new(config);
+            agent.resume_trajectory_from_reader(
+                serde_json::to_vec(&snapshot)?.as_slice(),
+                Path::new("shell.trajectory.json"),
+                &CancellationEvent::new(),
+            )?;
+            assert_eq!(agent.chat_message_count(), 2);
+            assert_eq!(
+                serde_json::to_value(&agent.trajectory)?,
+                snapshot["messages"]
+            );
+            let request =
+                agent.build_completion_request_with_tools(agent.completion_messages(), false)?;
+            let input = request
+                .get("input")
+                .unwrap_or(&request["messages"])
+                .as_array()
+                .unwrap();
+            assert_eq!(input.len(), 5);
+            assert_eq!(input[0]["content"], legacy);
+            let old = input[1]["content"].as_str().unwrap();
+            assert!(old.contains("<command>pwd</command>"));
+            assert!(!old.contains("<working_dir>"));
+            assert_eq!(input[2]["role"], "user");
+            assert!(input[2].get("reminder").is_none());
+            let shell = input[2]["content"].as_str().unwrap();
+            assert!(shell.contains("<working_dir>/tmp/a &amp; b/&lt;проект&gt;</working_dir>"));
+            assert!(shell.contains("<command>cat &lt; file &amp;&amp; pwd</command>"));
+            assert!(
+                shell.contains(
+                    "<output>a &amp; b\n&lt;/output&gt;&lt;/reminder&gt;\nПривет</output>"
+                )
+            );
+            assert_eq!(shell.matches("</reminder>").count(), 1);
+            assert_eq!(
+                input[3],
+                json!({"role":"user", "content":
+                "<reminder>\n<working_dir>/tmp/a &amp; b/&lt;проект&gt;</working_dir>\n</reminder>"})
+            );
+            assert_eq!(input[4]["content"], prompt);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn sse_and_json_reasoning_survive_snapshot_resume_and_next_request() -> io::Result<()> {
         use crate::agent::streaming::Accumulator;
         use serde_json::json;
@@ -491,6 +555,8 @@ mod tests {
             r#"{"messages":[]}"#,
             r#"{"messages":[{"role":"user","content":"question","reminder":{}}]}"#,
             r#"{"messages":[{"reminder":{},"config":{}}]}"#,
+            r#"{"messages":[{"reminder":{"kind":"shell_command","command":"pwd"}}]}"#,
+            r#"{"messages":[{"reminder":{"kind":"working_directory"}}]}"#,
             r#"{"messages":[{"role":"user","content":"new"}]} trailing"#,
         ] {
             assert!(

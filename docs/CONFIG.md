@@ -43,6 +43,18 @@ Theseus creates the default file on first use. If you explicitly select a
 missing or invalid file, it exits with code 2 and reports the error on stderr.
 It never falls back to the default config. Keep files with credentials out of Git.
 
+## Shell context
+
+Before each user prompt, including `-p`, Theseus adds a `<reminder>` with the
+current working directory. If you ran a shell command, the same reminder
+includes the last command and up to 32 KiB of its output. After `cd`, the
+path points to the new directory. This works even with Skills disabled.
+The reminder stays with that turn in the saved session. `/resume` restores it
+and `/compact` omits it from the summary and recent questions.
+
+Older sessions still load. Earlier versions of Theseus may be unable to
+resume sessions that contain working directory or shell command reminders.
+
 ## Agent Skills
 
 By default, the model receives skill names, descriptions and absolute paths

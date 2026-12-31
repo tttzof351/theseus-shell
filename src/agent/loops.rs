@@ -1,10 +1,11 @@
-use std::{io, io::Write};
+use std::{io, io::Write, path::Path};
 
 use super::{
     Agent,
     completion_output::RunResult,
     core::{AgentRunContext, ensure_trailing_newline},
-    messages::{ChatMessage, ToolCall},
+    messages::{ChatMessage, ToolCall, TrajectoryMessage},
+    reminder::Reminder,
     tools::{ToolAttachment, ToolOutput, execute_tool_call},
 };
 use crate::{
@@ -54,17 +55,22 @@ impl Agent {
             return Ok(error.into());
         }
 
+        let working_dir =
+            std::path::absolute(context.working_dir.as_deref().unwrap_or(Path::new(".")))?;
         self.prepare_skills(&mut context)?;
-        let mut reported_skills = std::collections::HashSet::new();
-        if let Some(shell_command) = context.last_shell_command.as_ref() {
-            self.push_message(ChatMessage::user(format!(
-                "Last shell command: {}\nCommand output:\n{}",
-                shell_command.command, shell_command.output
-            )));
-        }
+        let reminder = match context.last_shell_command.take() {
+            Some(shell) => Reminder::ShellCommand {
+                working_dir: Some(working_dir),
+                command: shell.command,
+                output: shell.output,
+            },
+            None => Reminder::WorkingDirectory { working_dir },
+        };
+        self.push_trajectory_message(TrajectoryMessage::Reminder { reminder });
         self.push_message(ChatMessage::user(prompt.to_string()));
         self.write_trajectory();
 
+        let mut reported_skills = std::collections::HashSet::new();
         for _ in 0..self.max_agent_turns {
             let completion = match self.request_completion(&context.cancellation) {
                 Ok(message) => message,
@@ -241,7 +247,7 @@ mod tests {
     use super::*;
     use crate::agent::{
         AgentConfig,
-        messages::{ChatUsage, MessageContent, TrajectoryMessage},
+        messages::{ChatUsage, MessageContent},
     };
     use std::{
         io::{Read, Write},
