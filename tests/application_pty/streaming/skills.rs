@@ -84,6 +84,13 @@ fn wait_for_skills_command(ui: &Ui, count: usize) -> io::Result<()> {
 #[test]
 fn skills_picker_activates_once_and_reads_publish_one_notice_across_resize() -> io::Result<()> {
     let (home, cwd, server) = fixture()?;
+    let path = cwd.join(".agents/skills/review/SKILL.md");
+    let description =
+        "Check review comments for missing tests and edge cases before merging the pull request.";
+    fs::write(
+        &path,
+        fs::read_to_string(&path)?.replace("Check review", description),
+    )?;
     let mut ui = Ui::start_in(home, server, &cwd)?;
     ui.wait(|s| s.contents().contains("◆ Skills available: review, release") && !s.hide_cursor())?;
     ui.xterm_checkpoint("startup");
@@ -91,9 +98,34 @@ fn skills_picker_activates_once_and_reads_publish_one_notice_across_resize() -> 
     ui.wait(|s| s.contents().contains("SHELL_MARKER"))?;
     ui.app.write("/skills\r")?;
     ui.wait(|s| {
-        s.contents().contains("review [project]") && s.contents().contains("release [global]")
+        s.contents()
+            .contains("> review [project]\n    Check review comments")
+            && s.contents()
+                .contains("    pull request.\n  release [global]\n    Check release\nEnter: select")
     })?;
     ui.xterm_checkpoint("picker");
+    ui.app.write("missing")?;
+    ui.wait(|s| {
+        let text = s.contents();
+        text.contains("Search: missing")
+            && text.contains("    pull request.\nEnter: select")
+            && !text.contains("release [global]")
+            && text.matches("Enter: select").count() == 1
+    })?;
+    ui.xterm_checkpoint("filtered");
+    ui.app.write("xyz")?;
+    ui.wait(|s| {
+        let text = s
+            .contents()
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        text.contains("Search: missingxyz\n  No matches\nEnter: select")
+            && !text.contains("review [project]")
+            && text.matches("Enter: select").count() == 1
+    })?;
+    ui.xterm_checkpoint("empty");
     ui.app.write("\x03")?;
     ui.wait(|s| !s.contents().contains("Available skills") && !s.hide_cursor())?;
     ui.app.write("/skills\r")?;

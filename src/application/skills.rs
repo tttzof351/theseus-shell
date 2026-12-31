@@ -72,8 +72,10 @@ impl Application {
         if let Interaction::Editor(editor) = &self.interaction {
             self.saved_picker_draft = Some(editor.clone());
         }
-        self.interaction =
-            Interaction::Skills(PickerState::new("Available skills", items, true), skills);
+        self.interaction = Interaction::Skills(
+            PickerState::new("Available skills", items, true).with_wrapped_details(),
+            skills,
+        );
     }
 
     pub(super) fn finish_skill_picker(&mut self, outcome: PickerOutcome) -> io::Result<bool> {

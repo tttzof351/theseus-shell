@@ -1,7 +1,7 @@
-//! Searchable selection lists used by configuration and resume.
+//! Searchable selection lists used by configuration, skills and resume.
 
 use super::ansi::{char_len, is_plain_text_key};
-use crate::terminal_renderer::{RenderLine, VirtualCursor};
+use crate::terminal_renderer::{CellStyle, RenderLine, VirtualCursor, display_width};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Debug, Clone)]
@@ -19,7 +19,8 @@ pub(super) struct PickerState {
     pub(super) filtered: Vec<usize>,
     pub(super) selected: usize,
     pub(super) searchable: bool,
-    pub(super) viewport_rows: usize,
+    page_size: usize,
+    wrap_details: bool,
 }
 
 impl PickerState {
@@ -32,8 +33,14 @@ impl PickerState {
             filtered,
             selected: 0,
             searchable,
-            viewport_rows: 10,
+            page_size: 10,
+            wrap_details: false,
         }
+    }
+
+    pub(super) fn with_wrapped_details(mut self) -> Self {
+        self.wrap_details = true;
+        self
     }
 
     pub(super) fn with_selected_id(mut self, id: Option<&str>) -> Self {
@@ -94,8 +101,8 @@ impl PickerState {
         match key.code {
             KeyCode::Up => self.move_by(-1),
             KeyCode::Down => self.move_by(1),
-            KeyCode::PageUp => self.move_by(-(self.viewport_rows as isize)),
-            KeyCode::PageDown => self.move_by(self.viewport_rows as isize),
+            KeyCode::PageUp => self.move_by(-(self.page_size as isize)),
+            KeyCode::PageDown => self.move_by(self.page_size as isize),
             KeyCode::Home => self.selected = 0,
             KeyCode::End => self.selected = self.filtered.len().saturating_sub(1),
             KeyCode::Enter => {
@@ -129,18 +136,27 @@ impl PickerState {
                 truncate_for_width(&self.query, width.saturating_sub(char_len("Search: "))),
             ));
         }
-        let row_capacity = viewport_rows.max(1).min(self.items.len().max(1));
-        self.viewport_rows = row_capacity;
-        let mut rendered_rows = 0;
+        let capacity = viewport_rows.max(1);
         if self.filtered.is_empty() {
             lines.push(RenderLine::plain("  No matches"));
-            rendered_rows = 1;
+        } else if self.wrap_details {
+            self.render_wrapped_items(&mut lines, capacity, width);
+            if self.page_size < self.filtered.len() {
+                let title = format!(
+                    "{} ({}/{})",
+                    self.title,
+                    self.selected + 1,
+                    self.filtered.len()
+                );
+                lines[0] = RenderLine::plain(truncate_for_width(&title, width));
+            }
         } else {
-            let rows = row_capacity.min(self.filtered.len());
+            let rows = capacity.min(self.filtered.len());
+            self.page_size = rows;
             let top = self
                 .selected
                 .saturating_sub(rows / 2)
-                .min(self.filtered.len().saturating_sub(rows));
+                .min(self.filtered.len() - rows);
             for position in top..top + rows {
                 let item = &self.items[self.filtered[position]];
                 let marker = if position == self.selected {
@@ -157,13 +173,8 @@ impl PickerState {
                     &format!("{marker}{}{detail}", item.label),
                     width,
                 )));
-                rendered_rows += 1;
             }
         }
-        lines.extend(
-            std::iter::repeat_with(|| RenderLine::plain(""))
-                .take(row_capacity.saturating_sub(rendered_rows)),
-        );
         lines.push(RenderLine::plain("Enter: select · Esc/Ctrl+C: cancel"));
         // The virtual cursor doubles as the viewport anchor. Keep it on the
         // last picker row so a picker opened near the bottom of a long
@@ -175,21 +186,102 @@ impl PickerState {
         };
         (lines, cursor, false)
     }
+
+    fn render_wrapped_items(&mut self, lines: &mut Vec<RenderLine>, capacity: usize, width: usize) {
+        // Lay out the selection first, then fill the space around it with
+        // neighbours. Never leave a neighbour's label without its description.
+        let selected =
+            self.items[self.filtered[self.selected]].wrapped_lines(true, width, capacity);
+        let mut remaining = capacity - selected.len();
+        let mut above = Vec::new();
+        let mut below = Vec::new();
+        let mut top = self.selected;
+        let mut end = self.selected + 1;
+        while remaining >= 2 && (top > 0 || end < self.filtered.len()) {
+            let (position, side) =
+                if end == self.filtered.len() || (top > 0 && above.len() <= below.len()) {
+                    top -= 1;
+                    (top, &mut above)
+                } else {
+                    end += 1;
+                    (end - 1, &mut below)
+                };
+            let item = &self.items[self.filtered[position]];
+            // One label and up to two preview lines for unselected items.
+            let block = item.wrapped_lines(false, width, remaining.min(3));
+            remaining -= block.len();
+            side.push(block);
+        }
+        self.page_size = end - top;
+        lines.extend(above.into_iter().rev().flatten());
+        lines.extend(selected);
+        lines.extend(below.into_iter().flatten());
+    }
+}
+
+impl PickerItem {
+    fn wrapped_lines(&self, selected: bool, width: usize, rows: usize) -> Vec<RenderLine> {
+        let marker = if selected { "> " } else { "  " };
+        let mut lines = vec![RenderLine::plain(truncate_for_width(
+            &format!("{marker}{}", self.label),
+            width,
+        ))];
+        const INDENT: &str = "    ";
+        let columns = width.saturating_sub(INDENT.len());
+        let mut rest = self.detail.trim();
+        while !rest.is_empty() && lines.len() < rows && columns >= 2 {
+            let text = if lines.len() + 1 == rows {
+                truncate_for_width(rest, columns)
+            } else {
+                let (text, tail) = split_line(rest, columns);
+                rest = tail.trim_start();
+                text.to_owned()
+            };
+            let mut line = RenderLine::plain(format!("{INDENT}{text}"));
+            if !selected {
+                line.style_range(
+                    0,
+                    char_len(&line.text),
+                    CellStyle {
+                        dim: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            lines.push(line);
+        }
+        lines
+    }
+}
+
+fn split_line(text: &str, columns: usize) -> (&str, &str) {
+    let end = fitting_prefix(text, columns);
+    if end == text.len() || text[end..].starts_with(' ') {
+        return text.split_at(end);
+    }
+    // Break inside a word only when the word itself exceeds the row width.
+    text.split_at(text[..end].rfind(' ').unwrap_or(end))
+}
+
+fn fitting_prefix(text: &str, mut columns: usize) -> usize {
+    for (index, ch) in text.char_indices() {
+        let width = display_width(ch);
+        if width > columns {
+            return index;
+        }
+        columns -= width;
+    }
+    text.len()
 }
 
 pub(super) fn truncate_for_width(text: &str, width: usize) -> String {
-    if char_len(text) <= width {
+    if fitting_prefix(text, width) == text.len() {
         return text.to_string();
     }
-    match width {
-        0 => String::new(),
-        1..=3 => ".".repeat(width),
-        _ => {
-            let mut truncated = text.chars().take(width - 3).collect::<String>();
-            truncated.push_str("...");
-            truncated
-        }
+    if width <= 3 {
+        return ".".repeat(width);
     }
+    format!("{}...", &text[..fitting_prefix(text, width - 3)])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +295,53 @@ pub(super) enum PickerOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_details_reflow_at_word_and_terminal_cell_boundaries() {
+        let item = PickerItem {
+            id: "one".into(),
+            label: "One".into(),
+            detail: "Привет 界界界界 тест".into(),
+        };
+        let lines = item.wrapped_lines(true, 10, 8);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["> One", "    Привет", "    界界界", "    界", "    тест"]
+        );
+        assert_eq!(item.wrapped_lines(true, 40, 8).len(), 2);
+        let clipped = item.wrapped_lines(true, 10, 3);
+        assert_eq!(clipped[2].text, "    界...");
+    }
+
+    #[test]
+    fn wrapped_picker_pages_by_visible_items_and_keeps_selection_on_resize() {
+        let items = (0..12)
+            .map(|i| PickerItem {
+                id: i.to_string(),
+                label: format!("Skill {i}"),
+                detail: "A short description".into(),
+            })
+            .collect();
+        let mut picker = PickerState::new("Skills", items, true).with_wrapped_details();
+        let (lines, ..) = picker.render_lines(8, 40);
+        assert_eq!(lines[0].text, "Skills (1/12)");
+        picker.handle_key(KeyCode::PageDown.into());
+        assert_eq!(picker.selected, 4);
+        let (lines, ..) = picker.render_lines(3, 16);
+        assert_eq!(lines[2].text, "> Skill 4");
+        assert_eq!(lines[3].text, "    A short");
+        assert_eq!(lines[4].text, "    description");
+        picker.handle_key(KeyCode::End.into());
+        let (lines, ..) = picker.render_lines(8, 40);
+        assert_eq!(lines[8].text, "> Skill 11");
+        assert_eq!(
+            picker.handle_key(KeyCode::Enter.into()),
+            PickerOutcome::Submit("11".into())
+        );
+    }
 
     #[test]
     fn picker_anchors_viewport_after_its_last_row() {

@@ -19,8 +19,18 @@ export const scenarios = {
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
     picker: {
-      screenContains: ['Available skills', 'review [project]', 'release [global]'],
+      screenContains: ['Available skills', '> review [project]\n    Check review comments', '    pull request.\n  release [global]'],
       spinner: false,
+    },
+    filtered: {
+      screenContains: ['Search: missing\n> review [project]', '    pull request.\nEnter: select'],
+      normalOnce: ['Enter: select'],
+      screenExcludes: ['release [global]'],
+    },
+    empty: {
+      screenContains: ['Search: missingxyz\n  No matches', 'Enter: select'],
+      screenExcludes: ['review [project]', 'pull request.'],
+      normalOnce: ['Enter: select'],
     },
     final: {
       normalOnce: [...skillNotices, 'REVIEW_DONE', 'SKILLS_FINISHED'],
