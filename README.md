@@ -32,4 +32,3 @@ the command and its output, so you don’t need to paste the error message.
 - [MCP servers](docs/MCP.md)
 - [Build from source](docs/BUILD.md)
 - [Development guidelines](docs/GUIDELINES.md) — tests and releases
-- [Project motivation](docs/MOTIVATION.md)
