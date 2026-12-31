@@ -11,8 +11,8 @@ npm --prefix tests/xterm ci --ignore-scripts --no-audit --no-fund
 npm --prefix tests/xterm test
 ```
 
-The command runs the real HTTP/SSE → application → PTY integration scenarios in
-`tests/application_pty/streaming/`, connected by `streaming.rs`. Selected scenarios export their actual output
+The command runs shell completion tests in `tests/application_pty/completion.rs`
+and the HTTP/SSE tests in `tests/application_pty/streaming/`. Selected scenarios export their actual output
 bytes, resize boundaries and named checkpoints into a fresh `target/xterm/run-*`
 directory. Checkpoints use the exact bytes inspected by the Rust wait condition;
 completion checks must also wait for native history publication, since a hidden
@@ -22,8 +22,11 @@ dependencies are pinned in `package-lock.json`; no browser or native Node PTY ad
 is required. The HTTP provider is a local fixture and uses no API keys or external
 LLM service.
 
-Eleven traces cover the following scenarios.
+The traces cover the following scenarios.
 
+- Tab completion, cancellation, menu selection and a personal specification
+- path completion through command execution, including escaped spaces, Cyrillic
+  menu filtering and cursor placement after emoji and CJK characters
 - two agent subshell calls followed by a user command with the original shell state
 - masked Fireworks AI key entry, model selection, status and switching back to OpenRouter
 - provider menus, cancelling Z.ai setup and confirming the current OpenRouter model

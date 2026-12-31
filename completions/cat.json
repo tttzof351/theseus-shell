@@ -1,0 +1,9 @@
+{
+  "name": "cat",
+  "options": [
+    { "name": "-n", "description": "Number lines" },
+    { "name": "-b", "description": "Number nonempty lines" },
+    { "name": "-s", "description": "Collapse repeated blank lines" }
+  ],
+  "args": { "template": "filepaths", "isVariadic": true }
+}

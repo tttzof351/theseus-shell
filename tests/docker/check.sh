@@ -8,7 +8,7 @@ docker build -t "$image" --build-arg "RUST_VERSION=${rust_version:?missing rust-
 
 # Include local edits while isolating Linux build output and npm ci from the host.
 mkdir -p target/xterm
-COPYFILE_DISABLE=1 tar --no-xattrs --exclude=tests/xterm/node_modules -cf - Cargo.toml Cargo.lock src tests |
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude=tests/xterm/node_modules -cf - Cargo.toml Cargo.lock completions src tests |
     docker run --rm -i \
         --mount "type=bind,source=$PWD/target/xterm,target=/work/theseus-shell/target/xterm" \
         "$image" bash -ec '

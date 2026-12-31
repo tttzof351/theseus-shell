@@ -12,6 +12,67 @@ const tablePreview = i => ({
 const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
 
 export const scenarios = {
+  'completion-paths': {
+    menu: {
+      cursorAfter: 'tester theseus-shell> cat Мои\\ документы/',
+      cyan: ['> Мои документы/Второй файл.txt'],
+      screenContains: ['  Мои документы/Первый файл.txt'],
+      historyExcludes: ['Мои документы/'],
+    },
+    filtered: {
+      cursorAfter: 'tester theseus-shell> cat Мои\\ документы/П',
+      cyan: ['> Мои документы/Первый файл.txt'],
+      normalExcludes: ['Второй файл.txt'],
+      historyExcludes: ['Мои документы/'],
+    },
+    accepted: {
+      cursorAfter: 'tester theseus-shell> cat Мои\\ документы/Первый\\ файл.txt',
+      normalExcludes: ['Мои документы/'],
+    },
+    emoji: {
+      cursorAfter: 'tester theseus-shell> cat 📁\\ Projects/',
+      screenContains: ['FIRST_OK'],
+    },
+    wide: { cursorAfter: 'tester theseus-shell> cat 📁\\ Projects/测试目录/資料\\ 1.txt' },
+    done: {
+      cursorAfter: 'tester theseus-shell> ',
+      normalOnce: ['FIRST_OK', 'WIDE_OK'],
+      normalExcludes: ['Мои документы/', 'SECOND_OK'],
+    },
+  },
+  'completion-filter': {
+    direct: { cursorAfter: 'tester theseus-shell> ls drafts/' },
+    filtered: {
+      cursorAfter: 'tester theseus-shell> ls dr',
+      cyan: ['> drafts/'],
+      normalExcludes: ['> docs/'],
+    },
+    accepted: {
+      cursorAfter: 'tester theseus-shell> ls drafts/',
+      normalExcludes: ['> docs/', '> drafts/'],
+    },
+    nested: { cursorAfter: 'tester theseus-shell> ls drafts/nested/' },
+  },
+  completion: {
+    menu: {
+      cursorAfter: 'tester theseus-shell> git che',
+      cyan: ['> checkout'],
+      screenContains: ['cherry-pick'],
+      historyExcludes: ['Switch branches', 'cherry-pick'],
+    },
+    cancelled: {
+      cursorAfter: 'tester theseus-shell> git che',
+      normalExcludes: ['Switch branches', 'cherry-pick'],
+    },
+    accepted: {
+      cursorAfter: 'tester theseus-shell> git cherry-pick',
+      normalExcludes: ['Switch branches'],
+    },
+    custom: {
+      cursorAfter: 'tester theseus-shell> cargo custom-build',
+      normalExcludes: ['Switch branches', '> cherry-pick'],
+    },
+  },
   fireworks: {
     masked: {
       screenContains: ['Fireworks AI API key: ****'],

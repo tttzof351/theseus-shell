@@ -79,6 +79,13 @@ impl Application {
             &mut active_lines,
             &self.config.shell_settings.shell_highlight,
         );
+        if let Interaction::Editor(editor) = &self.interaction {
+            let rows = terminal_size
+                .height
+                .saturating_sub(active_lines.len() + 1)
+                .min(self.config.shell_settings.completion.max_visible_items);
+            editor.append_completions(&mut active_lines, terminal_size.width, rows);
+        }
         for line in &active_lines {
             self.screen_cache.push_render_line(line);
         }

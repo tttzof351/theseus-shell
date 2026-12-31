@@ -69,6 +69,67 @@ and `/compact` omits it from the summary and recent questions.
 Older sessions still load. Earlier versions of Theseus may be unable to
 resume sessions that contain working directory or shell command reminders.
 
+## Tab completion
+
+Press **Tab** to insert a unique match. For multiple matches, Theseus inserts
+the common prefix and opens a menu. Type to narrow the list. When only one
+match remains, **Tab** or **Shift+Tab** inserts it and closes the menu.
+With several matches, use **Tab** or **↓** to move forward and **Shift+Tab**
+or **↑** to move back. **Enter** accepts
+the highlighted item. Press **Enter** again to run the command. **Esc** restores
+the original word and cursor.
+
+Try `git che`, `git checkout feat`, `cargo bu`, `cd /us` or `/sta` followed by
+**Tab**. Command lookup follows the shell’s current `PATH`. Bash and Zsh also
+supply alias and function names. In `/ask`, Tab only completes paths.
+
+These defaults also apply to older configs and files selected with `--config`.
+
+```jsonc
+{
+  "shell_settings": {
+    "completion": {
+      "enabled": true,
+      "builtin_specs": true,
+      "spec_dirs": ["~/.theseus/completions"],
+      "max_visible_items": 8
+    }
+  }
+}
+```
+
+Set `enabled` to `false` to disable completion or `builtin_specs` to `false` to
+skip [embedded descriptions](../completions/). The directories in `spec_dirs`
+are searched in order. Use absolute paths or paths starting with `~/`.
+The first matching JSON file replaces the entire embedded description.
+Changes are picked up on the next lookup. Invalid files produce a diagnostic
+and Theseus falls back to the embedded description or ordinary path completion.
+
+For example, save this as `~/.theseus/completions/deploy.json` and try
+`deploy --env st` followed by **Tab**.
+
+```json
+{
+  "name": "deploy",
+  "options": [
+    {
+      "name": ["-e", "--env"],
+      "description": "Deployment environment",
+      "args": { "suggestions": ["staging", "production"] }
+    }
+  ],
+  "args": { "template": "folders" }
+}
+```
+
+The filename must match the command. Use `subcommands` for nested commands and
+`options` for flags. Each can have a `name`, a `description` and `args`.
+An argument can offer string `suggestions`, a `template` (`folders` or
+`filepaths`), or `"source": "git.localBranches"`. See the [Git example](../completions/git.json).
+For positional arguments, use an array and set `isVariadic` on the last entry
+to repeat it. Theseus reads JSON data only. Fig TypeScript modules, scripts
+and custom JavaScript generators are unsupported.
+
 ## Agent Skills
 
 By default, the model receives skill names, descriptions and absolute paths

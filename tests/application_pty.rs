@@ -22,6 +22,9 @@ mod xterm;
 #[path = "application_pty/shell.rs"]
 mod shell;
 
+#[path = "application_pty/completion.rs"]
+mod completion;
+
 #[path = "application_pty/editor.rs"]
 mod editor;
 

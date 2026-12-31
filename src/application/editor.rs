@@ -11,9 +11,8 @@ use crate::{
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
 mod buffer;
-mod completion;
+pub(super) mod completion;
 use buffer::EditorBuffer;
-use completion::CompletionCycle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ApiKeyKind {
@@ -77,7 +76,7 @@ pub(super) struct UnifiedEditor {
     pub(super) history_position: Option<usize>,
     pub(super) history_draft: String,
     pub(super) recalled_mode: Option<HistoryMode>,
-    pub(super) completion: Option<CompletionCycle>,
+    pub(super) completion: Option<Box<completion::Menu>>,
 }
 
 impl UnifiedEditor {
@@ -332,11 +331,6 @@ impl UnifiedEditor {
             KeyCode::End => {
                 self.buffer.move_end();
             }
-            KeyCode::Tab if !matches!(self.mode, EditorMode::ApiKey(_)) => {
-                self.advance_completion();
-                return EditorOutcome::Changed;
-            }
-            KeyCode::Tab => return EditorOutcome::Unchanged,
             KeyCode::Char(ch) if is_plain_text_key(key) && !ch.is_control() => {
                 self.prepare_edit();
                 self.buffer.insert_char(ch);

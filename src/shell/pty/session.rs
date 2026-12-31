@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use crate::shell::command_routing::ShellCommands;
 use portable_pty::{Child, CommandBuilder, MasterPty, native_pty_system};
 
 use super::output::{LegacyOutput, PtyOutput};
@@ -30,6 +31,16 @@ use protocol::{
     strip_ready_marker,
 };
 
+// Piggyback on startup and the existing post-command cwd query. No user
+// input, environment dump or extra round trip on Tab. NUL separates fields.
+const SHELL_SNAPSHOT: &str = r#"command pwd
+command printf '\000%s\000' "${PATH-}"
+if [ -n "${BASH_VERSION-}" ]; then
+  builtin compgen -A alias -A function -A builtin 2>/dev/null || :
+elif [ -n "${ZSH_VERSION-}" ]; then
+  builtin print -rl -- ${(k)aliases} ${(k)functions} ${(k)builtins} 2>/dev/null || :
+fi"#;
+
 const POST_SENTINEL_DRAIN_TIMEOUT: Duration = Duration::from_millis(25);
 const STREAM_HOLD_BACK_BYTES: usize = 512;
 
@@ -42,6 +53,7 @@ pub struct PersistentShellConfig {
 
 pub struct PersistentShellSession {
     nonce: String,
+    pub(crate) commands: ShellCommands,
     uses_zsh_protocol: bool,
     child: Box<dyn Child + Send + Sync>,
     master: Box<dyn MasterPty + Send>,
@@ -118,6 +130,7 @@ impl PersistentShellSession {
 
         let mut session = Self {
             nonce: new_nonce(),
+            commands: Default::default(),
             uses_zsh_protocol,
             child,
             master: pair.master,
@@ -177,17 +190,30 @@ impl PersistentShellSession {
     }
 
     pub fn current_working_dir(&mut self) -> io::Result<PathBuf> {
-        let output = self.run_internal_command("pwd")?;
-        let cwd = output
-            .transcript_lossy()
-            .trim_end_matches(['\r', '\n'])
-            .to_string();
+        let output = self.run_internal_command(SHELL_SNAPSHOT)?;
+        self.update_snapshot(&output.transcript)
+    }
 
-        if cwd.is_empty() {
-            return Err(io::Error::other("persistent shell returned empty cwd"));
+    fn update_snapshot(&mut self, bytes: &[u8]) -> io::Result<PathBuf> {
+        let invalid = || io::Error::other("persistent shell returned an invalid snapshot");
+        let mut fields = bytes.split(|b| *b == 0);
+        let cwd = std::str::from_utf8(fields.next().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?
+            .trim_end_matches(['\r', '\n']);
+        let path = fields.next().ok_or_else(invalid)?;
+        let names = fields.next().ok_or_else(invalid)?;
+        if !PathBuf::from(cwd).is_absolute() {
+            return Err(invalid());
         }
-
-        Ok(PathBuf::from(cwd))
+        self.commands.path = String::from_utf8_lossy(path).as_ref().into();
+        self.commands.names = ShellCommands::default().names;
+        self.commands.names.extend(
+            String::from_utf8_lossy(names)
+                .lines()
+                .filter(|s| !s.is_empty() && !s.contains(char::is_control))
+                .map(String::from),
+        );
+        Ok(cwd.into())
     }
 
     fn ensure_shell_is_running(&mut self) -> io::Result<()> {
@@ -227,11 +253,11 @@ impl PersistentShellSession {
         // reset a caught signal to its default disposition, so Ctrl+C still
         // stops them while the shell can report their exit status. Zsh uses
         // an `always` block instead.
-        let payload = self.command_payload(
+        let payload = self.command_payload(&format!(
             "stty -echo 2>/dev/null || true\n\
-             if [ -n \"${BASH_VERSION-}\" ]; then\n\
+             if [ -n \"${{BASH_VERSION-}}\" ]; then\n\
                if [ -z \"$(trap -p INT)\" ]; then trap ':' INT; fi\n\
-             elif [ -z \"${ZSH_VERSION-}\" ]; then\n\
+             elif [ -z \"${{ZSH_VERSION-}}\" ]; then\n\
                trap ':' INT\n\
              fi\n\
              bind 'set enable-bracketed-paste off' 2>/dev/null || true\n\
@@ -239,10 +265,11 @@ impl PersistentShellSession {
              PROMPT=''\n\
              RPROMPT=''\n\
              PS1=''\n\
-             PS2=''",
-        );
+             PS2=''\n{SHELL_SNAPSHOT}",
+        ));
         self.write_to_shell(payload.as_bytes())?;
-        let _ = self.read_until_sentinel(false, None)?;
+        let completed = self.read_until_sentinel(false, None)?;
+        let _ = self.update_snapshot(&completed.transcript);
         self.drain_pending_output();
 
         Ok(())

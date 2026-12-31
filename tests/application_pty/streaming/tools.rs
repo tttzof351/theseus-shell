@@ -254,7 +254,7 @@ fn sse_shell_leases_stdin_and_real_vim_return_to_streaming_without_replay() -> i
         file.display()
     ))?;
     ui.wait(|screen| screen.alternate_screen() && screen.contents().contains("sse-vim.txt"))?;
-    ui.app.write("iVIM_SSE_TEXT")?;
+    ui.app.write("i\tVIM_SSE_TEXT")?;
     ui.wait(|screen| screen.contents().contains("VIM_SSE_TEXT"))?;
     ui.xterm_checkpoint("vim-edit");
     ui.resize(18, 90)?;
@@ -266,7 +266,7 @@ fn sse_shell_leases_stdin_and_real_vim_return_to_streaming_without_replay() -> i
                 .nth(screen.cursor_position().0 as usize)
                 .is_some_and(|row| row.trim_end().ends_with('>'))
     })?;
-    assert_eq!(fs::read_to_string(file)?, "VIM_SSE_TEXT_RESIZED\n");
+    assert_eq!(fs::read_to_string(file)?, "\tVIM_SSE_TEXT_RESIZED\n");
     ui.xterm_checkpoint("after-vim");
     ui.app.write("printf 'AFTER_%s\\n' VIM\r")?;
     ui.wait(|screen| {

@@ -95,7 +95,28 @@ pub struct ImageInputSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSettings {
+    pub completion: CompletionSettings,
     pub shell_highlight: ShellHighlightPalette,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompletionSettings {
+    pub enabled: bool,
+    pub builtin_specs: bool,
+    pub spec_dirs: Vec<std::path::PathBuf>,
+    pub max_visible_items: usize,
+}
+
+impl Default for CompletionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            builtin_specs: true,
+            spec_dirs: vec!["~/.theseus/completions".into()],
+            max_visible_items: 8,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -273,6 +294,7 @@ impl AgentConfig {
 impl Default for ShellSettings {
     fn default() -> Self {
         Self {
+            completion: CompletionSettings::default(),
             shell_highlight: default_shell_highlight_palette(),
         }
     }
@@ -1418,6 +1440,42 @@ mod tests {
         assert_eq!(loaded.config, config);
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn completion_settings_are_optional_and_round_trip() {
+        let defaults = AgentConfig::default_empty();
+        let mut root = jsonc_parser::parse_to_serde_value::<serde_json::Value>(
+            &defaults.to_jsonc(),
+            &super::jsonc_parse_options(),
+        )
+        .unwrap();
+        let settings = &mut root["shell_settings"];
+        assert_eq!(
+            settings["completion"]["spec_dirs"],
+            json!(["~/.theseus/completions"])
+        );
+        settings.as_object_mut().unwrap().remove("completion");
+        assert_eq!(
+            AgentConfig::from_jsonc(&root.to_string()).unwrap(),
+            defaults
+        );
+        root["shell_settings"]["completion"] = json!({"enabled":false,"spec_dirs":[]});
+        let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+        assert!(!config.shell_settings.completion.enabled);
+        assert!(config.shell_settings.completion.builtin_specs);
+        assert!(config.shell_settings.completion.spec_dirs.is_empty());
+        assert_eq!(AgentConfig::from_jsonc(&config.to_jsonc()).unwrap(), config);
+        for bad in [
+            json!({"max_visible_items":0}),
+            json!({"spec_dirs":["."]}),
+            json!({"spec_dirs":["~/../x"]}),
+            json!({"enabled":1}),
+            json!({"script":"pwd"}),
+        ] {
+            root["shell_settings"]["completion"] = bad;
+            assert!(AgentConfig::from_jsonc(&root.to_string()).is_err());
+        }
     }
 
     #[test]

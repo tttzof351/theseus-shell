@@ -1,0 +1,35 @@
+{
+  "name": "cargo",
+  "options": [{ "name": ["-V", "--version"] }, { "name": ["-h", "--help"] }],
+  "subcommands": [
+    { "name": "add" },
+    { "name": "bench" },
+    { "name": "build", "description": "Compile the package", "options": [
+      { "name": "--release" }, { "name": "--locked" }, { "name": "--workspace" },
+      { "name": "--all-features" }, { "name": "--all-targets" },
+      { "name": "--manifest-path", "args": { "template": "filepaths" } }
+    ] },
+    { "name": "check" },
+    { "name": "clean" },
+    { "name": "clippy" },
+    { "name": "doc" },
+    { "name": "fetch" },
+    { "name": "fix" },
+    { "name": "fmt", "options": [{ "name": "--check" }, { "name": "--all" }] },
+    { "name": "install" },
+    { "name": "login" },
+    { "name": "metadata" },
+    { "name": "new", "options": [{ "name": "--bin" }, { "name": "--lib" }] },
+    { "name": "package" },
+    { "name": "publish" },
+    { "name": "remove" },
+    { "name": "run", "options": [{ "name": "--release" }, { "name": "--locked" }] },
+    { "name": "search" },
+    { "name": "test", "options": [
+      { "name": "--lib" }, { "name": "--locked" }, { "name": "--workspace" },
+      { "name": "--all-features" }, { "name": "--all-targets" }, { "name": "--doc" }
+    ] },
+    { "name": "tree" },
+    { "name": "update" }
+  ]
+}

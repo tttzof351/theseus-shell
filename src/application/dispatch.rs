@@ -8,7 +8,7 @@ use super::{
 use crate::{
     commands::{SlashCommand, parse_slash_command},
     input,
-    shell::command_routing::{CommandRoute, classify_command},
+    shell::command_routing::CommandRoute,
 };
 use serde_json::json;
 use std::io;
@@ -191,7 +191,9 @@ impl Application {
                 self.append_text(&self.formatted_history());
             }
             None if trimmed == "exit" => self.exit_requested = true,
-            None if classify_command(trimmed, self.working_dir.as_deref())
+            None if self
+                .shell_commands
+                .classify(trimmed, self.working_dir.as_deref())
                 == CommandRoute::Agent =>
             {
                 self.store_history(HistoryEntry {

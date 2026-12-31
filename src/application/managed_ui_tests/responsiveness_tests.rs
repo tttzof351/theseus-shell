@@ -276,3 +276,25 @@ fn large_table_row_keeps_each_cell_word_once_when_resized_during_publication() {
         thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn completion_menu_keeps_the_busy_draft_editable_across_output_and_resize() {
+    let mut ui = UiPty::start();
+    ui.write("git che\t");
+    ui.wait(|screen| screen.contents().contains("> checkout"));
+    ui.command("append", "**DURING_MENU**");
+    ui.resize(14, 46);
+    ui.wait(|screen| {
+        screen.contents().contains("DURING_MENU") && screen.contents().contains("cherry-pick")
+    });
+    ui.write("\r");
+    ui.wait(|screen| {
+        screen.contents().replace('\n', "").contains("git checkout")
+            && !screen.contents().contains("cherry-pick")
+    });
+    ui.write("\x03");
+    ui.wait(|screen| {
+        screen.contents().contains("interrupted")
+            && screen.contents().replace('\n', "").contains("git checkout")
+    });
+}

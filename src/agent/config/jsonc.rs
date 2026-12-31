@@ -161,7 +161,8 @@ fn image_input_settings_jsonc(settings: &ImageInputSettings) -> String {
 
 fn shell_settings_jsonc(settings: &ShellSettings) -> String {
     format!(
-        "{{\n    \"shell_highlight\": {}\n  }}",
+        "{{\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
+        pretty_json_indented(&json!(settings.completion), "    "),
         pretty_json_indented(
             &shell_highlight_palette_json(&settings.shell_highlight),
             "      "
@@ -363,7 +364,36 @@ fn read_shell_settings(object: &Map<String, Value>) -> io::Result<ShellSettings>
         shell_highlight.extend(overrides);
     }
 
-    Ok(ShellSettings { shell_highlight })
+    let invalid = |msg: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("shell_settings.completion: {msg}"),
+        )
+    };
+    let completion: super::CompletionSettings = settings
+        .get("completion")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|e| invalid(&e.to_string()))?
+        .unwrap_or_default();
+    if completion.max_visible_items == 0 {
+        return Err(invalid("max_visible_items must be positive"));
+    }
+    for path in &completion.spec_dirs {
+        if !(path.is_absolute() || path.starts_with("~"))
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(invalid(
+                "spec_dirs must be absolute or start with ~/ and contain no ..",
+            ));
+        }
+    }
+    Ok(ShellSettings {
+        shell_highlight,
+        completion,
+    })
 }
 
 fn validate_shell_highlight_palette(

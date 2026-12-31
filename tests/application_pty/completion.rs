@@ -1,0 +1,288 @@
+use super::*;
+use unicode_width::UnicodeWidthStr;
+
+fn draft(bytes: &[u8], text: &str) -> bool {
+    let mut parser = vt100::Parser::new(SIZE.rows, SIZE.cols, 0);
+    parser.process(bytes);
+    let screen = parser.screen();
+    let (row, col) = screen.cursor_position();
+    let expected = format!("tester theseus-shell> {text}");
+    screen
+        .rows(0, SIZE.cols)
+        .nth(row as usize)
+        .is_some_and(|line| {
+            line.trim_end() == expected.trim_end() && usize::from(col) == expected.width()
+        })
+}
+
+fn run_completed(app: &mut ApplicationPty, marker: &str) -> io::Result<Vec<u8>> {
+    app.write("\r")?;
+    app.wait_until(|b| draft(b, "") && screen_rows(b).iter().any(|line| line == marker))
+}
+
+#[test]
+fn tab_completes_and_executes_escaped_and_quoted_paths() -> io::Result<()> {
+    for shell in ["/bin/sh", "/bin/dash", "/bin/bash", "/bin/zsh"]
+        .map(Path::new)
+        .into_iter()
+        .filter(|p| p.exists())
+    {
+        let home = temp_home()?;
+        let cwd = home.join("theseus-shell");
+        fs::create_dir_all(cwd.join("My Documents"))?;
+        fs::write(cwd.join("My Documents/My File.txt"), "ESCAPED_OK\n")?;
+        fs::create_dir_all(cwd.join("Мои документы"))?;
+        fs::write(cwd.join("Мои документы/Файл 1.txt"), "SINGLE_QUOTED_OK\n")?;
+        fs::write(cwd.join("Мои документы/Файл 2.txt"), "DOUBLE_QUOTED_OK\n")?;
+        let mut app = ApplicationPty::start_with_shell(home, &cwd, Some(shell))?;
+
+        app.write("cat My\t")?;
+        app.wait_until(|b| draft(b, r"cat My\ Documents/"))?;
+        app.write("My\t")?;
+        app.wait_until(|b| draft(b, r"cat My\ Documents/My\ File.txt"))?;
+        run_completed(&mut app, "ESCAPED_OK")?;
+
+        app.write("cat 'Мои документы/Файл 1'\t")?;
+        app.wait_until(|b| draft(b, "cat 'Мои документы/Файл 1.txt'"))?;
+        run_completed(&mut app, "SINGLE_QUOTED_OK")?;
+
+        app.write("cat \"Мо\t")?;
+        app.wait_until(|b| draft(b, "cat \"Мои документы/"))?;
+        app.write("Файл 2\t")?;
+        app.wait_until(|b| draft(b, "cat \"Мои документы/Файл 2.txt"))?;
+        app.write("\"")?;
+        run_completed(&mut app, "DOUBLE_QUOTED_OK")?;
+        app.exit()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn tab_filters_unicode_paths_and_executes_the_selected_file() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(cwd.join("Мои документы"))?;
+    fs::write(cwd.join("Мои документы/Первый файл.txt"), "FIRST_OK\n")?;
+    fs::write(cwd.join("Мои документы/Второй файл.txt"), "SECOND_OK\n")?;
+    fs::create_dir_all(cwd.join("📁 Projects/测试目录"))?;
+    fs::write(cwd.join("📁 Projects/测试目录/資料 1.txt"), "WIDE_OK\n")?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    let trace = xterm::Trace::default();
+
+    app.write("cat Мо\t")?;
+    app.wait_until(|b| draft(b, r"cat Мои\ документы/"))?;
+    app.write("\t")?;
+    let menu = app.wait_until(|b| {
+        let text = screen_text(b);
+        draft(b, r"cat Мои\ документы/")
+            && text.contains("> Мои документы/Второй файл.txt")
+            && text.contains("  Мои документы/Первый файл.txt")
+    })?;
+    trace.checkpoint(menu.len(), "menu");
+    app.write("П")?;
+    let filtered = app.wait_until(|b| {
+        let text = screen_text(b);
+        draft(b, r"cat Мои\ документы/П")
+            && text.contains("> Мои документы/Первый файл.txt")
+            && !text.contains("Второй файл.txt")
+    })?;
+    trace.checkpoint(filtered.len(), "filtered");
+    app.write("\t")?;
+    let accepted = app.wait_until(|b| {
+        draft(b, r"cat Мои\ документы/Первый\ файл.txt")
+            && !screen_text(b).contains("Мои документы/")
+    })?;
+    trace.checkpoint(accepted.len(), "accepted");
+    let output = run_completed(&mut app, "FIRST_OK")?;
+    assert!(!screen_text(&output).contains("SECOND_OK"));
+
+    app.write("cat 📁\t")?;
+    let emoji = app.wait_until(|b| draft(b, r"cat 📁\ Projects/"))?;
+    trace.checkpoint(emoji.len(), "emoji");
+    app.write("测\t")?;
+    app.wait_until(|b| draft(b, r"cat 📁\ Projects/测试目录/"))?;
+    app.write("資\t")?;
+    let wide = app.wait_until(|b| draft(b, r"cat 📁\ Projects/测试目录/資料\ 1.txt"))?;
+    trace.checkpoint(wide.len(), "wide");
+    let done = run_completed(&mut app, "WIDE_OK")?;
+    trace.checkpoint(done.len(), "done");
+    trace.export("completion-paths", &done)?;
+    app.exit()
+}
+
+#[test]
+fn tab_accepts_the_only_remaining_directory_after_filtering() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(cwd.join("docs"))?;
+    fs::create_dir_all(cwd.join("drafts/nested"))?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    let trace = xterm::Trace::default();
+
+    app.write("ls dr\t")?;
+    let direct = app.wait_until(|b| draft(b, "ls drafts/"))?;
+    trace.checkpoint(direct.len(), "direct");
+    app.write("\x03ls d\t")?;
+    app.wait_until(|b| {
+        let text = screen_text(b);
+        draft(b, "ls d") && text.contains("> docs/") && text.contains("  drafts/")
+    })?;
+    app.write("r")?;
+    let filtered = app.wait_until(|b| {
+        let text = screen_text(b);
+        draft(b, "ls dr") && text.contains("> drafts/") && !text.contains("docs/")
+    })?;
+    trace.checkpoint(filtered.len(), "filtered");
+    app.write("\t")?;
+    let accepted =
+        app.wait_until(|b| draft(b, "ls drafts/") && !screen_text(b).contains("> drafts/"))?;
+    trace.checkpoint(accepted.len(), "accepted");
+    app.write("\t")?;
+    let nested = app.wait_until(|b| draft(b, "ls drafts/nested/"))?;
+    trace.checkpoint(nested.len(), "nested");
+    trace.export("completion-filter", &nested)?;
+    app.write("\x03")?;
+    app.exit()
+}
+
+#[test]
+fn completion_menu_select_cancel_and_override() -> io::Result<()> {
+    let home = temp_home()?;
+    let root = home.join(".theseus/completions");
+    fs::create_dir_all(&root)?;
+    fs::write(
+        root.join("cargo.json"),
+        r#"{"name":"cargo","subcommands":[{"name":"custom-build"}]}"#,
+    )?;
+    let mut app =
+        ApplicationPty::start_with_home_and_cwd(home, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    // Fill the viewport independently of the platform-specific startup tips.
+    app.write("i=0; while [ $i -lt 28 ]; do echo ROW_$i; i=$((i+1)); done\r")?;
+    app.wait_until(|b| draft(b, "") && screen_text(b).contains("ROW_27"))?;
+    let trace = xterm::Trace::default();
+    app.write("git che\t")?;
+    let menu = app.wait_until(|b| {
+        draft(b, "git che")
+            && screen_text(b).contains("> checkout")
+            && screen_text(b).contains("cherry-pick")
+    })?;
+    trace.checkpoint(menu.len(), "menu");
+    app.write("\x1b[Z")?;
+    app.wait_until(|b| screen_text(b).contains("> cherry-pick"))?;
+    app.write("\x1b")?;
+    let cancelled =
+        app.wait_until(|b| draft(b, "git che") && !screen_text(b).contains("cherry-pick"))?;
+    trace.checkpoint(cancelled.len(), "cancelled");
+    app.write("\t")?;
+    app.wait_until(|b| screen_text(b).contains("> checkout"))?;
+    app.write("\x1b[B\r")?;
+    let accepted = app.wait_until(|b| {
+        draft(b, "git cherry-pick") && !screen_text(b).contains("Switch branches")
+    })?;
+    trace.checkpoint(accepted.len(), "accepted");
+    app.write("\x03cargo cu\t")?;
+    let custom = app.wait_until(|b| draft(b, "cargo custom-build"))?;
+    trace.checkpoint(custom.len(), "custom");
+    trace.export("completion", &custom)?;
+    app.write("\x03")?;
+    app.exit()
+}
+
+#[test]
+fn completion_tracks_live_path_and_shell_names_without_running_the_draft() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for shell in ["/bin/sh", "/bin/dash", "/bin/bash", "/bin/zsh"]
+        .map(Path::new)
+        .into_iter()
+        .filter(|p| p.exists())
+    {
+        let home = temp_home()?;
+        let cwd = home.join("theseus-shell");
+        fs::create_dir_all(cwd.join("bin"))?;
+        fs::write(cwd.join("bin/zzpathcmd"), "#!/bin/sh\necho LIVE_PATH_OK\n")?;
+        fs::set_permissions(cwd.join("bin/zzpathcmd"), fs::Permissions::from_mode(0o755))?;
+        fs::write(cwd.join("bin/zzpathfile"), "")?;
+        let mut app = ApplicationPty::start_with_shell(home, &cwd, Some(shell))?;
+        app.write("export PATH=\"$PWD/bin:$PATH\"; printf 'SET_%s\\n' OK\r")?;
+        app.wait_until(|b| draft(b, "") && screen_text(b).contains("SET_OK"))?;
+        app.write("zzpath\t")?;
+        app.wait_until(|b| draft(b, "zzpathcmd"))?;
+        app.write(" hello\r")?;
+        app.wait_until(|b| draft(b, "") && screen_text(b).contains("LIVE_PATH_OK"))?;
+        if matches!(shell.to_str(), Some("/bin/bash" | "/bin/zsh")) {
+            app.write("zzfunc() { echo FUNC_\"$1\"; }; alias zzalias=zzfunc\r")?;
+            app.wait_until(|b| draft(b, "") && screen_text(b).contains("zzalias=zzfunc"))?;
+            app.write("zzfu\t")?;
+            app.wait_until(|b| draft(b, "zzfunc"))?;
+            app.write("\x03zzal\t")?;
+            app.wait_until(|b| draft(b, "zzalias"))?;
+            app.write(" hello\r")?;
+            app.wait_until(|b| draft(b, "") && screen_text(b).contains("FUNC_hello"))?;
+        }
+        app.write("touch forbidden && cargo bu\t")?;
+        let bytes = app.wait_until(|b| draft(b, "touch forbidden && cargo build"))?;
+        assert!(!cwd.join("forbidden").exists());
+        assert!(!screen_text(&bytes).contains("compgen"));
+        let history =
+            fs::read_to_string(app.home.join(".theseus/persist/history_command_v2.json"))?;
+        assert!(!history.contains("compgen") && !history.contains("forbidden"));
+        app.write("\x03")?;
+        app.exit()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn completion_uses_real_branches_after_rename_and_cd() -> io::Result<()> {
+    let (home, repo) = shell::git_branch_fixture()?;
+    shell::run_git(&repo, &["branch", "feat-alpha"])?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &repo)?;
+    app.write("git checkout feat\t")?;
+    app.wait_until(|b| draft(b, "git checkout feat-alpha"))?;
+    shell::run_git(&repo, &["branch", "-m", "feat-alpha", "feat-beta"])?;
+    app.write("\x03git switch feat\t")?;
+    app.wait_until(|b| draft(b, "git switch feat-beta"))?;
+    fs::create_dir(repo.join("nested"))?;
+    fs::write(repo.join("nested/feat-file"), "")?;
+    app.write("\x03cd nested\r")?;
+    app.wait_until(|b| screen_text(b).contains("tester nested>"))?;
+    app.write("git checkout -- feat\t")?;
+    app.wait_until(|b| screen_text(b).contains("tester nested> git checkout -- feat-file"))?;
+    app.write("\x03")?;
+    app.exit()
+}
+
+#[test]
+fn completion_custom_config_and_edit_during_lookup() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    fs::write(cwd.join("late-result"), "")?;
+    let config_path = cwd.join("custom.json");
+    theseus::agent::AgentConfig::load_or_create_at(&config_path)?;
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+    config["shell_settings"]["completion"] =
+        serde_json::json!({"spec_dirs":["~/specs"],"max_visible_items":1});
+    fs::write(config_path, serde_json::to_vec(&config)?)?;
+    fs::create_dir(home.join("specs"))?;
+    fs::write(
+        home.join("specs/demo.json"),
+        r#"{"name":"demo","options":[{"name":["-e","--env"],"args":{"suggestions":["staging","stable"]}}]}"#,
+    )?;
+    let mut app = ApplicationPty::start_with_args(home, &cwd, None, &["--config", "custom.json"])?;
+    app.write("demo --env s\t")?;
+    let menu =
+        app.wait_until(|b| draft(b, "demo --env sta") && screen_text(b).contains("> stable"))?;
+    assert!(!screen_text(&menu).contains("staging"));
+    app.write("\t\r")?;
+    app.wait_until(|b| draft(b, "demo --env staging"))?;
+    // Input in the same batch as Tab must invalidate the outstanding result.
+    app.write("\x03echo git checkout late\tEDIT\r")?;
+    app.wait_until(|b| screen_text(b).contains("git checkout lateEDIT") && draft(b, ""))?;
+    app.write("/shell\r")?;
+    app.wait_until(|b| screen_text(b).contains("on a new line to run"))?;
+    app.write("echo first\rcargo bu\t")?;
+    app.wait_until(|b| screen_text(b).contains("· cargo build"))?;
+    app.write("\x03")?;
+    app.exit()
+}

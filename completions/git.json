@@ -1,0 +1,58 @@
+{
+  "name": "git",
+  "options": [
+    { "name": "-C", "args": { "template": "folders" } },
+    { "name": ["-h", "--help"] },
+    { "name": "--version" }
+  ],
+  "subcommands": [
+    { "name": "add", "options": [{"name": ["-A", "--all"]}, {"name": ["-p", "--patch"]}] },
+    { "name": "bisect" },
+    { "name": "branch", "options": [{"name": ["-d", "--delete"], "args": {"source": "git.localBranches"}}, {"name": ["-a", "--all"]}] },
+    {
+      "name": "checkout",
+      "description": "Switch branches or restore files",
+      "options": [
+        { "name": ["-q", "--quiet"] },
+        { "name": ["-f", "--force"] },
+        { "name": "-b", "args": { "name": "new branch" } },
+        { "name": "-B", "args": { "name": "new branch" } }
+      ],
+      "args": { "source": "git.localBranches", "template": "filepaths" }
+    },
+    { "name": "cherry-pick" },
+    { "name": "clean" },
+    { "name": "clone" },
+    {
+      "name": "commit",
+      "description": "Record staged changes",
+      "options": [
+        { "name": ["-m", "--message"], "args": { "name": "message" } },
+        { "name": ["-a", "--all"] },
+        { "name": "--amend" },
+        { "name": "--no-edit" }
+      ]
+    },
+    { "name": "diff", "options": [{"name": "--staged"}, {"name": "--cached"}, {"name": "--stat"}], "args": {"source": "git.localBranches", "template": "filepaths"} },
+    { "name": "fetch" },
+    { "name": "grep" },
+    { "name": "init" },
+    { "name": "log", "options": [{"name": "--oneline"}, {"name": "--graph"}, {"name": "--all"}] },
+    { "name": "merge", "args": { "source": "git.localBranches" } },
+    { "name": "mv" },
+    { "name": "pull" },
+    { "name": "push" },
+    { "name": "rebase", "args": { "source": "git.localBranches" } },
+    { "name": "remote", "subcommands": [{"name": "add"}, {"name": "remove"}, {"name": "rename"}, {"name": "show"}] },
+    { "name": "reset" },
+    { "name": "restore" },
+    { "name": "revert" },
+    { "name": "rm" },
+    { "name": "show" },
+    { "name": "stash", "subcommands": [{"name": "apply"}, {"name": "list"}, {"name": "pop"}, {"name": "push"}] },
+    { "name": "status", "options": [{"name": ["-s", "--short"]}, {"name": ["-b", "--branch"]}] },
+    { "name": "switch", "options": [{"name": ["-c", "--create"], "args": {"name": "new branch"}}], "args": { "source": "git.localBranches" } },
+    { "name": "tag" },
+    { "name": "worktree" }
+  ]
+}

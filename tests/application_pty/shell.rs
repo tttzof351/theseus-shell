@@ -55,7 +55,7 @@ fn redirected_shell_output_excludes_directory_reports() -> io::Result<()> {
     fs::remove_dir_all(home)
 }
 
-fn run_git(repo: &Path, arguments: &[&str]) -> io::Result<()> {
+pub(super) fn run_git(repo: &Path, arguments: &[&str]) -> io::Result<()> {
     let output = ProcessCommand::new("git")
         .arg("-C")
         .arg(repo)
@@ -72,7 +72,7 @@ fn run_git(repo: &Path, arguments: &[&str]) -> io::Result<()> {
     }
 }
 
-fn git_branch_fixture() -> io::Result<(PathBuf, PathBuf)> {
+pub(super) fn git_branch_fixture() -> io::Result<(PathBuf, PathBuf)> {
     let home = temp_home()?;
     let repo = home.join("theseus-shell");
     let pager = home.join("git-branch-pager.sh");

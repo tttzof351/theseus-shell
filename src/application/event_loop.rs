@@ -126,6 +126,7 @@ pub(super) fn run_interactive_application(
             )?;
             dirty = true;
         }
+        dirty |= app.poll_completion();
         dirty |= app.poll_operation()?;
         let (width, height) = size()?;
         let terminal_size = TerminalSize::new(width, height);
@@ -147,7 +148,10 @@ pub(super) fn run_interactive_application(
             }
             let publication = app.publication.clone();
             let footer_start = app.transcript.len();
-            let pin_footer = app.active_operation.is_some();
+            // The menu extends below the cursor. Reserve its rows even when
+            // the prompt was already at the bottom of an idle terminal.
+            let pin_footer = app.active_operation.is_some()
+                || matches!(&app.interaction, Interaction::Editor(editor) if editor.completion.is_some());
             if app.layout_pending(terminal_size.width) && renderer.needs_reflow(terminal_size.width)
             {
                 renderer.render_pending_resize(
@@ -183,7 +187,7 @@ pub(super) fn run_interactive_application(
         let wait = event_wait(
             last_frame.elapsed(),
             dirty || status_changed,
-            app.active_operation.is_some(),
+            app.active_operation.is_some() || app.completions.waiting(),
             app.layout_pending(terminal_size.width),
             renderer.publication_pending(),
         );

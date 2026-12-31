@@ -30,6 +30,13 @@ impl Application {
         ) {
             return Ok(false);
         }
+        match &event {
+            Event::Key(key) if is_key_action(key.kind) && self.completion_key(*key) => {
+                return Ok(true);
+            }
+            Event::Paste(_) => self.cancel_pending_completion(),
+            _ => {}
+        }
         if let Some(active) = &self.active_operation {
             if let Event::Key(key) = &event {
                 let interrupt =

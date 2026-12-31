@@ -1,364 +1,373 @@
-//! Completion candidates and cycling for the unified editor.
+//! Tab completion runs off the event loop with an immutable snapshot of the
+//! shell. Only the editor that requested a result can apply it.
+mod sources;
+mod spec;
+mod token;
 
 use super::{EditorMode, UnifiedEditor};
 use crate::{
+    agent::config::CompletionSettings,
     application::{
-        ansi::{byte_offset, char_len},
-        home_dir,
+        Application, Interaction,
+        ansi::{byte_offset, is_plain_text_key, style_notice},
+        picker::truncate_for_width,
     },
-    commands,
+    shell::command_routing::ShellCommands,
+    terminal_renderer::RenderLine,
 };
-use std::{collections::BTreeSet, env, fs, path::PathBuf};
+use crossterm::event::{KeyCode, KeyEvent};
+use sources::Matches;
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use token::Token;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::application) struct CompletionCandidate {
-    pub(in crate::application) replacement: String,
+struct Request {
+    token: Token,
+    cwd: PathBuf,
+    settings: CompletionSettings,
+    shell: ShellCommands,
+    reply: mpsc::Sender<Matches>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::application) struct CompletionCycle {
-    pub(in crate::application) start: usize,
-    pub(in crate::application) candidates: Vec<CompletionCandidate>,
-    pub(in crate::application) selected: usize,
+#[derive(Default)]
+pub(in crate::application) struct Service {
+    worker: Option<mpsc::SyncSender<Request>>,
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    rx: mpsc::Receiver<Matches>,
+    cwd: PathBuf,
+    mode: EditorMode,
+    line: String,
+    cursor: crate::terminal_renderer::VirtualCursor,
+    reverse: bool,
+    started: Instant,
+}
+
+impl Service {
+    pub(in crate::application) fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn send(&mut self, req: Request) -> bool {
+        if self.worker.is_none() {
+            let (tx, rx) = mpsc::sync_channel::<Request>(1);
+            let worker = std::thread::Builder::new()
+                .name("completion".into())
+                .spawn(move || {
+                    let mut registry = spec::Registry::default();
+                    for req in rx {
+                        let result = Matches::find(&req, &mut registry);
+                        let _ = req.reply.send(result);
+                    }
+                });
+            if worker.is_err() {
+                return false;
+            }
+            self.worker = Some(tx);
+        }
+        self.worker.as_ref().unwrap().try_send(req).is_ok()
+    }
+}
+
+impl Application {
+    /// Called before normal editing, including editing during an agent request.
+    pub(in crate::application) fn completion_key(&mut self, key: KeyEvent) -> bool {
+        let tab = matches!(key.code, KeyCode::Tab | KeyCode::BackTab);
+        if self.completions.waiting() {
+            if tab {
+                return true;
+            }
+            self.completions.pending = None;
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                return true;
+            }
+        }
+        let Interaction::Editor(editor) = &mut self.interaction else {
+            return false;
+        };
+        if editor.completion.is_some()
+            && is_plain_text_key(key)
+            && let KeyCode::Char(ch) = key.code
+            && !ch.is_control()
+            && !ch.is_whitespace()
+            && editor.narrow_matches(ch)
+        {
+            self.sync_multiline_draft();
+            return true;
+        }
+        if editor.menu_key(key.code) {
+            self.sync_multiline_draft();
+            return true;
+        }
+        if !tab {
+            return false;
+        }
+        let settings = &self.config.shell_settings.completion;
+        if !settings.enabled
+            || editor.history_is_browsing()
+            || matches!(editor.mode, EditorMode::ApiKey(_))
+        {
+            return true;
+        }
+        let cursor = editor.buffer.cursor;
+        let line = editor.buffer.current_line();
+        let Some(token) = Token::parse(line, cursor.char_offset, editor.mode, cursor.line == 0)
+        else {
+            return true;
+        };
+        let cwd = self
+            .working_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let (reply, rx) = mpsc::channel();
+        let req = Request {
+            token,
+            cwd: cwd.clone(),
+            settings: settings.clone(),
+            shell: self.shell_commands.clone(),
+            reply,
+        };
+        if self.completions.send(req) {
+            self.completions.pending = Some(Pending {
+                rx,
+                cwd,
+                mode: editor.mode,
+                line: line.to_owned(),
+                cursor,
+                reverse: key.code == KeyCode::BackTab,
+                started: Instant::now(),
+            });
+        }
+        true
+    }
+
+    pub(in crate::application) fn poll_completion(&mut self) -> bool {
+        let Some(pending) = self.completions.pending.as_ref() else {
+            return false;
+        };
+        // Slow filesystems must not keep the UI polling indefinitely.
+        if pending.started.elapsed() > Duration::from_secs(2) {
+            self.completions.pending = None;
+            return false;
+        }
+        let result = match pending.rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            other => other,
+        };
+        let pending = self.completions.pending.take().unwrap();
+        let Ok(result) = result else { return false };
+        let Interaction::Editor(editor) = &mut self.interaction else {
+            return false;
+        };
+        if editor.mode != pending.mode
+            || editor.buffer.cursor != pending.cursor
+            || editor.buffer.current_line() != pending.line
+            || self
+                .working_dir
+                .as_ref()
+                .is_some_and(|dir| *dir != pending.cwd)
+        {
+            return false;
+        }
+        if let Some(warning) = result.warning {
+            let text = truncate_for_width(&warning.replace(char::is_control, " "), 180);
+            self.append_text(&format!("Completion: {text}\n"));
+        }
+        if let Interaction::Editor(editor) = &mut self.interaction
+            && !result.items.is_empty()
+        {
+            editor.show_matches(result.items.into_iter().collect(), pending.reverse);
+            self.sync_multiline_draft();
+        }
+        true
+    }
+
+    pub(in crate::application) fn cancel_pending_completion(&mut self) {
+        self.completions.pending = None;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(in crate::application) struct Menu {
+    token: Token,
+    original: String,
+    original_cursor: usize,
+    items: Vec<(String, String)>,
+    selected: usize,
 }
 
 impl UnifiedEditor {
-    pub(super) fn advance_completion(&mut self) {
-        let restart_directory = self.completion.as_ref().is_some_and(|cycle| {
-            cycle.candidates.len() == 1
-                && cycle.candidates[0].replacement.ends_with(['/', '\\'])
-                && self
-                    .buffer
-                    .current_line()
-                    .chars()
-                    .skip(cycle.start)
-                    .take(self.buffer.cursor.char_offset.saturating_sub(cycle.start))
-                    .collect::<String>()
-                    == cycle.candidates[0].replacement
-        });
-        if restart_directory {
-            self.completion = None;
-        }
-        if let Some(cycle) = &mut self.completion {
-            cycle.selected = (cycle.selected + 1) % cycle.candidates.len();
-            let replacement = cycle.candidates[cycle.selected].replacement.clone();
-            self.buffer.replace_before_cursor(cycle.start, &replacement);
-            return;
-        }
-
-        let line = self.buffer.current_line().to_string();
-        let cursor = self.buffer.cursor.char_offset;
-        let Some((start, candidates)) = completion_candidates(
-            &line,
-            cursor,
-            matches!(self.mode, EditorMode::Command | EditorMode::Shell)
-                && self.buffer.cursor.line == 0,
-        ) else {
+    fn show_matches(&mut self, items: Vec<(String, String)>, reverse: bool) {
+        let cursor = self.buffer.cursor;
+        let line = self.buffer.current_line();
+        let Some(mut token) = Token::parse(line, cursor.char_offset, self.mode, cursor.line == 0)
+        else {
             return;
         };
-        let replacement = candidates[0].replacement.clone();
-        self.buffer.replace_before_cursor(start, &replacement);
-        self.completion = Some(CompletionCycle {
-            start,
-            candidates,
-            selected: 0,
-        });
-    }
-}
-
-fn completion_candidates(
-    line: &str,
-    cursor: usize,
-    command_completion: bool,
-) -> Option<(usize, Vec<CompletionCandidate>)> {
-    let before_cursor = line.chars().take(cursor).collect::<String>();
-    let start = completion_token_start(&before_cursor);
-    let token = before_cursor.chars().skip(start).collect::<String>();
-    let first_token = before_cursor[..byte_offset(&before_cursor, start)]
-        .trim()
-        .is_empty();
-
-    if command_completion && first_token {
-        let mut builtins = commands::slash_command_names()
-            .chain(["cd", "exit"])
-            .filter(|name| name.starts_with(&token))
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        builtins.sort();
-        builtins.dedup();
-        if token.is_empty() || !builtins.is_empty() {
-            let candidates = builtins
-                .into_iter()
-                .map(|replacement| CompletionCandidate { replacement })
-                .collect::<Vec<_>>();
-            return (!candidates.is_empty()).then_some((start, candidates));
+        if items.len() == 1 {
+            self.buffer.cursor.char_offset = token.end;
+            self.buffer
+                .replace_before_cursor(token.start, &token.render(&items[0].0));
+            return;
         }
-        let replacements = if looks_like_path_token(&token) {
-            path_completions_with_common_prefix(&token)
-        } else {
-            path_executables(&token)
+        let original =
+            line[byte_offset(line, token.start)..byte_offset(line, token.end)].to_string();
+        let selected = if reverse { items.len() - 1 } else { 0 };
+        let mut common = items[0].0.as_str();
+        for (name, _) in &items[1..] {
+            let len = common
+                .chars()
+                .zip(name.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
+            common = &common[..byte_offset(common, len)];
+        }
+        if common.len() > token.prefix.len() && cursor.char_offset == token.end {
+            self.buffer
+                .replace_before_cursor(token.start, &token.render(common));
+            token.end = self.buffer.cursor.char_offset;
+            token.prefix = common.to_owned();
+        }
+        self.completion = Some(Box::new(Menu {
+            token,
+            original,
+            original_cursor: cursor.char_offset,
+            items,
+            selected,
+        }));
+    }
+
+    // Filter the existing list locally. Typing never starts another process.
+    fn narrow_matches(&mut self, ch: char) -> bool {
+        let Some(menu) = &mut self.completion else {
+            return false;
         };
-        let candidates = replacements
-            .into_iter()
-            .map(|replacement| CompletionCandidate { replacement })
-            .collect::<Vec<_>>();
-        return (!candidates.is_empty()).then_some((start, candidates));
+        if self.buffer.cursor.char_offset != menu.token.end {
+            return false;
+        }
+        let mut prefix = menu.token.prefix.clone();
+        prefix.push(ch);
+        if !menu.items.iter().any(|(name, _)| name.starts_with(&prefix)) {
+            return false;
+        }
+        menu.items.retain(|(name, _)| name.starts_with(&prefix));
+        menu.selected = 0;
+        menu.token.prefix = prefix;
+        let rendered = menu.token.render(&menu.token.prefix);
+        self.buffer
+            .replace_before_cursor(menu.token.start, &rendered);
+        menu.token.end = self.buffer.cursor.char_offset;
+        true
     }
 
-    if command_completion && !first_token {
-        let preceding_words = before_cursor[..byte_offset(&before_cursor, start)]
-            .split_whitespace()
-            .count();
-        if preceding_words == 1 {
-            let command = before_cursor.split_whitespace().next().unwrap_or_default();
-            if matches!(command, "git" | "cargo") {
-                let candidates = special_subcommand_completions(command, &token)
-                    .into_iter()
-                    .map(|replacement| CompletionCandidate { replacement })
-                    .collect::<Vec<_>>();
-                return (!candidates.is_empty()).then_some((start, candidates));
-            }
-        }
-    }
-
-    let candidates = path_completions_with_common_prefix(&token)
-        .into_iter()
-        .map(|replacement| CompletionCandidate { replacement })
-        .collect::<Vec<_>>();
-    (!candidates.is_empty()).then_some((start, candidates))
-}
-
-fn completion_token_start(text: &str) -> usize {
-    let chars = text.chars().collect::<Vec<_>>();
-    for index in (0..chars.len()).rev() {
-        if !chars[index].is_whitespace() {
-            continue;
-        }
-        let backslashes = chars[..index]
-            .iter()
-            .rev()
-            .take_while(|ch| **ch == '\\')
-            .count();
-        if backslashes % 2 == 0 {
-            return index + 1;
-        }
-    }
-    0
-}
-
-fn looks_like_path_token(token: &str) -> bool {
-    token.starts_with(['.', '/', '~']) || token.contains(['/', '\\'])
-}
-
-fn path_executables(prefix: &str) -> Vec<String> {
-    let mut names = BTreeSet::new();
-    let Some(path) = env::var_os("PATH") else {
-        return Vec::new();
-    };
-    for directory in env::split_paths(&path) {
-        let Ok(entries) = fs::read_dir(directory) else {
-            continue;
+    fn menu_key(&mut self, key: KeyCode) -> bool {
+        let Some(menu) = &mut self.completion else {
+            return false;
         };
-        for entry in entries.flatten() {
-            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-                continue;
-            };
-            if !name.starts_with(prefix) {
-                continue;
+        let count = menu.items.len();
+        // Filtering can leave a single match in an open menu.
+        let key = match key {
+            KeyCode::Tab | KeyCode::BackTab if count == 1 => KeyCode::Enter,
+            other => other,
+        };
+        match key {
+            KeyCode::Tab | KeyCode::Down => menu.selected = (menu.selected + 1) % count,
+            KeyCode::BackTab | KeyCode::Up => menu.selected = (menu.selected + count - 1) % count,
+            KeyCode::Esc | KeyCode::Enter => {
+                let menu = self.completion.take().unwrap();
+                let start = menu.token.start;
+                self.buffer.cursor.char_offset = menu.token.end;
+                if key == KeyCode::Esc {
+                    self.buffer.replace_before_cursor(start, &menu.original);
+                    self.buffer.cursor.char_offset = menu.original_cursor;
+                } else {
+                    self.buffer.replace_before_cursor(
+                        start,
+                        &menu.token.render(&menu.items[menu.selected].0),
+                    );
+                }
             }
-            names.insert(name);
+            _ => {
+                self.completion = None;
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(in crate::application) fn append_completions(
+        &self,
+        lines: &mut Vec<RenderLine>,
+        width: usize,
+        rows: usize,
+    ) {
+        let Some(menu) = &self.completion else { return };
+        let start = (menu.selected + 1).saturating_sub(rows);
+        for (i, (value, detail)) in menu.items.iter().enumerate().skip(start).take(rows) {
+            let marker = if i == menu.selected { ">" } else { " " };
+            let mut text = format!("{marker} {value}");
+            if !detail.is_empty() {
+                text.push_str(" — ");
+                text.push_str(detail);
+            }
+            let mut line = RenderLine::plain(truncate_for_width(&text, width));
+            if i == menu.selected {
+                style_notice(&mut line);
+            }
+            lines.push(line);
         }
     }
-    names.into_iter().collect()
-}
-
-fn special_subcommand_completions(command: &str, prefix: &str) -> Vec<String> {
-    let values: &[&str] = match command {
-        "git" => &[
-            "add",
-            "bisect",
-            "branch",
-            "checkout",
-            "cherry-pick",
-            "clean",
-            "clone",
-            "commit",
-            "diff",
-            "fetch",
-            "grep",
-            "init",
-            "log",
-            "merge",
-            "mv",
-            "pull",
-            "push",
-            "rebase",
-            "remote",
-            "reset",
-            "restore",
-            "revert",
-            "rm",
-            "show",
-            "stash",
-            "status",
-            "switch",
-            "tag",
-            "worktree",
-        ],
-        "cargo" => &[
-            "add", "bench", "build", "check", "clean", "doc", "fetch", "fix", "fmt", "install",
-            "login", "metadata", "new", "package", "publish", "remove", "run", "search", "test",
-            "tree", "update",
-        ],
-        _ => return Vec::new(),
-    };
-    values
-        .iter()
-        .filter(|value| value.starts_with(prefix))
-        .map(|value| (*value).to_string())
-        .collect()
-}
-
-fn common_char_prefix(values: &[String]) -> Option<String> {
-    let mut prefix = values.first()?.clone();
-    for value in &values[1..] {
-        let length = prefix
-            .chars()
-            .zip(value.chars())
-            .take_while(|(left, right)| left == right)
-            .count();
-        prefix.truncate(byte_offset(&prefix, length));
-    }
-    Some(prefix)
-}
-
-fn path_completions_with_common_prefix(token: &str) -> Vec<String> {
-    let mut candidates = path_completions(token);
-    if candidates.len() > 1
-        && let Some(common) = common_char_prefix(&candidates)
-        && char_len(&common) > char_len(token)
-    {
-        candidates.insert(0, common);
-    }
-    candidates
-}
-
-fn path_completions(token: &str) -> Vec<String> {
-    let unescaped = unescape_shell_token(token);
-    let (directory_text, file_prefix) = unescaped
-        .rsplit_once('/')
-        .map_or(("", unescaped.as_str()), |(directory, file)| {
-            (directory, file)
-        });
-    let lookup_directory = if directory_text.is_empty() {
-        PathBuf::from(".")
-    } else if directory_text == "~" {
-        home_dir().unwrap_or_else(|| PathBuf::from("~"))
-    } else if let Some(rest) = directory_text.strip_prefix("~/") {
-        home_dir().map_or_else(|| PathBuf::from(directory_text), |home| home.join(rest))
-    } else {
-        PathBuf::from(directory_text)
-    };
-    let Ok(entries) = fs::read_dir(lookup_directory) else {
-        return Vec::new();
-    };
-    let rendered_directory = if directory_text.is_empty() {
-        String::new()
-    } else {
-        format!("{directory_text}/")
-    };
-    let mut matches = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str()?.to_string();
-            if !name.starts_with(file_prefix)
-                || (name.starts_with('.') && !file_prefix.starts_with('.'))
-            {
-                return None;
-            }
-            Some((
-                escape_shell_token(&format!("{rendered_directory}{name}")),
-                entry.path().is_dir(),
-            ))
-        })
-        .collect::<Vec<_>>();
-    matches.sort_by(|left, right| left.0.cmp(&right.0));
-    let single_directory = matches.len() == 1 && matches[0].1;
-    let mut results = matches
-        .into_iter()
-        .map(|(mut replacement, _)| {
-            if single_directory {
-                replacement.push('/');
-            }
-            replacement
-        })
-        .collect::<Vec<_>>();
-    results.sort();
-    results
-}
-
-fn unescape_shell_token(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            if let Some(next) = chars.next() {
-                output.push(next);
-            } else {
-                output.push(ch);
-            }
-        } else {
-            output.push(ch);
-        }
-    }
-    output
-}
-
-fn escape_shell_token(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if ch.is_whitespace()
-            || matches!(
-                ch,
-                '\\' | '\''
-                    | '"'
-                    | '$'
-                    | '&'
-                    | ';'
-                    | '|'
-                    | '<'
-                    | '>'
-                    | '('
-                    | ')'
-                    | '*'
-                    | '?'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '!'
-                    | '#'
-            )
-        {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn choices() -> Vec<(String, String)> {
+        ["checkout", "cherry-pick"]
+            .into_iter()
+            .map(|s| (s.into(), String::new()))
+            .collect()
+    }
 
     #[test]
-    fn completion_includes_git_subcommands() {
-        let (_, candidates) = completion_candidates("git che", 7, true).unwrap();
+    fn tab_accepts_a_filtered_match_without_touching_the_next_argument() {
+        for key in [KeyCode::Tab, KeyCode::BackTab] {
+            let mut editor = UnifiedEditor::command(String::new(), &[]);
+            editor.buffer.replace_with("git che -- tail");
+            editor.buffer.cursor.char_offset = "git che".len();
+            editor.show_matches(choices(), false);
+            assert!(editor.narrow_matches('c'));
+            assert!(editor.menu_key(key));
+            assert_eq!(editor.buffer.text(), "git checkout -- tail");
+            assert_eq!(editor.buffer.cursor.char_offset, "git checkout".len());
+            assert!(editor.completion.is_none());
+        }
+    }
 
-        assert!(
-            candidates
-                .iter()
-                .any(|candidate| candidate.replacement == "checkout")
-        );
+    #[test]
+    fn common_prefix_and_cancel_preserve_adjacent_arguments() {
+        let mut editor = UnifiedEditor::command(String::new(), &[]);
+        editor.buffer.replace_with("echo 猫 | git c -- tail");
+        editor.buffer.cursor.char_offset = "echo 猫 | git c".chars().count();
+        let original = editor.buffer.clone();
+        editor.show_matches(choices(), false);
+        assert_eq!(editor.buffer.text(), "echo 猫 | git che -- tail");
+        assert!(editor.narrow_matches('c'));
+        assert_eq!(editor.completion.as_ref().unwrap().items.len(), 1);
+        assert_eq!(editor.buffer.text(), "echo 猫 | git chec -- tail");
+        assert!(editor.menu_key(KeyCode::Esc));
+        assert_eq!(editor.buffer, original);
+        editor.show_matches(choices(), true);
+        assert!(editor.menu_key(KeyCode::Enter));
+        assert_eq!(editor.buffer.text(), "echo 猫 | git cherry-pick -- tail");
+        editor.buffer.cursor.char_offset = "echo 猫 | git che".chars().count();
+        editor.show_matches(choices(), false);
+        editor.menu_key(KeyCode::Enter);
+        assert_eq!(editor.buffer.text(), "echo 猫 | git checkout -- tail");
     }
 }

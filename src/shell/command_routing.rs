@@ -1,4 +1,9 @@
-use std::{env, path::Path};
+use std::{
+    collections::BTreeSet,
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -11,15 +16,52 @@ pub(crate) enum CommandRoute {
     Shell,
 }
 
-pub(crate) fn classify_command(command: &str, working_dir: Option<&Path>) -> CommandRoute {
-    if is_agent_natural_language_with_cwd(command, working_dir) {
-        CommandRoute::Agent
-    } else {
-        CommandRoute::Shell
+/// Last known shell state. Reading it never requires a PTY lease.
+#[derive(Debug, Clone)]
+pub(crate) struct ShellCommands {
+    pub path: OsString,
+    pub names: BTreeSet<String>,
+}
+
+impl Default for ShellCommands {
+    fn default() -> Self {
+        Self {
+            path: env::var_os("PATH").unwrap_or_default(),
+            names: [
+                "cd", "exit", "export", "alias", "unset", "pwd", "read", "set", "unalias", "umask",
+                "wait", "command", "type", "eval", "exec", "shift", "trap",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        }
     }
 }
 
-fn is_agent_natural_language_with_cwd(command: &str, working_dir: Option<&Path>) -> bool {
+impl ShellCommands {
+    pub fn directories<'a>(&'a self, cwd: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
+        env::split_paths(&self.path).map(move |dir| cwd.join(dir))
+    }
+
+    pub fn classify(&self, command: &str, working_dir: Option<&Path>) -> CommandRoute {
+        if is_agent_natural_language_with_cwd(command, working_dir, self) {
+            CommandRoute::Agent
+        } else {
+            CommandRoute::Shell
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn classify_command(command: &str, working_dir: Option<&Path>) -> CommandRoute {
+    ShellCommands::default().classify(command, working_dir)
+}
+
+fn is_agent_natural_language_with_cwd(
+    command: &str,
+    working_dir: Option<&Path>,
+    commands: &ShellCommands,
+) -> bool {
     if command.starts_with('/') {
         return false;
     }
@@ -32,7 +74,7 @@ fn is_agent_natural_language_with_cwd(command: &str, working_dir: Option<&Path>)
     }
 
     feature_flags::ENGLISH_AGENT_COMMAND_ROUTING
-        && looks_like_english_agent_prompt(command, working_dir)
+        && looks_like_english_agent_prompt(command, working_dir, commands)
 }
 
 fn looks_like_shell_command(command: &str) -> bool {
@@ -45,7 +87,11 @@ fn looks_like_shell_command(command: &str) -> bool {
         .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '~'))
 }
 
-fn looks_like_english_agent_prompt(command: &str, working_dir: Option<&Path>) -> bool {
+fn looks_like_english_agent_prompt(
+    command: &str,
+    working_dir: Option<&Path>,
+    commands: &ShellCommands,
+) -> bool {
     if contains_shell_syntax(command) || !command.chars().any(|ch| ch.is_ascii_alphabetic()) {
         return false;
     }
@@ -83,7 +129,7 @@ fn looks_like_english_agent_prompt(command: &str, working_dir: Option<&Path>) ->
         return false;
     }
 
-    lead_index.is_some() || first_word_is_not_path_command(&tokens)
+    lead_index.is_some() || first_word_is_not_path_command(&tokens, working_dir, commands)
 }
 
 fn contains_shell_syntax(command: &str) -> bool {
@@ -172,30 +218,26 @@ fn is_modal_question_word(word: &str) -> bool {
     matches!(word, "can" | "could" | "would" | "should")
 }
 
-fn first_word_is_not_path_command(tokens: &[&str]) -> bool {
-    let Some(first_word) = tokens
-        .first()
-        .and_then(|token| normalized_english_word(token))
-    else {
+fn first_word_is_not_path_command(
+    tokens: &[&str],
+    working_dir: Option<&Path>,
+    commands: &ShellCommands,
+) -> bool {
+    let Some(word) = tokens.first() else {
         return false;
     };
-
-    !path_command_exists(&first_word)
-}
-
-fn path_command_exists(command: &str) -> bool {
-    if command.contains('/') {
-        return is_executable_path(Path::new(command));
-    }
-
-    let Some(path) = env::var_os("PATH") else {
+    let Some(normalized) = normalized_english_word(word) else {
         return false;
     };
-
-    env::split_paths(&path).any(|dir| is_executable_path(&dir.join(command)))
+    let cwd = working_dir.unwrap_or(Path::new("."));
+    !commands.names.contains(*word)
+        && !commands.directories(cwd).any(|dir| {
+            is_executable_path(&dir.join(word))
+                || (*word != normalized && is_executable_path(&dir.join(&normalized)))
+        })
 }
 
-fn is_executable_path(path: &Path) -> bool {
+pub(crate) fn is_executable_path(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
     };

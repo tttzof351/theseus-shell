@@ -55,11 +55,13 @@ impl Drop for ExternalTerminalGuard {
 impl Application {
     pub(super) fn ensure_shell_session(&mut self) -> io::Result<()> {
         if self.shell_session.is_none() {
-            self.shell_session = Some(SharedShell::start(PersistentShellConfig {
+            let session = SharedShell::start(PersistentShellConfig {
                 shell: self.shell_path.clone(),
                 env_vars: self.shell_env.clone(),
                 working_dir: self.working_dir.clone(),
-            })?);
+            })?;
+            self.shell_commands = session.lock()?.commands.clone();
+            self.shell_session = Some(session);
         }
         Ok(())
     }
@@ -105,6 +107,7 @@ impl Application {
         {
             self.working_dir = Some(working_dir);
         }
+        self.shell_commands = session.commands.clone();
         drop(session);
         let text = output.transcript_lossy();
         let primary = primary_screen_output(&text);
