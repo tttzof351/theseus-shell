@@ -53,6 +53,10 @@ trait AgentTool {
         format_tool_call_name(self.name())
     }
 
+    fn preview(&self, _arguments: &Value, _context: &AgentRunContext) -> Option<String> {
+        None
+    }
+
     fn execute(&self, arguments: &Value, context: &AgentRunContext) -> io::Result<ToolOutput>;
 }
 

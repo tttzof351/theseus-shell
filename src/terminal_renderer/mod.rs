@@ -236,12 +236,14 @@ pub enum PhysicalCell {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalRow {
+    pub(crate) background: Option<TerminalColor>,
     pub cells: Vec<PhysicalCell>,
 }
 
 impl PhysicalRow {
     pub fn empty(width: usize) -> Self {
         Self {
+            background: None,
             cells: vec![PhysicalCell::Empty; width],
         }
     }
@@ -665,6 +667,7 @@ impl LayoutBuilder {
     }
 
     pub fn write_line(&mut self, text: &str, cursor_offset: Option<usize>, styles: &CellStyles) {
+        let first_row = self.row;
         let mut char_offset = 0;
 
         for (byte_offset, ch) in text.char_indices() {
@@ -718,6 +721,11 @@ impl LayoutBuilder {
             char_offset += 1;
         }
 
+        if !self.measure_only && styles.line_background.is_some() {
+            for row in &mut self.rows[first_row..=self.row] {
+                row.background = styles.line_background;
+            }
+        }
         if cursor_offset == Some(char_offset) {
             if self.column == self.width {
                 self.start_row();
@@ -922,7 +930,7 @@ fn redraw_rows(
             }
             text
         } else {
-            row_terminal_text(row, 0, end)
+            paint_row(row, end)
         };
         operations.push(PhysicalOperation::Write(text));
     }
@@ -935,6 +943,20 @@ pub fn row_content_end(row: &PhysicalRow) -> Option<usize> {
         .iter()
         .rposition(|cell| !matches!(cell, PhysicalCell::Empty))
         .map(|index| index + 1)
+        .or(row.background.map(|_| 0))
+}
+
+// Erase the unused suffix with the row color. Literal spaces would reflow
+// as text on resize. EL at the right margin would erase the last glyph.
+fn paint_row(row: &PhysicalRow, end: usize) -> String {
+    let mut text = row_terminal_text(row, 0, end);
+    if let Some(color) = row.background
+        && end < row.cells.len()
+    {
+        push_color_escape(&mut text, color, false);
+        text.push_str("\x1b[K\x1b[0m");
+    }
+    text
 }
 
 pub fn changed_row_operations(
@@ -980,6 +1002,23 @@ fn changed_rows(
             continue;
         }
 
+        // A change to the fill also changes cells beyond the last glyph.
+        if previous_row.background != next_row.background
+            || (next_row.background.is_some()
+                && row_content_end(next_row) < row_content_end(previous_row))
+        {
+            operations.push(PhysicalOperation::MoveCursor(PhysicalPosition {
+                row: row_index,
+                column: 0,
+            }));
+            if next_row.background.is_none() {
+                operations.push(PhysicalOperation::ClearToEndOfLine);
+            }
+            if let Some(end) = row_content_end(next_row) {
+                operations.push(PhysicalOperation::Write(paint_row(next_row, end)));
+            }
+            continue;
+        }
         let Some((start, end)) = changed_cell_span(previous_row, next_row) else {
             continue;
         };
@@ -1130,9 +1169,13 @@ pub fn row_terminal_text(row: &PhysicalRow, start: usize, end: usize) -> String 
     for cell in &row.cells[start..end] {
         match cell {
             PhysicalCell::Empty => {
-                if current_style != CellStyle::default() {
-                    push_style_escape(&mut output, CellStyle::default());
-                    current_style = CellStyle::default();
+                let blank = CellStyle {
+                    background: row.background,
+                    ..CellStyle::default()
+                };
+                if current_style != blank {
+                    push_style_escape(&mut output, blank);
+                    current_style = blank;
                 }
                 output.push(' ');
             }
@@ -1302,6 +1345,58 @@ mod tests {
 
     fn visible_text(row: &PhysicalRow) -> String {
         row_text(row, 0, row.cells.len()).trim_end().to_string()
+    }
+
+    #[test]
+    fn row_fill_survives_wrap_shrink_and_empty_rows_without_padding() {
+        let mut parser = vt100::Parser::new(4, 6, 0);
+        let mut previous = None;
+        let color = TerminalColor::Rgb(234, 243, 255);
+        for (text, filled) in [
+            ("abcd界z", true),
+            ("abcd界", true),
+            ("ab", true),
+            ("", true),
+            ("", false),
+            ("plain", false),
+        ] {
+            let mut screen = VirtualScreen::with_line("", text, 0);
+            if filled {
+                screen.line_styles[0].line_background = Some(color);
+                screen.line_styles[0].map(|style| style.background = Some(color));
+            }
+            let next = layout_virtual_screen(&screen, size(6, 4));
+            let mut bytes = Vec::new();
+            apply_diff(
+                &mut bytes,
+                &diff_physical_terminal(previous.as_ref(), &next),
+            )
+            .unwrap();
+            assert!(!bytes.contains(&b' '), "unexpected padding");
+            parser.process(&bytes);
+            let screen = parser.screen();
+            assert_eq!(
+                screen.rows(0, 6).next().unwrap(),
+                text.trim_end_matches('z')
+            );
+            for row in 0..3 {
+                let expected = if filled && (row == 0 || (row == 1 && text.ends_with('z'))) {
+                    vt100::Color::Rgb(234, 243, 255)
+                } else {
+                    vt100::Color::Default
+                };
+                for col in 0..6 {
+                    let cell = screen.cell(row, col).unwrap();
+                    // vt100 stores the attributes of a wide glyph on its leading cell.
+                    if cell.is_wide_continuation() {
+                        assert_eq!((row, col), (0, 5));
+                        continue;
+                    }
+                    assert_eq!(cell.bgcolor(), expected, "{text:?} at ({row}, {col})");
+                }
+            }
+            previous = Some(next);
+        }
     }
 
     #[test]

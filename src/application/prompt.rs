@@ -39,8 +39,7 @@ struct GitStatus {
 impl Prompt {
     pub(super) fn new(cwd: Option<&Path>) -> Self {
         let mut prompt = Self {
-            text_routes: env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
-                || env::var_os("TERM").is_some_and(|v| v == "dumb"),
+            text_routes: !super::colors_enabled(),
             ..Self::default()
         };
         prompt.rebuild(cwd, PromptSettings::default());

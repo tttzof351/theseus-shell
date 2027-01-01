@@ -207,6 +207,11 @@ impl Application {
     }
 }
 
+fn colors_enabled() -> bool {
+    env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && env::var_os("TERM").is_none_or(|term| term != "dumb")
+}
+
 fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(PathBuf::from)
 }

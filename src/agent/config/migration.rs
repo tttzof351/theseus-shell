@@ -46,6 +46,8 @@ struct SectionUpdates {
     add_show_route: bool,
     add_shell_history: bool,
     add_tool_output_lines: bool,
+    add_message_backgrounds: bool,
+    add_message_palette: bool,
     add_history_settings: bool,
 }
 
@@ -57,6 +59,8 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
         && !updates.add_show_route
         && !updates.add_shell_history
         && !updates.add_tool_output_lines
+        && !updates.add_message_backgrounds
+        && !updates.add_message_palette
         && !updates.add_history_settings
     {
         return Ok((providers, upgraded_providers));
@@ -102,6 +106,21 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
             .object_value("shell_settings")
             .ok_or_else(|| invalid("Expected shell_settings object"))?
             .append("save_command_output", true.into());
+    }
+    if updates.add_message_backgrounds {
+        object
+            .object_value("shell_settings")
+            .ok_or_else(|| invalid("Expected shell_settings object"))?
+            .append("message_backgrounds", true.into());
+    }
+    if updates.add_message_palette {
+        object
+            .object_value("shell_settings")
+            .ok_or_else(|| invalid("Expected shell_settings object"))?
+            .append(
+                "message_palette",
+                super::config_input(super::MessagePalette::default().to_json()),
+            );
     }
     if updates.add_tool_output_lines {
         object
@@ -181,18 +200,18 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
             unique_keys(section, key)?;
         }
     }
-    let prompt = root
-        .get_object("shell_settings")
-        .and_then(|s| s.get_object("prompt"));
+    let shell = root.get_object("shell_settings");
+    if let Some(palette) = shell.and_then(|s| s.get_object("message_palette")) {
+        unique_keys(palette, "shell_settings.message_palette")?;
+    }
+    let prompt = shell.and_then(|s| s.get_object("prompt"));
     if let Some(prompt) = prompt {
         unique_keys(prompt, "shell_settings.prompt")?;
     }
     // The new output preference also distinguishes an explicit opt-out from
     // an old default allowlist. Never re-enable a tool removed after migration.
     let old_tools = ["read_file", "write_file", "edit_file", "bash"];
-    let add_shell_history = root
-        .get_object("shell_settings")
-        .is_none_or(|s| s.get("save_command_output").is_none())
+    let add_shell_history = shell.is_none_or(|s| s.get("save_command_output").is_none())
         && root
             .get_object("agent_settings")
             .and_then(|a| a.get_array("build_in_tools"))
@@ -208,9 +227,9 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
     let updates = SectionUpdates {
         add_history_settings: root.get("history_settings").is_none(),
         add_shell_history,
-        add_tool_output_lines: root
-            .get_object("shell_settings")
-            .is_none_or(|s| s.get("tool_output_lines").is_none()),
+        add_message_backgrounds: shell.is_none_or(|s| s.get("message_backgrounds").is_none()),
+        add_message_palette: shell.is_none_or(|s| s.get("message_palette").is_none()),
+        add_tool_output_lines: shell.is_none_or(|s| s.get("tool_output_lines").is_none()),
         legacy_limit,
         add_show_route: prompt.is_none_or(|p| p.get("show_route").is_none()),
     };
@@ -447,6 +466,100 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(self.0.parent().unwrap());
         }
+    }
+
+    #[test]
+    fn message_palette_migrates_once_and_supports_partial_overrides() {
+        let mut value: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let shell = value["shell_settings"].as_object_mut().unwrap();
+        let defaults = shell.remove("message_palette").unwrap();
+        assert_eq!(
+            defaults,
+            serde_json::json!({
+                "tool_call": "#FFF0DF", "tool_output": "#EAF3FF",
+                "llm_content": "#EAF8EE", "llm_reasoning": "#EAF8EE"
+            })
+        );
+        shell.insert("message_backgrounds".into(), false.into());
+        let file = File::new(&format!("// keep\n{value}"));
+        let config = load(&file.0).unwrap();
+        assert!(!config.shell_settings.message_backgrounds);
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        assert!(migrated.starts_with("// keep"));
+        let parsed =
+            jsonc_parser::parse_to_serde_value::<Value>(&migrated, &jsonc_parse_options()).unwrap();
+        assert_eq!(parsed["shell_settings"]["message_palette"], defaults);
+        assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+
+        value["shell_settings"]["message_palette"] = serde_json::json!({
+            "tool_call": null, "llm_content": "#aB01cD"
+        });
+        let file = File::new(&value.to_string());
+        let config = load(&file.0).unwrap();
+        let palette = config.shell_settings.message_palette;
+        assert_eq!(palette.tool_call, None);
+        assert_eq!(palette.tool_output, Some([234, 243, 255]));
+        assert_eq!(palette.llm_content, Some([171, 1, 205]));
+        assert_eq!(palette.llm_reasoning, Some([234, 248, 238]));
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), value.to_string());
+        assert_eq!(
+            AgentConfig::from_jsonc(&config.to_jsonc())
+                .unwrap()
+                .shell_settings
+                .message_palette,
+            palette
+        );
+    }
+
+    #[test]
+    fn invalid_palettes_report_the_setting_without_rewriting_the_config() {
+        let mut value: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        value["shell_settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("message_backgrounds");
+        for invalid in [
+            "false",
+            "null",
+            r#"{"unknown":null}"#,
+            r#"{"tool_call":42}"#,
+            r##"{"tool_output":"#123"}"##,
+            r#"{"llm_content":"112233"}"#,
+            r##"{"llm_content":"#ZX1234"}"##,
+            r#"{"llm_content":null,"llm_content":null}"#,
+        ] {
+            value["shell_settings"]["message_palette"] = "invalid".into();
+            let text = value.to_string().replace("\"invalid\"", invalid);
+            let file = File::new(&text);
+            let error = load(&file.0).unwrap_err();
+            assert!(
+                error.to_string().contains("shell_settings.message_palette"),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn message_backgrounds_default_on_and_preserve_an_explicit_opt_out() {
+        let mut value: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let shell = value["shell_settings"].as_object_mut().unwrap();
+        assert_eq!(shell.remove("message_backgrounds"), Some(Value::from(true)));
+        let file = File::new(&format!("// keep\n{value}"));
+        assert!(load(&file.0).unwrap().shell_settings.message_backgrounds);
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        assert!(migrated.starts_with("// keep"));
+        assert!(migrated.contains(r#""message_backgrounds": true"#));
+        assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+        value["shell_settings"]["message_backgrounds"] = false.into();
+        let file = File::new(&value.to_string());
+        assert!(!load(&file.0).unwrap().shell_settings.message_backgrounds);
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), value.to_string());
+        value["shell_settings"]["message_backgrounds"] = "false".into();
+        assert!(AgentConfig::from_jsonc(&value.to_string()).is_err());
     }
 
     #[test]
@@ -720,6 +833,9 @@ mod tests {
                     .unwrap();
             value["shell_settings"]["prompt"]["show_route"] = true.into();
             value["shell_settings"]["tool_output_lines"] = Value::Null;
+            value["shell_settings"]["message_backgrounds"] = true.into();
+            value["shell_settings"]["message_palette"] =
+                super::super::MessagePalette::default().to_json();
             assert_eq!(parsed, value);
             if source.contains("/* keep this comment */") {
                 assert!(migrated.contains("/* keep this comment */"));

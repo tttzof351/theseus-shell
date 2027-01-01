@@ -3,6 +3,7 @@
 use std::{collections::HashMap, io, sync::Arc};
 
 use super::{ansi::markdown_lines_with_groups, ansi_decoder::AnsiDecoder};
+use crate::agent::config::MessagePalette;
 use crate::common::events::{BackendEvent, BlockId, BlockKind, OperationId, Outcome, OutputEvent};
 use crate::terminal_renderer::managed::{LineOrigins, PublicationUnit, RowIdentity};
 use crate::terminal_renderer::{RenderLine, TerminalColor};
@@ -22,12 +23,45 @@ struct Block {
     operation: Option<OperationId>,
     id: BlockId,
     kind: BlockKind,
+    background: Option<[u8; 3]>,
     source: Source,
     // Source revision only: lifecycle changes don't reformat unchanged text.
     revision: u64,
     replacement_revision: u64,
     outcome: Option<Outcome>,
     cache: Option<(u64, usize, Arc<[RenderLine]>)>,
+}
+
+fn message_background(kind: BlockKind, palette: MessagePalette) -> Option<[u8; 3]> {
+    match kind {
+        BlockKind::ToolPreview => palette.tool_call,
+        BlockKind::ToolOutput => palette.tool_output,
+        BlockKind::Markdown => palette.llm_content,
+        BlockKind::Reasoning => palette.llm_reasoning,
+        BlockKind::Notice | BlockKind::Diagnostic => None,
+    }
+}
+
+fn message_foreground([r, g, b]: [u8; 3], reasoning: bool) -> TerminalColor {
+    // Compare the contrast of white and the default dark text using sRGB luminance.
+    let linear = |value: u8| {
+        let c = f64::from(value) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    if reasoning && luminance > 0.7 {
+        return TerminalColor::BrightBlack;
+    }
+    // #202A34 has a relative luminance of about 0.022.
+    if (luminance + 0.05).powi(2) < 1.05 * (0.022 + 0.05) {
+        TerminalColor::Rgb(255, 255, 255)
+    } else {
+        TerminalColor::Rgb(32, 42, 52)
+    }
 }
 
 impl Block {
@@ -88,11 +122,21 @@ impl Block {
                     super::ansi::style_notice(line);
                 }
             }
-            if self.kind == BlockKind::Reasoning {
+            let reasoning = self.kind == BlockKind::Reasoning;
+            let background = self.background.map(|[r, g, b]| TerminalColor::Rgb(r, g, b));
+            let foreground = self
+                .background
+                .map(|rgb| message_foreground(rgb, reasoning))
+                .or_else(|| reasoning.then_some(TerminalColor::BrightBlack));
+            if reasoning || background.is_some() {
                 for line in &mut lines {
+                    line.styles.line_background = background;
                     line.styles.map(|style| {
-                        style.foreground = Some(TerminalColor::BrightBlack);
-                        style.italic = true;
+                        style.italic |= reasoning;
+                        if style.background.is_none() {
+                            style.background = background;
+                            style.foreground = style.foreground.or(foreground);
+                        }
                     });
                 }
             }
@@ -104,6 +148,7 @@ impl Block {
 
 #[derive(Debug, Clone, Default)]
 struct OperationState {
+    palette: Option<MessagePalette>,
     paused: HashMap<BlockId, AnsiDecoder>,
     sequence: u64,
     finished: bool,
@@ -184,6 +229,7 @@ impl OutputDocument {
             operation: None,
             id: BlockId(0),
             kind: BlockKind::Diagnostic,
+            background: None,
             source: Source::Prepared(lines),
             revision: 0,
             replacement_revision: 0,
@@ -193,8 +239,17 @@ impl OutputDocument {
         Some(self.next_identity)
     }
 
-    pub(super) fn start_operation(&mut self, operation: OperationId) {
-        self.operations.entry(operation).or_default();
+    pub(super) fn start_operation(
+        &mut self,
+        operation: OperationId,
+        palette: Option<MessagePalette>,
+    ) {
+        self.operations
+            .entry(operation)
+            .or_insert_with(|| OperationState {
+                palette,
+                ..Default::default()
+            });
     }
 
     pub(super) fn finish_operation(&mut self, operation: OperationId, outcome: Outcome) {
@@ -255,6 +310,9 @@ impl OutputDocument {
             operation: Some(operation),
             id,
             kind,
+            background: self.operations[&operation]
+                .palette
+                .and_then(|palette| message_background(kind, palette)),
             source,
             revision: 0,
             replacement_revision: 0,
@@ -507,12 +565,58 @@ mod tests {
     use crate::common::{cancellation::CancellationEvent, events::EventSink};
 
     #[test]
+    fn palette_can_disable_a_single_message_background() {
+        let (sink, events) = EventSink::channel(CancellationEvent::new());
+        let mut doc = OutputDocument::default();
+        doc.start_operation(
+            sink.operation(),
+            Some(MessagePalette {
+                tool_output: None,
+                ..Default::default()
+            }),
+        );
+        sink.message(BlockKind::ToolPreview, "command").unwrap();
+        sink.message(BlockKind::ToolOutput, "result").unwrap();
+        for event in events.try_iter() {
+            assert!(doc.apply(event));
+        }
+        let rendered = doc.render(80);
+        assert!(rendered.lines[0].styles.line_background.is_some());
+        assert_eq!(rendered.lines[1], RenderLine::plain("result"));
+    }
+
+    #[test]
+    fn message_backgrounds_preserve_ansi_overrides_and_leave_notices_alone() {
+        let (sink, events) = EventSink::channel(CancellationEvent::new());
+        let mut doc = OutputDocument::default();
+        doc.start_operation(sink.operation(), Some(MessagePalette::default()));
+        sink.message(BlockKind::ToolOutput, "\x1b[1;31mA\x1b[44mB\x1b[0mC")
+            .unwrap();
+        sink.message(BlockKind::Notice, "Skill read").unwrap();
+        for event in events.try_iter() {
+            assert!(doc.apply(event));
+        }
+        let rendered = doc.render(80);
+        let styles = &rendered.lines[0].styles;
+        assert_eq!(
+            styles.line_background,
+            Some(TerminalColor::Rgb(234, 243, 255))
+        );
+        assert!(styles[0].bold);
+        assert_eq!(styles[0].foreground, Some(TerminalColor::Red));
+        assert_eq!(styles[0].background, styles.line_background);
+        assert_eq!(styles[1].background, Some(TerminalColor::Blue));
+        assert_eq!(styles[2].background, styles.line_background);
+        assert_eq!(rendered.lines[1].styles.line_background, None);
+    }
+
+    #[test]
     fn subthreshold_markdown_stays_in_background_layout_after_cancellation() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut document = OutputDocument::default();
         document.append_lines(vec![RenderLine::plain("user> prompt")]);
         assert!(!document.requires_background_layout());
-        document.start_operation(sink.operation());
+        document.start_operation(sink.operation(), None);
         let block = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(
             block,
@@ -542,7 +646,7 @@ mod tests {
             crate::common::cancellation::CancellationEvent::new(),
         );
         let mut document = OutputDocument::default();
-        document.start_operation(sink.operation());
+        document.start_operation(sink.operation(), None);
         let block = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(block, "**unchanged**").unwrap();
         for event in events.try_iter() {
@@ -587,7 +691,7 @@ mod tests {
             for finish_operation in [false, true] {
                 let (sink, events) = EventSink::channel(CancellationEvent::new());
                 let mut doc = OutputDocument::default();
-                doc.start_operation(sink.operation());
+                doc.start_operation(sink.operation(), None);
                 let id = sink.start_block(BlockKind::Markdown).unwrap();
                 sink.text(id, "**FIRST**\n\n```rust\nlet value = 1;")
                     .unwrap();
@@ -653,7 +757,7 @@ mod tests {
         for finish_operation in [false, true] {
             let (sink, events) = EventSink::channel(CancellationEvent::new());
             let mut doc = OutputDocument::default();
-            doc.start_operation(sink.operation());
+            doc.start_operation(sink.operation(), None);
             let id = sink.start_block(BlockKind::ToolOutput).unwrap();
             sink.emit(OutputEvent::BytesAppended {
                 id,
@@ -693,7 +797,7 @@ mod tests {
     fn backend_activity_and_failure_cannot_inject_terminal_controls() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = OutputDocument::default();
-        doc.start_operation(sink.operation());
+        doc.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(id, "preserved answer").unwrap();
         sink.activity("\x1b[2JWaiting", "\x1b]0;TITLE\x07remote\nstep\t2")
@@ -751,7 +855,7 @@ mod tests {
     fn live_markdown_replaces_same_block_and_finish_preserves_source_and_style() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = OutputDocument::default();
-        doc.start_operation(sink.operation());
+        doc.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(id, "**Hello**\n\n```rust\nlet n = 1;").unwrap();
         for event in events.try_iter() {
@@ -794,7 +898,7 @@ mod tests {
     fn growing_nested_list_keeps_indentation_styles_and_source_across_widths() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = OutputDocument::default();
-        doc.start_operation(sink.operation());
+        doc.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(id, "* **PARENT**\n * CHILD").unwrap();
         for event in events.try_iter() {
@@ -845,7 +949,7 @@ mod tests {
     fn late_reference_definition_reformats_open_block_without_changing_source() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = OutputDocument::default();
-        doc.start_operation(sink.operation());
+        doc.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         let source = "[**GUIDE**][doc]\n\n[doc]: https://example.test/guide\n";
         sink.text(id, "[**GUIDE**][doc]").unwrap();
@@ -904,7 +1008,7 @@ mod tests {
     fn clear_retains_reference_context_without_restoring_hidden_output() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = OutputDocument::default();
-        doc.start_operation(sink.operation());
+        doc.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(id, "[doc]: https://example.test/guide\n\nHIDDEN\n\n")
             .unwrap();
@@ -933,7 +1037,7 @@ mod tests {
     fn cancel_preserves_prefix_and_rejects_late_or_duplicate_events() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = OutputDocument::default();
-        doc.start_operation(sink.operation());
+        doc.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(id, "before cancel").unwrap();
         sink.finish(Outcome::Cancelled).unwrap();
@@ -951,7 +1055,7 @@ mod tests {
     fn clear_during_update_hides_old_source_without_sealing_open_block() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = OutputDocument::default();
-        doc.start_operation(sink.operation());
+        doc.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(id, "OLD\n").unwrap();
         for event in events.try_iter() {

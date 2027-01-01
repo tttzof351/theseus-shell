@@ -400,9 +400,9 @@ fn run_background(
         started.status,
         started.path.display()
     );
-    let publish = |kind, text: &str| {
+    let publish = |text: &str| {
         if let Some(output) = &context.output {
-            output.message(kind, text)
+            output.message(BlockKind::ToolOutput, text)
         } else {
             terminal_output::with_stdout(|stdout| {
                 stdout.write_all(text.as_bytes())?;
@@ -417,13 +417,13 @@ fn run_background(
         &mut lines,
     );
     let displayed = (|| {
-        publish(BlockKind::ToolPreview, &header)?;
+        publish(&header)?;
         if !preview.is_empty() {
             let mut text = String::from_utf8_lossy(preview).into_owned();
             if preview.len() < bytes.len() {
                 text.push_str("…\n");
             }
-            publish(BlockKind::ToolOutput, &text)?;
+            publish(&text)?;
         }
         if context.cancellation.cancel_if_interrupted() {
             return Err(io::ErrorKind::Interrupted.into());

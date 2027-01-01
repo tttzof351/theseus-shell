@@ -16,6 +16,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Tool rows have a light background. Only the terminal default foreground
+// is replaced for contrast, including the unstyled prompt separator.
+pub(crate) fn tool_foreground(color: vt100::Color) -> vt100::Color {
+    match color {
+        vt100::Color::Default => vt100::Color::Rgb(32, 42, 52),
+        other => other,
+    }
+}
+
 pub(crate) fn wait_cli_exit(
     mut child: std::process::Child,
     deadline: Duration,

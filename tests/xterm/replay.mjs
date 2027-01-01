@@ -37,6 +37,16 @@ function check(terminal, expected, name) {
   for (const [key, haystack] of [['screenExcludes', state.screen], ['normalExcludes', state.normal], ['historyExcludes', state.history]]) {
     for (const text of expected[key] ?? []) assert.ok(!haystack.includes(text), `${name}: ${key} contains ${text}`);
   }
+  for (const [marker, color] of expected.backgrounds ?? []) {
+    const row = state.normal.split('\n').findIndex(line => line.includes(marker));
+    assert.ok(row >= 0, name + ': missing row ' + marker);
+    const line = terminal.buffer.normal.getLine(row);
+    for (let col = 0; col < terminal.cols; col++) {
+      const cell = line.getCell(col);
+      assert.ok(color === null ? cell.isBgDefault() : cell.isBgRGB() && cell.getBgColor() === color,
+        name + ': wrong background at ' + marker + ' column ' + col);
+    }
+  }
   let last = -1;
   for (const text of expected.normalOnce ?? []) {
     assert.equal(state.normal.split(text).length - 1, 1, `${name}: expected ${text} exactly once`);

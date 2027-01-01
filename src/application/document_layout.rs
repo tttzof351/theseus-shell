@@ -237,7 +237,7 @@ mod tests {
     fn completion_and_new_output_share_unchanged_layout_without_mutating_preview() {
         let mut document = OutputDocument::default();
         let (sink, events) = EventSink::channel(CancellationEvent::new());
-        document.start_operation(sink.operation());
+        document.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(id, &"**UNCHANGED** text\n\n".repeat(100))
             .unwrap();
@@ -315,7 +315,7 @@ mod tests {
         };
         let mut document = OutputDocument::default();
         let (sink, events) = EventSink::channel(CancellationEvent::new());
-        document.start_operation(sink.operation());
+        document.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         let text = (0..60000)
             .map(|i| format!("**WORD_{i:04}** "))
@@ -369,7 +369,7 @@ mod tests {
     fn resize_discards_ready_layout_and_returns_formatted_current_width() {
         let mut document = OutputDocument::default();
         let (sink, events) = EventSink::channel(CancellationEvent::new());
-        document.start_operation(sink.operation());
+        document.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(
             id,
@@ -405,7 +405,7 @@ mod tests {
     fn clear_and_replace_discard_completed_old_generations() {
         let mut document = OutputDocument::default();
         let (sink, events) = EventSink::channel(CancellationEvent::new());
-        document.start_operation(sink.operation());
+        document.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(id, "HIDDEN_OLD\n\n").unwrap();
         for event in events.try_iter() {
@@ -450,7 +450,7 @@ mod tests {
     fn append_prefix_remains_preview_until_finished_snapshot_arrives() {
         let mut document = OutputDocument::default();
         let (sink, events) = EventSink::channel(CancellationEvent::new());
-        document.start_operation(sink.operation());
+        document.start_operation(sink.operation(), None);
         let id = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(id, "**PREFIX**").unwrap();
         for event in events.try_iter() {

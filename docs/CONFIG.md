@@ -270,6 +270,35 @@ This setting only affects display. Commands you run yourself, the result sent
 to the model, log files and [shell history](#agent-access-to-shell-history)
 keep their own settings.
 
+## Message backgrounds
+
+Interactive sessions use full-width backgrounds for agent messages. Your
+input and shell commands keep the terminal background. Theseus adds these
+defaults to older configs when the palette is missing.
+
+```jsonc
+{
+  "shell_settings": {
+    "message_backgrounds": true,
+    "message_palette": {
+      "tool_call": "#FFF0DF",
+      "tool_output": "#EAF3FF",
+      "llm_content": "#EAF8EE",
+      "llm_reasoning": "#EAF8EE"
+    }
+  }
+}
+```
+
+Use `#RRGGBB` or set an individual color to `null` to keep the terminal
+background for that message type. Omitted colors use the defaults above.
+Plain text switches to white on dark backgrounds. Explicit ANSI colors
+and syntax highlighting take precedence.
+
+Set `message_backgrounds` to `false` to disable all fills without losing your
+palette. A nonempty `NO_COLOR` or `TERM=dumb` also disables them. The colors
+require a truecolor terminal and do not affect `theseus -p`.
+
 ## Shell prompt
 
 By default the prompt shows your username and the current directory. To add

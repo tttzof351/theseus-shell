@@ -213,17 +213,24 @@ fn log_tool_call(
         return Ok(());
     }
 
+    let header = tool.display(arguments, context);
+    let preview = tool.preview(arguments, context);
     if let Some(output) = &context.output {
-        return output.message(
-            crate::common::events::BlockKind::ToolPreview,
-            &tool.display(arguments, context),
-        );
+        use crate::common::events::BlockKind;
+        output.message(BlockKind::ToolPreview, &header)?;
+        if let Some(preview) = preview {
+            output.message(BlockKind::ToolOutput, &format!("\n{preview}"))?;
+        }
+        return Ok(());
     }
 
     terminal_output::with_stdout(|stdout| {
         use std::io::Write;
 
-        writeln!(stdout, "{}", tool.display(arguments, context))?;
+        writeln!(stdout, "{header}")?;
+        if let Some(preview) = preview {
+            writeln!(stdout, "\n{preview}")?;
+        }
         stdout.flush()
     })
 }

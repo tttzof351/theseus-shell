@@ -107,6 +107,7 @@ impl PartialPublication {
             provenance.is_some_and(|origins| origins.characters.iter().any(Option::is_some));
         let preserve_columns = provenance.is_some_and(|origins| origins.preserve_columns);
         let mut next = PhysicalRow::empty(physical.cells.len());
+        next.background = physical.background;
         let mut column = 0;
         let mut character = layout.row_text_ranges[row].start;
         let mut prefix_character = 0;

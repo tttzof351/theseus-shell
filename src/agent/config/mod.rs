@@ -98,10 +98,31 @@ pub struct ImageInputSettings {
 pub struct ShellSettings {
     pub autosuggestions: bool,
     pub save_command_output: bool,
+    pub message_backgrounds: bool,
+    pub message_palette: MessagePalette,
     pub tool_output_lines: Option<usize>,
     pub prompt: PromptSettings,
     pub completion: CompletionSettings,
     pub shell_highlight: ShellHighlightPalette,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessagePalette {
+    pub tool_call: Option<[u8; 3]>,
+    pub tool_output: Option<[u8; 3]>,
+    pub llm_content: Option<[u8; 3]>,
+    pub llm_reasoning: Option<[u8; 3]>,
+}
+
+impl Default for MessagePalette {
+    fn default() -> Self {
+        Self {
+            tool_call: Some([255, 240, 223]),
+            tool_output: Some([234, 243, 255]),
+            llm_content: Some([234, 248, 238]),
+            llm_reasoning: Some([234, 248, 238]),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -344,6 +365,8 @@ impl Default for ShellSettings {
         Self {
             autosuggestions: true,
             save_command_output: true,
+            message_backgrounds: true,
+            message_palette: MessagePalette::default(),
             tool_output_lines: None,
             prompt: PromptSettings::default(),
             completion: CompletionSettings::default(),

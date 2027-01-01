@@ -1,9 +1,11 @@
 //! Character-indexed style runs. Uniform output costs one run, not one style per scalar.
-use super::CellStyle;
+use super::{CellStyle, TerminalColor};
 use std::ops::{Index, Range};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CellStyles {
+    // Fill unused columns on every wrapped row, including empty lines.
+    pub(crate) line_background: Option<TerminalColor>,
     runs: Vec<(usize, CellStyle)>, // exclusive character end, style
 }
 
@@ -68,7 +70,10 @@ impl CellStyles {
         }
     }
     pub fn slice(&self, range: Range<usize>) -> Self {
-        let mut result = Self::default();
+        let mut result = Self {
+            line_background: self.line_background,
+            ..Self::default()
+        };
         let end = range.end.min(self.len());
         let first = self.runs.partition_point(|run| run.0 <= range.start);
         for &(run_end, style) in &self.runs[first..] {

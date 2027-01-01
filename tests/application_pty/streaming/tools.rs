@@ -237,7 +237,12 @@ fn configured_prompt_tracks_git_shell_status_and_agent_edits() -> io::Result<()>
                 .cell(editor.screen().cursor_position().0, col)
                 .unwrap();
             let actual = screen.cell(row as u16, col).unwrap();
-            assert_eq!(actual.fgcolor(), expected.fgcolor(), "{command} at {col}");
+            let foreground = if command == "touch new_file" {
+                tool_foreground(expected.fgcolor())
+            } else {
+                expected.fgcolor()
+            };
+            assert_eq!(actual.fgcolor(), foreground, "{command} at {col}");
             assert_eq!(actual.bold(), expected.bold(), "{command} at {col}");
         }
     }
@@ -259,11 +264,62 @@ fn configured_prompt_tracks_git_shell_status_and_agent_edits() -> io::Result<()>
 }
 
 #[test]
+fn edit_preview_separates_the_call_from_the_colored_diff() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let config_path = home.join(".theseus/config.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+    config["agent_settings"]["build_in_tools"] = json!(["edit_file"]);
+    config["shell_settings"] = json!({"message_palette": {
+        "tool_call": "#ffddcc", "tool_output": "#DEEFFA", "llm_content": "#162032", "llm_reasoning": "#302140"
+    }});
+    fs::write(config_path, serde_json::to_vec(&config)?)?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir(&cwd)?;
+    fs::write(cwd.join("notes.txt"), "before\n")?;
+    let mut ui = Ui::start_in(home, server, &cwd)?;
+    ui.app.write("/ask edit notes\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    let mut call = tool_delta("");
+    call["tool_calls"][0]["function"] = json!({
+        "name": "edit_file",
+        "arguments": json!({"path":"notes.txt","oldString":"before","newString":"after"}).to_string()
+    });
+    ui.server.delta(call)?;
+    ui.server.finish("tool_calls")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.delta(json!({"reasoning": "EDIT_REASONING"}))?;
+    ui.server.content("EDIT_COMPLETE")?;
+    ui.server.finish("stop")?;
+    let frame = ui.wait(|s| s.contents().contains("EDIT_COMPLETE") && spinner(s).is_none())?;
+    for (line, color) in [("-before", 1), ("+after", 2)] {
+        let screen = frame.screen();
+        let row = screen.rows(0, SIZE.cols).position(|s| s == line).unwrap() as u16;
+        let cell = screen.cell(row, 0).unwrap();
+        assert_eq!(cell.fgcolor(), vt100::Color::Idx(color));
+        assert_eq!(cell.bgcolor(), vt100::Color::Rgb(222, 239, 250));
+    }
+    for marker in ["EDIT_REASONING", "EDIT_COMPLETE"] {
+        let screen = frame.screen();
+        let row = screen
+            .rows(0, SIZE.cols)
+            .position(|s| s.starts_with(marker))
+            .unwrap() as u16;
+        let cell = screen.cell(row, 0).unwrap();
+        assert_eq!(cell.fgcolor(), vt100::Color::Rgb(255, 255, 255));
+        assert_eq!(cell.italic(), marker == "EDIT_REASONING");
+    }
+    ui.export_xterm("edit-preview")?;
+    ui.app.exit()
+}
+
+#[test]
 fn tool_output_lines_limits_live_preview_only() -> io::Result<()> {
     let (home, server) = SseServer::start()?;
     let path = home.join(".theseus/config.jsonc");
     let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    config["shell_settings"] = json!({"tool_output_lines":2});
+    config["shell_settings"] = json!({"tool_output_lines":2, "message_backgrounds":false});
     fs::write(path, serde_json::to_vec_pretty(&config)?)?;
     let cwd = home.join("theseus-shell");
     fs::create_dir(&cwd)?;
@@ -328,13 +384,17 @@ fn sse_bash_preview_keeps_editor_prompt_style_before_and_after_tool_cancel() -> 
             let expected = editor.screen().cell(editor_row, column).unwrap();
             let actual = screen.cell(row, column).unwrap();
             assert_eq!(actual.contents(), expected.contents());
-            assert_eq!(actual.fgcolor(), expected.fgcolor(), "color at {column}");
+            assert_eq!(
+                actual.fgcolor(),
+                tool_foreground(expected.fgcolor()),
+                "color at {column}"
+            );
             assert_eq!(actual.bold(), expected.bold(), "weight at {column}");
         }
         let marker = screen
             .cell(row, (prefix.chars().count() - 2) as u16)
             .unwrap();
-        assert_eq!(marker.fgcolor(), vt100::Color::Default);
+        assert_eq!(marker.fgcolor(), tool_foreground(vt100::Color::Default));
         assert!(!marker.bold());
     };
     let before = ui.wait(|screen| {
@@ -744,6 +804,16 @@ fn background_job_can_be_listed_and_stopped_while_agent_is_busy() -> io::Result<
         .find_map(|line| line.strip_prefix("Command output log: "))
         .unwrap();
     assert!(Path::new(path).is_file());
+    let frame = ui.wait(|s| s.contents().contains("Background PID"))?;
+    let row = frame
+        .screen()
+        .rows(0, SIZE.cols)
+        .position(|s| s.starts_with("Background PID"))
+        .unwrap() as u16;
+    assert_eq!(
+        frame.screen().cell(row, 0).unwrap().bgcolor(),
+        vt100::Color::Rgb(234, 243, 255)
+    );
     ui.server.headers()?;
     ui.app.write("/ps\r")?;
     ui.wait(|s| {

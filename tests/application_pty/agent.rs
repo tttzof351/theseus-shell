@@ -456,7 +456,7 @@ fn interrupted_agent_preserves_output_written_before_ctrl_c() -> io::Result<()> 
             assert_eq!(tool_cell.contents(), editor_cell.contents());
             assert_eq!(
                 tool_cell.fgcolor(),
-                editor_cell.fgcolor(),
+                tool_foreground(editor_cell.fgcolor()),
                 "prompt color at column {column}"
             );
             assert_eq!(
@@ -470,7 +470,7 @@ fn interrupted_agent_preserves_output_written_before_ctrl_c() -> io::Result<()> 
             .cell(row, (prefix.chars().count() - 2) as u16)
             .unwrap();
         assert!(!marker.bold(), "prompt style leaked onto >");
-        assert_eq!(marker.fgcolor(), vt100::Color::Default);
+        assert_eq!(marker.fgcolor(), tool_foreground(vt100::Color::Default));
     };
     assert_prompt_style(&preview);
 

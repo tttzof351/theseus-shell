@@ -257,7 +257,7 @@ mod tests {
     fn plain_and_document_reject_incompatible_payload_types_consistently() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = super::super::output_document::OutputDocument::default();
-        doc.start_operation(sink.operation());
+        doc.start_operation(sink.operation(), None);
         sink.emit(OutputEvent::Started).unwrap();
         let tool = sink.start_block(BlockKind::ToolOutput).unwrap();
         let text = sink.start_block(BlockKind::Markdown).unwrap();

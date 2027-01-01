@@ -734,6 +734,7 @@ fn prompt_row(
 /// Crop/pad cached cells without wrapping or leaving half of a wide character.
 fn fit_row(row: &PhysicalRow, width: usize) -> PhysicalRow {
     let mut fitted = PhysicalRow::empty(width);
+    fitted.background = row.background;
     for (column, cell) in row.cells.iter().enumerate().take(width) {
         if let PhysicalCell::Glyph {
             width: glyph_width, ..
@@ -765,7 +766,7 @@ fn publish_semantic_row(
     let end = row_content_end(row).unwrap_or(0);
     let text = match input {
         Some(input) => input.paint(row, end),
-        None => row_terminal_text(row, 0, end),
+        None => paint_row(row, end),
     };
     // A line feed at the bottom margin appends the top row to scrollback.
     // CSI S drops that row without saving it in xterm.js. Move explicitly
@@ -809,16 +810,21 @@ fn publish_row_at_width(
             }
             PhysicalCell::Empty => {
                 text.push(' ');
-                styles.push(CellStyle::default());
+                styles.push(CellStyle {
+                    background: row.background,
+                    ..CellStyle::default()
+                });
             }
             PhysicalCell::Continuation { .. } => {}
         }
     }
+    let mut styles = super::CellStyles::from(styles);
+    styles.line_background = row.background;
     let layout = CachedLogicalLayout::build(
         "",
         &text,
         &super::CellStyles::default(),
-        &styles.into(),
+        &styles,
         None,
         width,
     );

@@ -8,8 +8,8 @@ use crate::input::{ShellHighlightStyle, is_known_color_tag};
 
 use super::{
     AgentConfig, AgentSettings, ChatGptSettings, ImageInputSettings, LlmRequestSettings,
-    McpServerConfig, McpTransport, RequestSettings, ShellSettings, WebSearchSettings,
-    default_compact_prompt, models,
+    McpServerConfig, McpTransport, MessagePalette, RequestSettings, ShellSettings,
+    WebSearchSettings, default_compact_prompt, models,
 };
 
 const DEFAULT_MCP_TIMEOUT_SECONDS: usize = 60;
@@ -184,10 +184,12 @@ fn image_input_settings_jsonc(settings: &ImageInputSettings) -> String {
 
 fn shell_settings_jsonc(settings: &ShellSettings) -> String {
     format!(
-        "{{\n    \"autosuggestions\": {},\n    \"save_command_output\": {},\n    \"tool_output_lines\": {},\n    \"prompt\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
+        "{{\n    \"autosuggestions\": {},\n    \"save_command_output\": {},\n    \"tool_output_lines\": {},\n    \"message_backgrounds\": {},\n    \"message_palette\": {},\n    \"prompt\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
         settings.autosuggestions,
         settings.save_command_output,
         json!(settings.tool_output_lines),
+        settings.message_backgrounds,
+        pretty_json_indented(&settings.message_palette.to_json(), "    "),
         pretty_json_indented(&json!(settings.prompt), "    "),
         pretty_json_indented(&json!(settings.completion), "    "),
         pretty_json_indented(
@@ -195,6 +197,59 @@ fn shell_settings_jsonc(settings: &ShellSettings) -> String {
             "      "
         ),
     )
+}
+
+impl MessagePalette {
+    pub(super) fn to_json(self) -> Value {
+        let hex = |[r, g, b]: [u8; 3]| format!("#{r:02X}{g:02X}{b:02X}");
+        json!({
+            "tool_call": self.tool_call.map(hex),
+            "tool_output": self.tool_output.map(hex),
+            "llm_content": self.llm_content.map(hex),
+            "llm_reasoning": self.llm_reasoning.map(hex),
+        })
+    }
+
+    fn read(settings: &Map<String, Value>) -> io::Result<Self> {
+        let mut palette = Self::default();
+        let Some(value) = settings.get("message_palette") else {
+            return Ok(palette);
+        };
+        let fields = value.as_object().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "shell_settings.message_palette must be an object",
+            )
+        })?;
+        for (name, value) in fields {
+            let invalid = |reason: &str| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("shell_settings.message_palette.{name} {reason}"),
+                )
+            };
+            let color = match name.as_str() {
+                "tool_call" => &mut palette.tool_call,
+                "tool_output" => &mut palette.tool_output,
+                "llm_content" => &mut palette.llm_content,
+                "llm_reasoning" => &mut palette.llm_reasoning,
+                _ => return Err(invalid("is not a known message type")),
+            };
+            *color = if value.is_null() {
+                None
+            } else {
+                let rgb = value
+                    .as_str()
+                    .and_then(|s| s.strip_prefix('#'))
+                    .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .and_then(|s| u32::from_str_radix(s, 16).ok())
+                    .ok_or_else(|| invalid("must be #RRGGBB or null"))?;
+                let [_, r, g, b] = rgb.to_be_bytes();
+                Some([r, g, b])
+            };
+        }
+        Ok(palette)
+    }
 }
 
 fn shell_highlight_palette_json(palette: &BTreeMap<String, Option<ShellHighlightStyle>>) -> Value {
@@ -430,6 +485,9 @@ fn read_shell_settings(object: &Map<String, Value>) -> io::Result<ShellSettings>
     Ok(ShellSettings {
         prompt,
         save_command_output: read_optional_bool_field(settings, "save_command_output")?
+            .unwrap_or(true),
+        message_palette: MessagePalette::read(settings)?,
+        message_backgrounds: read_optional_bool_field(settings, "message_backgrounds")?
             .unwrap_or(true),
         tool_output_lines: match settings.get("tool_output_lines") {
             None | Some(Value::Null) => None,

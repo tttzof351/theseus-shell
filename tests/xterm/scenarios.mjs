@@ -392,12 +392,23 @@ export const scenarios = {
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
   },
+  'edit-preview': {
+    final: {
+      backgrounds: [
+        ['edit_file notes.txt', 0xffddcc], ['-before', 0xdeeffa], ['+after', 0xdeeffa],
+        ['EDIT_REASONING', 0x302140], ['EDIT_COMPLETE', 0x162032],
+      ],
+      normalOnce: ['edit_file notes.txt', '-before', '+after', 'EDIT_COMPLETE'],
+    },
+  },
   'tool-output-lines': {
     running: {
+      backgrounds: [['theseus-shell> printf', null], ['ROW_one', null]],
       screenContains: ['theseus-shell> printf', 'ROW_one', 'ROW_two', '…'],
       normalExcludes: ['ROW_three'], spinner: true,
     },
     final: {
+      backgrounds: [['PREVIEW_DONE', null]],
       normalOnce: ['ROW_one', 'ROW_two', 'PREVIEW_DONE', 'USER_three'],
       normalExcludes: ['ROW_three'], spinner: false,
     },
@@ -480,11 +491,18 @@ export const scenarios = {
     'table-preview-35': tablePreview(35),
     'table-complete': {
       osc133: commands(0),
+      backgrounds: [
+        ['/ask list files', null], ['theseus-shell> i=0', 0xfff0df], ['i=$((i+1))', 0xfff0df],
+        ['BASH_ROW_000', 0xeaf3ff], ['BASH_ROW_179', 0xeaf3ff],
+        ['TABLE_REASONING', 0xeaf8ee], ['TABLE_INTRO', 0xeaf8ee],
+        ['TABLE_ROW_019', 0xeaf8ee], ['TABLE_SUMMARY', 0xeaf8ee], ['KEPT_DRAFT', null],
+      ],
       screenContains: ['TABLE_SUMMARY', 'KEPT_DRAFT'], normalOnce: tableOutput,
       historyExcludes: ['KEPT_DRAFT'], cursorAfter: 'tester theseus-shell> KEPT_DRAFT', spinner: false,
     },
     final: {
       osc133: commands(0, 0),
+      backgrounds: [['AFTER_TABLE', null]],
       normalOnce: [...tableOutput, 'AFTER_TABLE'], normalExcludes: ['KEPT_DRAFT'],
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
@@ -496,6 +514,7 @@ export const scenarios = {
       screenExcludes: ['[doc]'], spinner: true,
     },
     'narrow-preview': {
+      backgrounds: [['UNICODE_界🙂', 0xeaf8ee], ['RESIZE_DRAFT', null]],
       osc133: running,
       size: [60, 18], screenContains: ['UNICODE_界🙂', 'RESIZE_DRAFT'],
       historyExcludes: ['RESIZE_DRAFT', 'UNICODE_'], bold: ['UNICODE_界🙂'],

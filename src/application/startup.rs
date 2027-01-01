@@ -140,9 +140,7 @@ fn load_config(path: Option<PathBuf>) -> io::Result<ConfigInit> {
 }
 
 fn print_cli_help() {
-    let color = io::stdout().is_terminal()
-        && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-        && env::var_os("TERM").is_none_or(|term| term != "dumb");
+    let color = io::stdout().is_terminal() && super::colors_enabled();
     let (heading, flag, arg, reset) = if color {
         ("\x1b[1;32m", "\x1b[1;36m", "\x1b[36m", "\x1b[0m")
     } else {

@@ -106,7 +106,7 @@ fn real_sse_usage_and_outcomes_reuse_source_cache_origins_and_prepared_lines() {
         let cancellation = CancellationEvent::new();
         let (sink, events) = EventSink::channel(cancellation.clone());
         let mut document = OutputDocument::default();
-        document.start_operation(sink.operation());
+        document.start_operation(sink.operation(), None);
         sink.emit(OutputEvent::Started).unwrap();
         let context = AgentRunContext {
             output: Some(sink),

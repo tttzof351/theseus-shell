@@ -41,40 +41,34 @@ impl AgentTool for EditFileTool {
         })
     }
 
-    fn display(&self, arguments: &Value, context: &AgentRunContext) -> String {
-        let Some(path) = arguments.get("path").and_then(Value::as_str) else {
-            return format_tool_call_name(self.name());
-        };
-        let header = format!("{} {path}", format_tool_call_name(self.name()));
-        if context.tool_output_lines == Some(0) {
-            return header;
+    fn display(&self, arguments: &Value, _context: &AgentRunContext) -> String {
+        let name = format_tool_call_name(self.name());
+        match arguments.get("path").and_then(Value::as_str) {
+            Some(path) => format!("{name} {path}"),
+            None => name,
         }
-        let Some(old_string) = arguments.get("oldString").and_then(Value::as_str) else {
-            return header;
-        };
-        let Some(new_string) = arguments.get("newString").and_then(Value::as_str) else {
-            return header;
-        };
+    }
 
-        let expanded_path =
-            expanded_path_arg_with_home(arguments, "path", None, context.working_dir.as_deref());
-        let diff = expanded_path
-            .ok()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .and_then(|content| unified_edit_preview(&content, old_string, new_string));
-
-        match diff {
-            Some(mut diff) if !diff.is_empty() => {
-                let mut lines = context.tool_output_lines;
-                let visible = super::preview_prefix(diff.as_bytes(), &mut lines).len();
-                if visible < diff.len() {
-                    diff.truncate(visible);
-                    diff.push('…');
-                }
-                format!("{header}\n\n{diff}")
-            }
-            _ => header,
+    fn preview(&self, arguments: &Value, context: &AgentRunContext) -> Option<String> {
+        let mut lines = context.tool_output_lines;
+        if lines == Some(0) {
+            return None;
         }
+        let path =
+            expanded_path_arg_with_home(arguments, "path", None, context.working_dir.as_deref())
+                .ok()?;
+        let old = arguments.get("oldString")?.as_str()?;
+        let new = arguments.get("newString")?.as_str()?;
+        let mut diff = unified_edit_preview(&fs::read_to_string(path).ok()?, old, new)?;
+        if diff.is_empty() {
+            return None;
+        }
+        let visible = super::preview_prefix(diff.as_bytes(), &mut lines).len();
+        if visible < diff.len() {
+            diff.truncate(visible);
+            diff.push('…');
+        }
+        Some(diff)
     }
 
     fn execute(&self, arguments: &Value, context: &AgentRunContext) -> io::Result<ToolOutput> {
@@ -265,6 +259,10 @@ mod tests {
         let display = EditFileTool.display(&arguments, &AgentRunContext::default());
 
         assert!(display.contains("• \x1b[1medit_file\x1b[0m"));
+        assert_eq!(display.lines().count(), 1);
+        let display = EditFileTool
+            .preview(&arguments, &AgentRunContext::default())
+            .unwrap();
         assert!(display.contains("@@ -1,3 +1,3 @@"));
         assert!(display.contains(" alpha"));
         assert!(display.contains("\x1b[31m-old\x1b[0m"));
@@ -275,13 +273,10 @@ mod tests {
             tool_output_lines: Some(2),
             ..Default::default()
         };
-        let shortened = EditFileTool.display(&arguments, &context);
+        let shortened = EditFileTool.preview(&arguments, &context).unwrap();
         assert!(shortened.ends_with("@@ -1,3 +1,3 @@\n alpha\n…"));
         context.tool_output_lines = Some(0);
-        assert_eq!(
-            EditFileTool.display(&arguments, &context),
-            display.lines().next().unwrap()
-        );
+        assert!(EditFileTool.preview(&arguments, &context).is_none());
 
         let _ = fs::remove_file(string_arg(&arguments, "path").unwrap());
     }
@@ -304,7 +299,7 @@ mod tests {
             ..AgentRunContext::default()
         };
 
-        let display = EditFileTool.display(&arguments, &context);
+        let display = EditFileTool.preview(&arguments, &context).unwrap();
 
         assert!(display.contains("\x1b[31m-old\x1b[0m"));
         assert!(display.contains("\x1b[32m+new\x1b[0m"));

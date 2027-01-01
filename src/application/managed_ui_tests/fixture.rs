@@ -90,7 +90,7 @@ fn install_channel_fault(
     let (output, events) = EventSink::channel(cancellation.clone());
     let id = output.operation();
     let (completion_tx, completion) = std::sync::mpsc::channel();
-    app.document.start_operation(id);
+    app.document.start_operation(id, None);
     app.active_operation = Some(ActiveOperation {
         show_progress: true,
         ran_agent: true,

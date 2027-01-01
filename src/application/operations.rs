@@ -46,7 +46,10 @@ impl Application {
             self.skill_preview.pending = None;
         }
         let active = self.agent.start(operation)?;
-        self.document.start_operation(active.id);
+        let settings = &self.config.shell_settings;
+        let palette = (active.ran_agent && settings.message_backgrounds && super::colors_enabled())
+            .then_some(settings.message_palette);
+        self.document.start_operation(active.id, palette);
         self.active_operation = Some(active);
         Ok(())
     }
