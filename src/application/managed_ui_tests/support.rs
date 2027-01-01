@@ -49,14 +49,13 @@ impl UiPty {
         if hold_initial_activity {
             fs::write(directory.join("hold-initial-activity"), b"").unwrap();
         }
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: 18,
-                cols: 60,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .unwrap();
+        let pair = crate::shell::open_pty(PtySize {
+            rows: 18,
+            cols: 60,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
         let mut command = CommandBuilder::new(env::current_exe().unwrap());
         command.args([
             "--exact",

@@ -511,12 +511,17 @@ fn shell_history_shares_execution_ids_without_polluting_editor_recall() -> io::R
     })?;
     ui.app.write("/ask inspect\r")?;
     let first = ui.server.request()?;
+    let history = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "shell_history")
+        .unwrap();
     assert!(
-        first["tools"]
-            .as_array()
+        history["function"]["parameters"]["properties"]["pattern"]["description"]
+            .as_str()
             .unwrap()
-            .iter()
-            .any(|t| t["function"]["name"] == "shell_history")
+            .contains("Search")
     );
     let messages = first["messages"].to_string();
     assert!(
@@ -535,6 +540,9 @@ fn shell_history_shares_execution_ids_without_polluting_editor_recall() -> io::R
         json!({"action":"read","id":1}),
         json!({"action":"read","id":2}),
         json!({"action":"read","id":3}),
+        json!({"action":"search","pattern":"_output"}),
+        json!({"action":"search","pattern":"_output","offset":1,"limit":1}),
+        json!({"action":"search","query":"user_%","pattern":"_output","failed_only":true}),
     ]
     .into_iter()
     .enumerate()
@@ -558,7 +566,7 @@ fn shell_history_shares_execution_ids_without_polluting_editor_recall() -> io::R
         .skip(1)
         .map(|m| m["content"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(results.len(), 5);
+    assert_eq!(results.len(), 8);
     assert_eq!(results[0].lines().count(), 3, "{results:?}");
     assert!(results[0].contains("\tagent\t0\t") && results[0].contains("\tuser\t1\t"));
     assert!(!results[0].contains("AGENT_OUTPUT"));
@@ -566,6 +574,19 @@ fn shell_history_shares_execution_ids_without_polluting_editor_recall() -> io::R
     assert!(results[2].contains("USER_OUTPUT"));
     assert!(results[3].contains("No such command"));
     assert!(results[4].contains("AGENT_OUTPUT"));
+    let hits = results[5].lines().collect::<Vec<_>>();
+    assert_eq!(hits.len(), 3, "{hits:?}");
+    assert!(hits[0].ends_with("\tLine\tExcerpt"));
+    assert!(
+        hits[1].starts_with("3\t") && hits[1].ends_with("\tAGENT_OUTPUT"),
+        "{hits:?}"
+    );
+    assert!(
+        hits[2].starts_with("1\t") && hits[2].ends_with("\tUSER_OUTPUT"),
+        "{hits:?}"
+    );
+    assert_eq!(results[6], format!("{}\n{}\n", hits[0], hits[2]));
+    assert_eq!(results[7], results[6]);
     ui.server.headers()?;
     ui.server.content("HISTORY_OK")?;
     ui.server.finish("stop")?;

@@ -9,7 +9,7 @@ use crate::{
         events::{BlockKind, EventSink, Outcome, OutputEvent},
     },
 };
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
 use serde_json::{Value, json};
 use std::{
     env, fs,

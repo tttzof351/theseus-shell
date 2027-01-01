@@ -139,7 +139,7 @@ fn help_shows_session_examples_without_starting_a_session() {
 
 #[test]
 fn help_styles_headings_and_options_only_on_color_terminals() {
-    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use portable_pty::{CommandBuilder, PtySize};
 
     let home = Home::empty();
     let plain = home.ok(&["--help"]);
@@ -148,13 +148,12 @@ fn help_styles_headings_and_options_only_on_color_terminals() {
         ("xterm-256color", true),
         ("dumb", false),
     ] {
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: 50,
-                cols: 80,
-                ..PtySize::default()
-            })
-            .unwrap();
+        let pair = theseus::shell::open_pty(PtySize {
+            rows: 50,
+            cols: 80,
+            ..PtySize::default()
+        })
+        .unwrap();
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_theseus"));
         cmd.arg("--help");
         cmd.env("HOME", &home.0);

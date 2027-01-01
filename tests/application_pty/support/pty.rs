@@ -1,6 +1,6 @@
 //! Real application child process and raw PTY transcript.
 use super::screen::settled_prompt_is_visible;
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -116,9 +116,7 @@ impl ApplicationPty {
         no_color: bool,
         term: &str,
     ) -> io::Result<Self> {
-        let pair = native_pty_system()
-            .openpty(SIZE)
-            .map_err(|error| io::Error::other(error.to_string()))?;
+        let pair = theseus::shell::open_pty(SIZE)?;
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_theseus"));
         command.args(args);
         if let Some(path) = path {

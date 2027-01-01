@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::shell::command_routing::ShellCommands;
-use portable_pty::{Child, CommandBuilder, MasterPty, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty};
 
 use super::output::{LegacyOutput, PtyOutput};
 use super::platform::{RawModeGuard, current_pty_size, interactive_shell_args};
@@ -101,10 +101,7 @@ impl SharedShell {
 
 impl PersistentShellSession {
     pub fn start(config: PersistentShellConfig) -> io::Result<Self> {
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(current_pty_size())
-            .map_err(|err| io::Error::other(err.to_string()))?;
+        let pair = super::open_pty(current_pty_size())?;
 
         let shell = config.shell;
         let uses_zsh_protocol = is_zsh_shell(&shell);

@@ -347,7 +347,15 @@ Drafts, agent prompts and slash commands such as `/config` are excluded.
 | --- | --- |
 | `{"action":"list","failed_only":true}` | Recent failures with IDs, commands, source, timing and status |
 | `{"action":"search","query":"cargo test","limit":5}` | Up to five matching commands, newest first |
+| `{"action":"search","pattern":"E0308"}` | Commands whose saved output contains `E0308` |
+| `{"action":"search","query":"cargo build","pattern":"E0308","failed_only":true}` | Failed builds that printed `E0308` |
 | `{"action":"read","id":42,"pattern":"error","tail":10}` | Last ten matching lines of saved output |
+
+Search requires `query` (command text), `pattern` (saved output), or both.
+When supplied together, both must match the same execution. With `pattern`,
+each result includes the first matching line number and a short excerpt.
+Use `read` with the returned ID and the same pattern to see more matches.
+Line numbers refer to the saved text. Missing or discarded output cannot match.
 
 List and search default to 20 commands. Use `session_id` from a result to
 restrict either to one shell session. Shell session IDs are separate from
