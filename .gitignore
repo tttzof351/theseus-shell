@@ -1,8 +1,6 @@
 /articles
 /target
 /drafts
-/reports
-/report
 /playground
 example.html
 *.DS_Store
