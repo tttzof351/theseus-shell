@@ -25,9 +25,84 @@ its full ID and press **Enter** when **Use custom model ID** appears. An existin
 selection remains available even if the catalog omits it. Startup and `-p` use
 the saved model directly.
 
+## Workspaces
+
+Use `/workspace` to search, create, switch, rename or delete workspaces.
+For example, create `work` and enter `/workspace work`. The prompt now shows
+`[work]` and new Theseus processes start in `work` from any directory. Other
+open tabs keep their own sessions. The picker marks this tab as **current**
+and the choice for new launches as **active**. Use `/status` to check this tab.
+
+Switching keeps the working directory and starts a fresh shell and conversation.
+Theseus cancels the current request and tools, clears queued questions and
+results, and shuts down the old shell and MCP servers. If background services
+are running, review their PIDs and commands before confirming. Cancelling
+leaves them running. Use `/resume` to reopen a saved conversation in the
+selected workspace. Selecting the current workspace again only updates the
+preference for future launches.
+
+```sh
+theseus --list-workspaces
+theseus --create-workspace personal
+theseus --create-workspace work --clone default
+theseus -w work
+theseus --workspace work --config ./ci.jsonc -p 'Review the diff'
+theseus -w work --list-sessions
+theseus -w work --export-trajectory latest > work.json
+theseus --rename-workspace personal home
+theseus --delete-workspace home
+```
+
+`-w` or `--workspace` selects an existing workspace for one invocation. Put
+it before the command. Creating a workspace leaves the active choice intact.
+If the saved choice is invalid, start with `theseus -w default` and select
+`/workspace default` to repair it.
+
+- **Start with a clean config** uses the built-in template.
+- **Clone an existing config** copies the entire saved `config.jsonc` from
+  any workspace, **including API keys and OAuth tokens**. Subsequent edits
+  are independent. A provider that rotates refresh tokens may require a new
+  sign-in in the other copy. History, logs, caches, Skills and completion
+  files stay with the source.
+- Names start with a letter or digit and may also contain `.`, `-` and `_`
+  (64 bytes maximum). Rename and deletion require an inactive workspace
+  with no live sessions, including runs using its config via `--config`.
+  `default` is permanent. Deletion removes the entire workspace directory.
+  The CLI requires typing its name in a terminal.
+
+### Files and environment
+
+`default` keeps the existing `~/.theseus/` layout. Named workspaces live
+under `~/.theseus/workspaces/NAME/`. Each has its own `config.jsonc`,
+`logs/`, `persist/` and `tmp/`. A workspace groups settings and data.
+Commands still have access to the same projects and user account.
+
+In `skills.global_dirs` and `shell_settings.completion.spec_dirs`, a leading
+`$WORKSPACE` resolves to this root. On first use Theseus migrates the old
+standard paths `~/.theseus/skills` and `~/.theseus/completions` to this form.
+Use an absolute path to share a directory. `~` still means your home directory.
+
+```json
+{
+  "workspace_settings": {
+    "env": {
+      "APP_ENV": "development",
+      "AWS_PROFILE": "work"
+    }
+  }
+}
+```
+
+Theseus overlays these literal strings on its inherited environment when
+starting the shell, agent commands and local MCP servers. Server-specific
+`env` entries take priority. Reopen the workspace after editing this section.
+The default is `{}`. Names must be nonempty and cannot contain `=`.
+Names and values cannot contain NUL. Theseus reserves `HOME`, `PWD`,
+`OLDPWD` and `THESEUS_ACTIVE`.
+
 ## Choose a config file
 
-Theseus uses `~/.theseus/config.jsonc` by default. The examples below show
+Theseus uses the current workspace’s `config.jsonc`. The examples below show
 individual sections of that file. Keep your other settings when editing it.
 See [MCP servers](MCP.md) to connect external tools.
 
@@ -45,7 +120,8 @@ directory and stay fixed after `cd`.
 
 The selected file supplies all settings, including WebSearch, MCP and ChatGPT
 accounts. Changes from `/config` and OAuth token refreshes go to that file.
-`/reset` reloads it. Logs and command history remain under `~/.theseus/`.
+`/reset` reloads it. Logs and history stay in the selected workspace.
+Switching to another workspace opens that workspace’s own config.
 
 Theseus creates the default file on first use. If you explicitly select a
 missing or invalid file, it exits with code 2 and reports the error on stderr.
@@ -54,8 +130,9 @@ It never falls back to the default config. Keep files with credentials out of Gi
 ## Logs and saved conversations
 
 Theseus stores diagnostics and conversations for `/resume` in
-`~/.theseus/logs/logs.sqlite3`. All tabs and configurations share this database.
-Command history and model caches stay in `~/.theseus/persist/persist.sqlite3`.
+`logs/logs.sqlite3` under the workspace root. Tabs in the same workspace
+share this database. Command history and model caches use `persist/persist.sqlite3`
+in the same workspace.
 
 ```json
 "logging_settings": {
@@ -270,7 +347,7 @@ usual [shell history limits](#agent-access-to-shell-history).
 ## Tool output
 
 New configs show the first five lines of each agent command or diff. To change
-the limit, edit `shell_settings.tool_output_lines` in `~/.theseus/config.jsonc`.
+the limit, edit `shell_settings.tool_output_lines` in the current config.
 
 ```jsonc
 {
@@ -357,7 +434,8 @@ backgrounds do not affect `theseus -p`.
 
 ## Shell prompt
 
-By default the prompt shows your username and the current directory. To add
+The prompt shows your username, the workspace name (except `default`) and
+the current directory. Set `show_workspace` to `false` to hide the name. To add
 more information, enable individual fields in `shell_settings.prompt`. Older
 configs use these defaults for missing fields.
 
@@ -366,6 +444,7 @@ configs use these defaults for missing fields.
   "shell_settings": {
     "prompt": {
       "show_route": true,
+      "show_workspace": true,
       "git_branch": false,
       "git_dirty": false,
       "exit_code": false,
@@ -509,7 +588,7 @@ For example, type `/history E0308`, press **Ctrl+F**, then **Ctrl+O** to jump
 to the first matching line in the selected run. Search covers only the
 [retained output](#history-limits).
 
-Tabs share `~/.theseus/persist/persist.sqlite3`. Deletion affects all tabs and
+Tabs in a workspace share `persist/persist.sqlite3`. Deletion affects those tabs and
 the read-only `shell_history` tool. It leaves session logs and messages intact.
 Running commands and live drafts are protected.
 
@@ -674,7 +753,7 @@ These defaults also apply to older configs and files selected with `--config`.
       "builtin_specs": true,
       "docker": false,
       "kubectl": false,
-      "spec_dirs": ["~/.theseus/completions"],
+      "spec_dirs": ["$WORKSPACE/completions"],
       "max_visible_items": 8
     }
   }
@@ -683,12 +762,12 @@ These defaults also apply to older configs and files selected with `--config`.
 
 Set `enabled` to `false` to disable completion or `builtin_specs` to `false` to
 skip [embedded descriptions](../completions/). The directories in `spec_dirs`
-are searched in order. Use absolute paths or paths starting with `~/`.
+are searched in order. Use absolute paths or paths starting with `~/` or `$WORKSPACE/`.
 The first matching JSON file replaces the entire embedded description.
 Changes are picked up on the next lookup. Invalid files produce a diagnostic
 and Theseus falls back to the embedded description or ordinary path completion.
 
-For example, save this as `~/.theseus/completions/deploy.json` and try
+For example, in `default` save this as `~/.theseus/completions/deploy.json` and try
 `deploy --env st` followed by **Tab**.
 
 ```json

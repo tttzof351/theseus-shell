@@ -47,3 +47,6 @@ mod litellm;
 
 #[path = "streaming/followups.rs"]
 mod followups;
+
+#[path = "streaming/workspaces.rs"]
+mod workspaces;

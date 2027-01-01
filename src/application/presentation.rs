@@ -83,6 +83,7 @@ impl Application {
             Interaction::History(browser) => browser.render(terminal_size),
             Interaction::Config(picker, _)
             | Interaction::Models(picker, _)
+            | Interaction::Workspace(picker, _)
             | Interaction::Resume(picker, _) => picker.render_lines(
                 terminal_size.height.saturating_sub(5).min(16),
                 terminal_size.width,

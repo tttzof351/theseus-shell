@@ -29,7 +29,25 @@ impl std::fmt::Debug for Jobs {
 }
 
 #[derive(Default)]
-struct Registry(Vec<Job>);
+struct Registry {
+    jobs: Vec<Job>,
+    closed: bool,
+}
+
+impl Registry {
+    fn running(&self) -> Vec<RunningJob> {
+        self.jobs
+            .iter()
+            .filter(|job| !job.stop.is_cancelled() && job.state.lock().unwrap().finished.is_none())
+            .map(|job| RunningJob {
+                pid: job.pid,
+                elapsed: job.started.elapsed(),
+                command: job.command.clone(),
+                log: job.dir.0.join("output.log"),
+            })
+            .collect()
+    }
+}
 
 struct Job {
     task: super::jobs::Job,
@@ -69,10 +87,10 @@ impl Job {
 
 impl Drop for Registry {
     fn drop(&mut self) {
-        for job in &self.0 {
+        for job in &self.jobs {
             job.stop.cancel();
         }
-        for job in &mut self.0 {
+        for job in &mut self.jobs {
             job.join();
         }
     }
@@ -98,7 +116,7 @@ impl Jobs {
         self.0
             .lock()
             .unwrap()
-            .0
+            .jobs
             .iter()
             .any(|job| job.scope == c.job_scope)
     }
@@ -106,7 +124,7 @@ impl Jobs {
         self.0
             .lock()
             .unwrap()
-            .0
+            .jobs
             .iter()
             .find(|job| job.scope == c.job_scope && job.task.id == id)
             .map(|job| job.task.clone())
@@ -121,7 +139,10 @@ impl Jobs {
         preview_limit: usize,
     ) -> io::Result<Started> {
         let mut registry = self.0.lock().unwrap();
-        let jobs = &mut registry.0;
+        if registry.closed {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let jobs = &mut registry.jobs;
         if jobs.len() == MAX_JOBS {
             let index = jobs
                 .iter()
@@ -234,25 +255,29 @@ impl Jobs {
     }
 
     pub(crate) fn running(&self) -> Vec<RunningJob> {
-        let registry = self.0.lock().unwrap();
-        registry
-            .0
-            .iter()
-            .filter(|job| !job.stop.is_cancelled() && job.state.lock().unwrap().finished.is_none())
-            .map(|job| RunningJob {
-                pid: job.pid,
-                elapsed: job.started.elapsed(),
-                command: job.command.clone(),
-                log: job.dir.0.join("output.log"),
-            })
-            .collect()
+        self.0.lock().unwrap().running()
+    }
+
+    // A job can start while the user is deciding or the target config is
+    // loading. Check the confirmed set and close admission under the spawn lock.
+    pub(crate) fn close_for_switch(&self, confirmed: &[u32]) -> Result<(), Vec<RunningJob>> {
+        let mut registry = self.0.lock().unwrap();
+        let running = registry.running();
+        if running.iter().any(|j| !confirmed.contains(&j.pid)) {
+            return Err(running);
+        }
+        registry.closed = true;
+        for job in &registry.jobs {
+            job.stop.cancel();
+        }
+        Ok(())
     }
 
     // The editor must remain responsive throughout the TERM grace period.
     pub(crate) fn request_stop(&self, pid: Option<u32>) -> Vec<u32> {
         let registry = self.0.lock().unwrap();
         let mut targets = Vec::new();
-        for job in &registry.0 {
+        for job in &registry.jobs {
             if pid.is_none_or(|id| id == job.pid) && job.state.lock().unwrap().finished.is_none() {
                 job.stop.cancel();
                 targets.push(job.pid);
@@ -265,7 +290,7 @@ impl Jobs {
     pub(super) fn stop(&self, pid: u32) {
         let worker = {
             let mut registry = self.0.lock().unwrap();
-            let Some(job) = registry.0.iter_mut().rev().find(|j| j.pid == pid) else {
+            let Some(job) = registry.jobs.iter_mut().rev().find(|j| j.pid == pid) else {
                 return;
             };
             job.stop.cancel();
@@ -492,7 +517,7 @@ mod tests {
 
     fn finished(jobs: &Jobs, pid: u32) -> Option<String> {
         let registry = jobs.0.lock().unwrap();
-        let job = registry.0.iter().find(|job| job.pid == pid).unwrap();
+        let job = registry.jobs.iter().find(|job| job.pid == pid).unwrap();
         job.state.lock().unwrap().finished.clone()
     }
 

@@ -22,6 +22,19 @@ cargo build --locked --workspace --release
 
 See [Recording the README demos](DEMOS.md) to check or regenerate the GIFs.
 
+## Workspace boundaries
+
+Resolve the [workspace](../src/workspace.rs) once at session startup. Pass
+its paths to storage, tools and workers. Keep a workspace lease for the
+lifetime of any work that can outlive the session. Only an explicit switch
+can update `active-workspace`. Never derive a workspace from the working
+directory or change the process environment to select one.
+
+Use the same initializers and migrations for `default` and named workspaces.
+Resolve `$WORKSPACE` on runtime copies so the saved config stays portable.
+Exercise both layouts, concurrent tabs, cancelled switches and read-only
+exports in an isolated HOME. See the [PTY scenarios](../tests/application_pty/streaming/workspaces.rs).
+
 ## Required checks
 
 Run the applicable checks on the final changes before pushing. Report any

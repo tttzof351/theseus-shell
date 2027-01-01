@@ -17,13 +17,14 @@ use crate::terminal_renderer::TerminalColor;
 const DEFAULT_MCP_TIMEOUT_SECONDS: usize = 60;
 
 impl AgentConfig {
-    pub(super) fn to_jsonc(&self) -> String {
+    pub(crate) fn to_jsonc(&self) -> String {
         format!(
-            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"logging_settings\": {},\n  \"history_settings\": {},\n  \"palette\": {},\n  \"shell_settings\": {},\n  \"skills\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
+            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"logging_settings\": {},\n  \"history_settings\": {},\n  \"workspace_settings\": {},\n  \"palette\": {},\n  \"shell_settings\": {},\n  \"skills\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
             llm_request_settings_jsonc(&self.llm_request_settings),
             agent_settings_jsonc(&self.agent_settings),
             pretty_json_indented(&json!(self.logging_settings), "  "),
             pretty_json_indented(&json!(self.history_settings), "  "),
+            pretty_json_indented(&json!(self.workspace_settings), "  "),
             pretty_json_indented(&self.palette.to_json(), "  "),
             shell_settings_jsonc(&self.shell_settings, &self.palette),
             pretty_json_indented(&json!(self.skills), "  "),
@@ -32,7 +33,7 @@ impl AgentConfig {
         )
     }
 
-    pub(super) fn from_jsonc(text: &str) -> io::Result<Self> {
+    pub(crate) fn from_jsonc(text: &str) -> io::Result<Self> {
         let normalized = super::normalize(text)?;
         Self::parse_normalized(&normalized)
     }
@@ -49,7 +50,34 @@ impl AgentConfig {
         })?;
 
         let mut palette = Palette::read(object)?;
+        if object.contains_key("workspace_settings") {
+            read_object_ref(object, "workspace_settings")?;
+        }
+        let workspace_settings: super::WorkspaceSettings = object
+            .get("workspace_settings")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "workspace_settings.env must be a map of strings",
+                )
+            })?
+            .unwrap_or_default();
+        for (key, value) in &workspace_settings.env {
+            if key.is_empty()
+                || key.contains(['=', '\0'])
+                || value.contains('\0')
+                || matches!(key.as_str(), "HOME" | "PWD" | "OLDPWD" | "THESEUS_ACTIVE")
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid or reserved variable in workspace_settings.env",
+                ));
+            }
+        }
         Ok(Self {
+            workspace_settings,
             shell_settings: read_shell_settings(object, &mut palette)?,
             palette,
             history_settings: if object.contains_key("history_settings") {
@@ -110,6 +138,7 @@ fn read_skills(object: &Map<String, Value>) -> io::Result<super::SkillsSettings>
         if path.as_os_str().is_empty()
             || path.is_absolute()
             || path.starts_with("~")
+            || path.starts_with("$WORKSPACE")
             || path.components().any(|c| c == Component::ParentDir)
         {
             return Err(invalid(
@@ -118,11 +147,11 @@ fn read_skills(object: &Map<String, Value>) -> io::Result<super::SkillsSettings>
         }
     }
     for path in &settings.global_dirs {
-        if !(path.is_absolute() || path.starts_with("~"))
+        if !(path.is_absolute() || path.starts_with("~") || path.starts_with("$WORKSPACE"))
             || path.components().any(|c| c == Component::ParentDir)
         {
             return Err(invalid(
-                "global_dirs must be absolute or start with ~/ and contain no ..",
+                "global_dirs must be absolute or start with ~/ or $WORKSPACE/ and contain no ..",
             ));
         }
     }
@@ -491,13 +520,13 @@ fn read_shell_settings(
         return Err(invalid("max_visible_items must be positive"));
     }
     for path in &completion.spec_dirs {
-        if !(path.is_absolute() || path.starts_with("~"))
+        if !(path.is_absolute() || path.starts_with("~") || path.starts_with("$WORKSPACE"))
             || path
                 .components()
                 .any(|c| c == std::path::Component::ParentDir)
         {
             return Err(invalid(
-                "spec_dirs must be absolute or start with ~/ and contain no ..",
+                "spec_dirs must be absolute or start with ~/ or $WORKSPACE/ and contain no ..",
             ));
         }
     }

@@ -52,7 +52,7 @@ pub(super) enum ConfigCompletion {
     SelectModel(ApiKeyKind),
 }
 
-fn provider_name(provider: Provider) -> &'static str {
+pub(super) fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::OpenRouter => "OpenRouter",
         Provider::ChatGpt => "ChatGPT",
@@ -62,7 +62,7 @@ fn provider_name(provider: Provider) -> &'static str {
     }
 }
 
-fn active_model(settings: &LlmRequestSettings) -> Option<&str> {
+pub(super) fn active_model(settings: &LlmRequestSettings) -> Option<&str> {
     match settings.provider {
         Provider::OpenRouter => settings
             .openrouter
@@ -375,7 +375,12 @@ impl Application {
     }
 
     fn load_catalog(&mut self, request: CatalogRequest) -> io::Result<()> {
-        self.start_catalog(true, |reply| Operation::ModelCatalog { request, reply })
+        let dir = self.workspace.persist_dir();
+        self.start_catalog(true, |reply| Operation::ModelCatalog {
+            dir,
+            request,
+            reply,
+        })
     }
 
     fn chatgpt_action(&mut self, action: Action) -> io::Result<()> {
@@ -717,7 +722,8 @@ impl Application {
             active_model(settings).unwrap_or_default()
         );
         if changed {
-            self.logger = AppLogger::configured(self.config.logging_settings)?;
+            self.logger =
+                AppLogger::start_in(&self.workspace.logs_dir(), self.config.logging_settings)?;
             self.apply_configuration(confirmation)?;
         } else if refresh_litellm_key {
             self.start_operation(Operation::UpdateAuthorization {
@@ -734,7 +740,7 @@ impl Application {
 
     pub(super) fn apply_configuration(&mut self, confirmation: String) -> io::Result<()> {
         self.start_operation(crate::agent::worker::Operation::Configure {
-            config: Box::new(self.config.clone()),
+            config: Box::new(self.workspace.runtime(self.config.clone())),
             logger: self.logger.clone(),
         })?;
         self.pending_config_confirmation = Some(ConfigCompletion::Message(confirmation));

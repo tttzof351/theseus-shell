@@ -13,10 +13,10 @@ const INFO_BOX_BORDER_COLOR: &str = "orange";
 /// Build the colored, boxed info screen. The returned string ends with a
 /// trailing blank line so the next prompt or output starts on its own line.
 pub fn render_info() -> String {
-    render_info_with_config("~/.theseus/config.jsonc", true)
+    render_info_with_config("~/.theseus/config.jsonc", "~/.theseus/logs", true)
 }
 
-pub(crate) fn render_info_with_config(path: &str, autosuggestions: bool) -> String {
+pub(crate) fn display_path(path: &str) -> String {
     let mut path = path.replace(|c: char| c.is_control() || c == '<', "?");
     // A long path without spaces would widen every line of the welcome box.
     if path.width() > INFO_BOX_MAX_WIDTH {
@@ -29,9 +29,20 @@ pub(crate) fn render_info_with_config(path: &str, autosuggestions: bool) -> Stri
         }
         path = format!("…{}", &path[start..]);
     }
+    path
+}
+
+pub(crate) fn render_info_with_config(path: &str, logs: &str, autosuggestions: bool) -> String {
+    let path = display_path(path);
+    let logs = display_path(logs);
     let command_help = slash_commands()
         .iter()
-        .map(|command| format!("<bold>{:<8}</bold> — {}", command.name, command.description))
+        .map(|command| {
+            format!(
+                "<bold>{:<10}</bold> — {}",
+                command.name, command.description
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -52,7 +63,7 @@ pub(crate) fn render_info_with_config(path: &str, autosuggestions: bool) -> Stri
         format!(
             "{hint}\n<bold>Ctrl+G</bold> switch route · <green>shell</green> / <cyan>agent</cyan>"
         ),
-        format!("<cyan>{path}</cyan>\n<cyan>~/.theseus/logs</cyan>"),
+        format!("<cyan>{path}</cyan>\n<cyan>{logs}</cyan>"),
     ];
 
     if let Some(tips) = missing_search_tool_tips(search_tool_availability()) {
@@ -102,7 +113,7 @@ mod tests {
 
     #[test]
     fn help_reports_disabled_suggestions_instead_of_inactive_shortcuts() {
-        let rendered = render_info_with_config("custom.jsonc", false);
+        let rendered = render_info_with_config("custom.jsonc", "logs", false);
         assert!(rendered.contains("shell_settings.autosuggestions"));
         assert!(rendered.contains("custom.jsonc"));
         assert!(!rendered.contains("Alt+→"));
@@ -134,7 +145,7 @@ mod tests {
     #[test]
     fn long_config_path_keeps_filename_inside_the_info_box() {
         let path = format!("/home/{}/project.jsonc", "界".repeat(80));
-        let rendered = render_info_with_config(&path, true);
+        let rendered = render_info_with_config(&path, "logs", true);
         assert!(rendered.contains("…") && rendered.contains("/project.jsonc"));
         assert!(!rendered.contains("~/.theseus/config.jsonc"));
         for line in rendered.lines() {

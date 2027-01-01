@@ -2,10 +2,6 @@
 use rusqlite::Connection;
 use std::{fs, io, path::Path, time::Duration};
 
-pub(crate) fn directory(home: &Path) -> std::path::PathBuf {
-    home.join(".theseus/persist")
-}
-
 pub(crate) fn open(dir: &Path) -> io::Result<Connection> {
     fs::create_dir_all(dir)?;
     // Coordinate the one-time rebuild across the history and model cache

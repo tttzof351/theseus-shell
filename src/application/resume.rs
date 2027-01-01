@@ -3,7 +3,6 @@ use super::{
     Application, Interaction,
     picker::{PickerItem, PickerOutcome, PickerState, truncate_for_width},
 };
-use crate::logging::default_logs_dir;
 use std::{io, path::Path};
 
 #[derive(Debug, Clone)]
@@ -15,6 +14,7 @@ pub(super) struct ResumeSession {
 impl Application {
     pub(super) fn open_resume(&mut self) -> io::Result<()> {
         let sessions = resume_sessions(
+            &self.workspace.logs_dir(),
             self.config.logging_settings.max_trajectories,
             self.working_dir.as_deref(),
         )?;
@@ -53,7 +53,10 @@ impl Application {
                     _ => None,
                 };
                 if let Some(session) = session {
-                    self.start_operation(crate::agent::worker::Operation::Resume(session.id))?;
+                    self.start_operation(crate::agent::worker::Operation::Resume(
+                        session.id,
+                        self.workspace.logs_dir(),
+                    ))?;
                 }
                 self.return_to_command_editor();
                 self.finish_pending_command_log();
@@ -70,8 +73,8 @@ impl Application {
         }
     }
 }
-fn resume_sessions(limit: usize, cwd: Option<&Path>) -> io::Result<Vec<ResumeSession>> {
-    Ok(crate::logging::list(&default_logs_dir()?, limit, cwd)?
+fn resume_sessions(dir: &Path, limit: usize, cwd: Option<&Path>) -> io::Result<Vec<ResumeSession>> {
+    Ok(crate::logging::list(dir, limit, cwd)?
         .into_iter()
         .map(|(id, updated, question)| {
             let date = updated.get(..19).unwrap_or(&updated).replace('T', " ");

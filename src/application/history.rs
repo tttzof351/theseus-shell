@@ -62,8 +62,7 @@ pub(super) struct History {
 }
 
 impl History {
-    pub fn open(home: Option<PathBuf>, cwd: Option<&Path>, limits: HistorySettings) -> Self {
-        let dir = home.as_deref().map(crate::common::persist::directory);
+    pub fn open(dir: Option<PathBuf>, cwd: Option<&Path>, limits: HistorySettings) -> Self {
         let store = dir
             .as_deref()
             .and_then(|dir| match Store::open(dir, limits) {
@@ -163,12 +162,12 @@ impl History {
 }
 
 pub(super) fn headless_shell_history(
-    home: &Path,
+    dir: &Path,
     cwd: &Path,
     save: bool,
     limits: HistorySettings,
 ) -> Option<crate::common::shell_history::History> {
-    let store = Store::open(&crate::common::persist::directory(home), limits).ok()?;
+    let store = Store::open(dir, limits).ok()?;
     store.shell_history(cwd, save)
 }
 

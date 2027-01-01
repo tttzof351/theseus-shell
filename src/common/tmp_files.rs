@@ -1,5 +1,5 @@
 use std::{
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -30,9 +30,9 @@ impl Drop for JobDirectory {
 }
 
 pub fn default_tmp_dir() -> io::Result<PathBuf> {
-    home_dir()
-        .map(|home| home.join(".theseus").join("tmp"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))
+    Ok(crate::workspace::Catalog::user()?
+        .default_root()
+        .join("tmp"))
 }
 
 pub fn create_tmp_log_file() -> io::Result<(PathBuf, fs::File)> {
@@ -62,14 +62,16 @@ pub fn create_tmp_log_file_in(dir: &Path) -> io::Result<(PathBuf, fs::File)> {
     ))
 }
 
-pub fn cleanup_expired_tmp_files_async(ttl_min: usize) {
+pub(crate) fn cleanup_expired_tmp_files_async(
+    workspace: crate::workspace::Workspace,
+    ttl_min: usize,
+) {
     thread::spawn(move || {
-        let _ = cleanup_expired_tmp_files(ttl_min);
+        let _ = cleanup_expired_tmp_files(workspace.tmp_dir(), ttl_min);
     });
 }
 
-fn cleanup_expired_tmp_files(ttl_min: usize) -> io::Result<()> {
-    let dir = default_tmp_dir()?;
+fn cleanup_expired_tmp_files(dir: PathBuf, ttl_min: usize) -> io::Result<()> {
     let ttl = Duration::from_secs((ttl_min as u64).saturating_mul(60));
     let now = SystemTime::now();
 
@@ -103,10 +105,6 @@ fn cleanup_expired_tmp_files(ttl_min: usize) -> io::Result<()> {
 
 fn is_managed_tmp_log(path: &Path) -> bool {
     path.extension().and_then(|value| value.to_str()) == Some("log")
-}
-
-fn home_dir() -> Option<PathBuf> {
-    env::var_os("HOME").map(PathBuf::from)
 }
 
 fn file_timestamp() -> String {

@@ -73,17 +73,17 @@ impl SessionCommand {
         })
     }
 
-    pub(super) fn run(self, mut out: impl Write) -> io::Result<()> {
+    pub(super) fn run(self, dir: &std::path::Path, mut out: impl Write) -> io::Result<()> {
         let (limit, with_trajectory, json) = match self {
-            Self::ExportAll => return logging::export(out, Export::Session, None),
-            Self::Export(kind, id) => return logging::export(out, kind, Some(&id)),
+            Self::ExportAll => return logging::export(dir, out, Export::Session, None),
+            Self::Export(kind, id) => return logging::export(dir, out, kind, Some(&id)),
             Self::List {
                 limit,
                 with_trajectory,
                 json,
             } => (limit, with_trajectory, json),
         };
-        let sessions = logging::summaries(limit, with_trajectory)?;
+        let sessions = logging::summaries(dir, limit, with_trajectory)?;
         if json {
             serde_json::to_writer(&mut out, &sessions)?;
             return writeln!(out);

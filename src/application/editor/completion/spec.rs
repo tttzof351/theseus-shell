@@ -314,7 +314,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cargo.json");
         let mut registry = Registry::default();
-        let mut settings = CompletionSettings::default();
+        let mut settings = CompletionSettings {
+            spec_dirs: vec![dir.clone()],
+            ..Default::default()
+        };
         let mut lookup = |settings: &CompletionSettings| {
             let mut warning = None;
             let spec = registry.lookup("/bin/cargo", settings, Some(&home), &mut warning);

@@ -1,5 +1,5 @@
 use std::{
-    env, io,
+    io,
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -7,6 +7,8 @@ use std::{
 use crate::common::cancellation::CancellationEvent;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::env;
 
 use super::KeyProvider;
 mod cache;
@@ -91,15 +93,17 @@ pub(crate) enum CatalogRequest {
 }
 
 impl CatalogRequest {
-    pub(crate) fn load(&self, cancellation: &CancellationEvent) -> io::Result<ModelCatalog> {
+    pub(crate) fn load(
+        &self,
+        dir: &Path,
+        cancellation: &CancellationEvent,
+    ) -> io::Result<ModelCatalog> {
         let url = match self {
             Self::OpenRouter => OPENROUTER_MODELS_URL.to_owned(),
             Self::Key(provider, _) => provider.models_url().to_owned(),
             Self::LiteLlm(connection) => format!("{}/models", connection.base_url),
         };
-        let dir =
-            env::var_os("HOME").map(|home| crate::common::persist::directory(Path::new(&home)));
-        self.load_at(dir.as_deref(), &url, cancellation)
+        self.load_at(Some(dir), &url, cancellation)
     }
 
     fn load_at(

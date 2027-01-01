@@ -35,7 +35,7 @@ pub(crate) enum Operation {
     },
     Compact,
     Mcp,
-    Resume(String),
+    Resume(String, PathBuf),
     ChatGpt {
         action: super::chatgpt::Action,
         reply: Sender<super::config::model_catalog::ModelCatalog>,
@@ -46,6 +46,7 @@ pub(crate) enum Operation {
         authorization: String,
     },
     ModelCatalog {
+        dir: PathBuf,
         request: super::config::model_catalog::CatalogRequest,
         reply: Sender<super::config::model_catalog::ModelCatalog>,
     },
@@ -369,9 +370,13 @@ pub(crate) fn execute(
             }
             Ok(String::new())
         }
-        Operation::ModelCatalog { request, reply } => {
+        Operation::ModelCatalog {
+            dir,
+            request,
+            reply,
+        } => {
             output.activity("Loading models", "")?;
-            let catalog = request.load(cancellation)?;
+            let catalog = request.load(&dir, cancellation)?;
             if cancellation.is_cancelled() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
@@ -407,8 +412,8 @@ pub(crate) fn execute(
                 text
             })
         }
-        Operation::Resume(id) => {
-            let count = agent.resume_session(&id, cancellation)?;
+        Operation::Resume(id, dir) => {
+            let count = agent.resume_session(&dir, &id, cancellation)?;
             Ok(format!("Resumed session from {id} ({count} messages).\n"))
         }
         Operation::Compact => match agent.compact_context_cancellable(cancellation)? {

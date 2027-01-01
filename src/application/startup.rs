@@ -1,5 +1,6 @@
 //! CLI dispatch and non-interactive application entry points.
 mod sessions;
+mod workspaces;
 use super::{
     Application, Interaction,
     ansi::{ansi_render_lines, terminal_styled_text},
@@ -11,6 +12,7 @@ use super::{
     picker::PickerOutcome,
     plain,
 };
+use crate::workspace::Workspace;
 use crate::{
     agent::{AgentConfig, AgentRunContext, ConfigInit},
     commands,
@@ -28,28 +30,9 @@ use std::{
 
 pub fn run() {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    let result = match parse_cli(&args) {
-        Ok(Cli::Sessions(command)) => command.run(io::stdout().lock()).map(|_| 0),
-        Ok(Cli::Version) => {
-            println!("theseus {}", commands::VERSION);
-            Ok(0)
-        }
-        Ok(Cli::Help) => {
-            print_cli_help();
-            Ok(0)
-        }
-        Ok(Cli::Headless(prompt, path)) => {
-            load_config(path).and_then(|init| run_headless(&prompt, init))
-        }
-        Ok(Cli::Shell(args, path)) => {
-            load_config(path).and_then(|init| run_application(args, init))
-        }
-        Err(error) => {
-            eprintln!("theseus: {error}\nRun theseus --help for usage.");
-            Ok(2)
-        }
-    };
-
+    let result = parse_cli(&args)
+        .map_err(io::Error::other)
+        .and_then(|command| run_cli(command, None));
     match result {
         Ok(code) => std::process::exit(code),
         Err(error) => {
@@ -59,8 +42,51 @@ pub fn run() {
     }
 }
 
+fn run_cli(command: Cli, name: Option<&str>) -> io::Result<i32> {
+    use crate::workspace::Catalog;
+    match command {
+        Cli::Version => println!("theseus {}", commands::VERSION),
+        Cli::Help => print_cli_help(),
+        Cli::Workspace(name, command) => return run_cli(*command, Some(&name)),
+        Cli::Manage(command) => command.run(&Catalog::user()?)?,
+        Cli::Sessions(command) => {
+            let ws = Catalog::user()?.select(name, None, true)?;
+            command.run(&ws.logs_dir(), io::stdout().lock())?;
+        }
+        Cli::Shell(args, path) => {
+            let (ws, init) = session_config(name, path)?;
+            return run_application(args, ws, init);
+        }
+        Cli::Headless(prompt, path) => {
+            let (ws, init) = session_config(name, path)?;
+            return run_headless(&prompt, ws, init);
+        }
+    }
+    Ok(0)
+}
+
+fn session_config(
+    name: Option<&str>,
+    path: Option<PathBuf>,
+) -> io::Result<(Workspace, ConfigInit)> {
+    let custom = path.map(config_path).transpose()?;
+    let ws = crate::workspace::Catalog::user()?.select(name, custom.as_deref(), false)?;
+    let init = match custom {
+        Some(path) => AgentConfig::load_existing(&path).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("Cannot load config {}: {e}", path.display()),
+            )
+        })?,
+        None => ws.load()?,
+    };
+    Ok((ws, init))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Cli {
+    Workspace(String, Box<Cli>),
+    Manage(workspaces::Management),
     Sessions(SessionCommand),
     Shell(Vec<String>, Option<PathBuf>),
     Headless(String, Option<PathBuf>),
@@ -68,11 +94,44 @@ enum Cli {
     Help,
 }
 
-fn parse_cli(mut args: &[String]) -> Result<Cli, String> {
+fn parse_cli(args: &[String]) -> Result<Cli, String> {
+    let mut name = None;
+    let command = parse_options(args, &mut name)?;
+    Ok(match name {
+        Some(name) => Cli::Workspace(name, Box::new(command)),
+        None => command,
+    })
+}
+
+fn parse_options(mut args: &[String], name: &mut Option<String>) -> Result<Cli, String> {
     let mut config = None;
     let mut prompt = None;
     while let Some((arg, rest)) = args.split_first() {
         match arg.as_str() {
+            "-w" | "--workspace" => {
+                let (value, tail) = rest.split_first().ok_or("Expected a workspace name")?;
+                if value.starts_with('-')
+                    || value.is_empty()
+                    || name.replace(value.clone()).is_some()
+                {
+                    return Err("Expected one workspace name".into());
+                }
+                args = tail;
+            }
+            option if option.starts_with("--workspace=") => {
+                let value = &option["--workspace=".len()..];
+                if value.is_empty() || name.replace(value.into()).is_some() {
+                    return Err("Expected one workspace name".into());
+                }
+                args = rest;
+            }
+            "--list-workspaces" | "--rename-workspace" | "--delete-workspace"
+            | "--create-workspace" | "--clone" => {
+                if name.is_some() || config.is_some() || prompt.is_some() {
+                    return Err("Workspace management commands must be used alone".into());
+                }
+                return workspaces::Management::parse(arg, rest).map(Cli::Manage);
+            }
             option if option == "--config" || option.starts_with("--config=") => {
                 if config.is_some() {
                     return Err("`--config` may only be specified once".into());
@@ -119,24 +178,14 @@ fn parse_cli(mut args: &[String]) -> Result<Cli, String> {
     })
 }
 
-fn load_config(path: Option<PathBuf>) -> io::Result<ConfigInit> {
-    let Some(path) = path else {
-        return AgentConfig::load_or_create_default();
-    };
-    // Resolve once. Shell commands can change the process working directory.
+fn config_path(path: PathBuf) -> io::Result<PathBuf> {
     let path = match path.strip_prefix("~") {
         Ok(rest) => super::home_dir()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?
             .join(rest),
         Err(_) => path,
     };
-    let path = std::path::absolute(path)?;
-    AgentConfig::load_existing(&path).map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("Cannot load config {}: {e}", path.display()),
-        )
-    })
+    std::path::absolute(path)
 }
 
 fn print_cli_help() {
@@ -161,6 +210,15 @@ fn print_cli_help() {
   {flag}-h, --help{reset}                        Show this help
   {flag}-v, --version{reset}                     Show the version
 
+{heading}Workspaces{reset}
+  {flag}-w, --workspace{arg} NAME{reset}             Override the workspace for this run
+  {flag}--list-workspaces{reset}                 List workspaces and show the active one
+  {flag}--create-workspace{arg} NAME{reset}           Start clean or add {flag}--clone{arg} SOURCE{reset}
+  {flag}--rename-workspace{arg} OLD NEW{reset}        Rename an inactive, unused workspace
+  {flag}--delete-workspace{arg} NAME{reset}           Confirm deletion of an unused workspace
+
+  Use {flag}/workspace NAME{reset} in the shell to switch and select future launches.
+
 {heading}List sessions{reset}
   {flag}--list-sessions{reset}                   List sessions, newest first
   {flag}--with-trajectory{reset}                 Only include sessions with saved messages
@@ -177,6 +235,8 @@ fn print_cli_help() {
   {flag}latest{reset} selects the session with the most recently updated trajectory.
 
 {heading}Examples{reset}
+  {flag}theseus --create-workspace{reset} work {flag}--clone{reset} default
+  {flag}theseus -w{reset} work {flag}--list-sessions{reset}
   {flag}theseus --config{reset} ./ci.jsonc {flag}-p{reset} 'Review the staged changes'
   {flag}theseus --list-sessions --with-trajectory --limit{reset} 10
   {flag}theseus --list-sessions --json{reset}
@@ -188,64 +248,98 @@ fn print_cli_help() {
 
 {heading}Files{reset}
   Default config                    {arg}~/.theseus/config.jsonc{reset}
-  Shared session database           {arg}~/.theseus/logs/logs.sqlite3{reset}",
+  Default session database          {arg}~/.theseus/logs/logs.sqlite3{reset}",
         commands::VERSION
     );
 }
 
-fn run_application(args: Vec<String>, init: ConfigInit) -> io::Result<i32> {
+fn run_application(args: Vec<String>, workspace: Workspace, init: ConfigInit) -> io::Result<i32> {
     common::cancellation::install_sigint_handler();
-    let mut app = Application::new(init)?;
-    if !args.is_empty() {
-        let command = args.join(" ");
-        print_plain_transcript(&ansi_render_lines(&app.render_info()), false)?;
-        app.clear_output();
-        app.execute_command(&command)?;
-        if app.active_operation.is_some() && io::stdin().is_terminal() && io::stdout().is_terminal()
-        {
-            return run_interactive_application(app, true);
-        }
-        app.wait_for_operation()?;
-        if interaction_needs_input(&app.interaction) {
-            if io::stdin().is_terminal() && io::stdout().is_terminal() {
-                let mut transcript = ansi_render_lines(&app.render_info());
-                app.refresh_document(80)?;
-                transcript.append(&mut app.transcript);
-                app.document = output_document::OutputDocument::default();
-                app.document.append_lines(transcript);
-                let exit_after_selection = !matches!(app.interaction, Interaction::History(..));
-                return run_interactive_application(app, exit_after_selection);
+    let mut app = Application::new(workspace, init)?;
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    loop {
+        let code = if !args.is_empty() {
+            run_command(&mut app, &args)?
+        } else if interactive {
+            run_interactive_application(&mut app, false)?
+        } else {
+            run_plain_application(&mut app)?
+        };
+        let Some(next) = app.switch.take() else {
+            return Ok(code);
+        };
+        let previous = app.workspace.clone();
+        let path = app.config_path.clone();
+        drop(app);
+        app = match open_target(*next, interactive && args.is_empty()) {
+            Ok(_) if !args.is_empty() => return Ok(0),
+            Err(error) if !args.is_empty() => return Err(error),
+            Ok(app) => app,
+            Err(error) => {
+                let mut fallback = Application::new(previous, AgentConfig::load_existing(&path)?)?;
+                fallback.append_text(&format!(
+                    "Workspace switch failed: {error}. Reopened {} with a fresh session.\n",
+                    fallback.workspace.name
+                ));
+                fallback
             }
-            print_plain_transcript(&app.transcript, true)?;
-            io::stdout().flush()?;
-            app.clear_output();
-            let stdin = io::stdin();
-            let mut input = stdin.lock();
-            finish_plain_interactions(&mut app, &mut input)?;
-        }
-        if !app.last_output_streamed {
-            print_plain_transcript(&app.transcript, true)?;
-        }
-        return Ok(app.last_command_status);
+        };
     }
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return run_plain_application(app);
-    }
-
-    run_interactive_application(app, false)
 }
 
-fn run_plain_application(mut app: Application) -> io::Result<i32> {
+fn run_command(app: &mut Application, args: &[String]) -> io::Result<i32> {
+    let command = args.join(" ");
+    print_plain_transcript(&ansi_render_lines(&app.render_info()), false)?;
+    app.clear_output();
+    app.execute_command(&command)?;
+    if app.active_operation.is_some() && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return run_interactive_application(app, true);
+    }
+    app.wait_for_operation()?;
+    if interaction_needs_input(&app.interaction) {
+        if io::stdin().is_terminal() && io::stdout().is_terminal() {
+            let mut transcript = ansi_render_lines(&app.render_info());
+            app.refresh_document(80)?;
+            transcript.append(&mut app.transcript);
+            app.document = output_document::OutputDocument::default();
+            app.document.append_lines(transcript);
+            let exit_after_selection = !matches!(app.interaction, Interaction::History(..));
+            return run_interactive_application(app, exit_after_selection);
+        }
+        print_plain_transcript(&app.transcript, true)?;
+        io::stdout().flush()?;
+        app.clear_output();
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        finish_plain_interactions(app, &mut input)?;
+    }
+    if !app.last_output_streamed {
+        print_plain_transcript(&app.transcript, true)?;
+    }
+    Ok(app.last_command_status)
+}
+
+fn open_target(target: (Workspace, ConfigInit), interactive: bool) -> io::Result<Application> {
+    let mut app = Application::new(target.0, target.1)?;
+    app.ensure_shell_session()?;
+    if interactive {
+        app.terminal = Some(super::terminal::TerminalController::enter()?);
+    }
+    crate::workspace::Catalog::user()?.activate(&app.workspace)?;
+    Ok(app)
+}
+
+fn run_plain_application(app: &mut Application) -> io::Result<i32> {
     app.wait_for_operation()?;
     print_plain_transcript(&app.transcript, false)?;
     io::stdout().flush()?;
     app.clear_output();
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    loop {
+    while !app.exit_requested {
         if interaction_needs_input(&app.interaction) {
-            finish_plain_interactions(&mut app, &mut input)?;
-            flush_plain_application_transcript(&mut app)?;
+            finish_plain_interactions(app, &mut input)?;
+            flush_plain_application_transcript(app)?;
             continue;
         }
         let Some(line) = read_plain_line(&mut input)? else {
@@ -256,7 +350,7 @@ fn run_plain_application(mut app: Application) -> io::Result<i32> {
         }
         app.execute_command(&line)?;
         app.wait_for_operation()?;
-        flush_plain_application_transcript(&mut app)?;
+        flush_plain_application_transcript(app)?;
         if app.exit_requested {
             break;
         }
@@ -276,6 +370,30 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
     while interaction_needs_input(&app.interaction) {
         match &app.interaction {
             Interaction::ChatGptLogin(_) => unreachable!("remote login requires a terminal"),
+            Interaction::Workspace(picker, _) => {
+                println!("{}", picker.title);
+                for (index, item) in picker.items.iter().enumerate() {
+                    println!("{}. {} — {}", index + 1, item.label, item.detail);
+                }
+                let answer = read_plain_line(input)?.unwrap_or_default();
+                let id = if picker.items.is_empty() {
+                    picker.custom_id(&answer)
+                } else {
+                    picker
+                        .items
+                        .iter()
+                        .find(|i| i.id == answer.trim())
+                        .or_else(|| {
+                            picker
+                                .items
+                                .get(answer.trim().parse::<usize>().ok()?.checked_sub(1)?)
+                        })
+                        .map(|i| i.id.clone())
+                };
+                app.finish_workspace_picker(
+                    id.map_or(PickerOutcome::Cancel, PickerOutcome::Submit),
+                );
+            }
             Interaction::History(..) => {
                 app.append_text("History search requires an interactive terminal.\n");
                 app.close_history_search(None)?;
@@ -437,31 +555,45 @@ fn print_plain_transcript(lines: &[RenderLine], only_unprefixed: bool) -> io::Re
     stdout.flush()
 }
 
-fn run_headless(prompt: &str, init: ConfigInit) -> io::Result<i32> {
+fn run_headless(prompt: &str, workspace: Workspace, init: ConfigInit) -> io::Result<i32> {
     common::cancellation::install_sigint_handler();
-    cleanup_expired_tmp_files_async(init.config.agent_settings.tmp_files_ttl_min);
-    let logger = AppLogger::configured(init.config.logging_settings)?;
+    cleanup_expired_tmp_files_async(
+        workspace.clone(),
+        init.config.agent_settings.tmp_files_ttl_min,
+    );
+    let logger = AppLogger::start_in(&workspace.logs_dir(), init.config.logging_settings)?;
     let working_dir = env::current_dir().ok();
     let shell_history = if init.config.shell_history_enabled() {
-        super::home_dir()
-            .zip(working_dir.as_deref())
-            .and_then(|(home, cwd)| {
-                super::history::headless_shell_history(
-                    &home,
-                    cwd,
-                    init.config.shell_settings.save_command_output,
-                    init.config.history_settings,
-                )
-            })
+        working_dir.as_deref().and_then(|cwd| {
+            super::history::headless_shell_history(
+                &workspace.persist_dir(),
+                cwd,
+                init.config.shell_settings.save_command_output,
+                init.config.history_settings,
+            )
+        })
     } else {
         None
     };
-    let worker = crate::agent::worker::AgentWorker::new(init.config, init.path, logger.clone())?;
+    let env_vars = init
+        .config
+        .workspace_settings
+        .env
+        .clone()
+        .into_iter()
+        .collect();
+    let worker = crate::agent::worker::AgentWorker::new(
+        workspace.runtime(init.config),
+        init.path,
+        logger.clone(),
+    )?;
     // Declared after worker: consumer drops (and cancels) before the worker joins.
     let mut active = worker.start(crate::agent::worker::Operation::Run {
         prompt: prompt.into(),
         context: Box::new(AgentRunContext {
             announce_skills: true,
+            env_vars,
+            tmp_dir: Some(workspace.tmp_dir()),
             working_dir,
             shell_history,
             logger: Some(logger.clone()),

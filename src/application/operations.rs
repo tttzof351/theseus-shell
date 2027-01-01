@@ -19,6 +19,7 @@ impl Application {
             shell_prompt: self.prompt.ansi(),
             shell_highlight: self.config.shell_settings.shell_highlight.clone(),
             env_vars: self.shell_env.clone(),
+            tmp_dir: Some(self.workspace.tmp_dir()),
             working_dir: self.working_dir.clone(),
             skill_snapshot: self.skill_preview.pending.take(),
             shell_history: self.shell_history(),
@@ -39,7 +40,7 @@ impl Application {
         if matches!(
             operation,
             Operation::ListSkills { .. }
-                | Operation::Resume(_)
+                | Operation::Resume(..)
                 | Operation::Compact
                 | Operation::Configure { .. }
         ) {
@@ -248,7 +249,8 @@ impl Application {
                 .set_limits(init.config.history_settings, self.working_dir.as_deref());
         }
         self.config = init.config;
-        self.logger = AppLogger::configured(self.config.logging_settings)?;
+        self.logger =
+            AppLogger::start_in(&self.workspace.logs_dir(), self.config.logging_settings)?;
         self.apply_configuration("Agent context has been reset.\n".into())?;
         if self.terminal.is_some() {
             self.refresh_skill_preview();

@@ -22,6 +22,7 @@ pub(super) struct PickerState {
     page_size: usize,
     wrap_details: bool,
     custom_id: bool,
+    name_field: bool,
     history_terms: Option<Vec<String>>,
 }
 
@@ -38,6 +39,7 @@ impl PickerState {
             page_size: 10,
             wrap_details: false,
             custom_id: false,
+            name_field: false,
             history_terms: None,
         }
     }
@@ -47,6 +49,12 @@ impl PickerState {
         self.query = query.replace(char::is_control, " ");
         self.refresh();
         self
+    }
+
+    pub(super) fn name_field(title: &str) -> Self {
+        let mut picker = Self::new(title, vec![], true).with_custom_id(true);
+        picker.name_field = true;
+        picker
     }
 
     pub(super) fn with_custom_id(mut self, enabled: bool) -> Self {
@@ -173,7 +181,9 @@ impl PickerState {
     ) -> (Vec<RenderLine>, VirtualCursor, bool) {
         let mut lines = vec![RenderLine::plain(truncate_for_width(&self.title, width))];
         if self.searchable {
-            let prompt = if self.custom_id {
+            let prompt = if self.name_field {
+                "Name: "
+            } else if self.custom_id {
                 "Search or enter model ID: "
             } else {
                 "Search: "
@@ -197,6 +207,10 @@ impl PickerState {
             lines.push(RenderLine::new(prompt, query));
         }
         let capacity = viewport_rows.max(1);
+        if self.name_field {
+            lines.push(RenderLine::plain("Enter: continue · Esc/Ctrl+C: cancel"));
+            return frame(lines);
+        }
         if self.filtered.is_empty() {
             let message = if self.custom_id(&self.query).is_some() {
                 "> Use custom model ID"

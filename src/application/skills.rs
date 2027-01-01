@@ -19,10 +19,12 @@ pub(super) struct SkillPreview {
 
 impl Application {
     pub(super) fn refresh_skill_preview(&mut self) {
+        let mut settings = self.config.skills.clone();
+        self.workspace.resolve(&mut settings.global_dirs);
         self.skill_preview.pending = self
             .working_dir
             .as_deref()
-            .and_then(|dir| SkillSnapshot::discover(&self.config.skills, dir));
+            .and_then(|dir| SkillSnapshot::discover(&settings, dir));
         let entries = self
             .skill_preview
             .pending

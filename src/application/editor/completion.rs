@@ -57,12 +57,14 @@ impl Service {
         self.pending.is_some()
     }
 
-    fn send(&mut self, req: Request) -> bool {
+    fn send(&mut self, req: Request, workspace: &crate::workspace::Workspace) -> bool {
         if self.worker.is_none() {
             let (tx, rx) = mpsc::sync_channel::<Request>(1);
+            let lease = workspace.clone();
             let worker = std::thread::Builder::new()
                 .name("completion".into())
                 .spawn(move || {
+                    let _lease = lease;
                     let mut registry = spec::Registry::default();
                     let mut cache = dynamic::Cache::default();
                     for mut req in rx {
@@ -132,15 +134,17 @@ impl Application {
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
         let (reply, rx) = oneshot::channel();
+        let mut settings = settings.clone();
+        self.workspace.resolve(&mut settings.spec_dirs);
         let req = Request {
             token,
             cwd: cwd.clone(),
-            settings: settings.clone(),
+            settings,
             shell: self.shell_commands.clone(),
             history_db: self.history.database_path().map(PathBuf::from),
             reply,
         };
-        if self.completions.send(req) {
+        if self.completions.send(req, &self.workspace) {
             self.completions.pending = Some(Pending {
                 rx,
                 cwd,

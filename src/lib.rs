@@ -7,3 +7,4 @@ pub mod input;
 pub mod logging;
 pub mod shell;
 pub mod terminal_renderer;
+mod workspace;

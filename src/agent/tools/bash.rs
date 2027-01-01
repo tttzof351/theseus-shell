@@ -564,12 +564,9 @@ impl Drop for CommandProcess {
 }
 
 fn create_bash_log_file(context: &AgentRunContext) -> io::Result<(PathBuf, fs::File)> {
-    #[cfg(test)]
     if let Some(tmp_dir) = context.tmp_dir.as_deref() {
         return crate::common::tmp_files::create_tmp_log_file_in(tmp_dir);
     }
-    #[cfg(not(test))]
-    let _ = context;
 
     create_tmp_log_file()
 }

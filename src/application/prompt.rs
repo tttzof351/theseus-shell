@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 
 #[derive(Default)]
 pub(super) struct Prompt {
+    workspace: Option<String>,
     text: String,
     show_route: bool,
     text_routes: bool,
@@ -107,6 +108,16 @@ impl Prompt {
         );
     }
 
+    pub(super) fn set_workspace(
+        &mut self,
+        name: &str,
+        cwd: Option<&Path>,
+        settings: PromptSettings,
+    ) {
+        self.workspace = (name != crate::workspace::DEFAULT).then(|| format!("[{name}] "));
+        self.rebuild(cwd, settings);
+    }
+
     fn rebuild(&mut self, working_dir: Option<&Path>, settings: PromptSettings) {
         use TerminalColor::*;
         self.show_route = settings.show_route;
@@ -123,6 +134,11 @@ impl Prompt {
             .unwrap_or("theseus");
         self.segment(&user, Some(Cyan));
         self.segment(" ", None);
+        if settings.show_workspace
+            && let Some(label) = self.workspace.clone()
+        {
+            self.segment(&label, Some(Green));
+        }
         self.segment(directory, Some(Magenta));
         if let Some((dir, git)) = &self.git
             && Some(dir.as_path()) == working_dir

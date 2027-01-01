@@ -234,3 +234,72 @@ fn performance_many_short_shell_lines_stay_within_rss_budget() -> io::Result<()>
     check_rss_growth(pid, baseline, "100,000 short lines")?;
     app.exit()
 }
+
+#[cfg(target_os = "linux")]
+fn workspace_resources(pid: u32) -> io::Result<(usize, usize)> {
+    let count = |dir| fs::read_dir(format!("/proc/{pid}/{dir}")).map(Iterator::count);
+    Ok((count("task")?, count("fd")?))
+}
+
+#[cfg(target_os = "macos")]
+fn workspace_resources(pid: u32) -> io::Result<(usize, usize)> {
+    let mut fds = [std::mem::MaybeUninit::<libc::proc_fdinfo>::uninit(); 512];
+    // SAFETY: proc_pidinfo receives a writable array and its size in bytes.
+    // Only the number of bytes written is used.
+    let bytes = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            std::mem::size_of_val(&fds) as i32,
+        )
+    };
+    if bytes <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        sample(pid)?.pti_threadnum as usize,
+        bytes as usize / size_of::<libc::proc_fdinfo>(),
+    ))
+}
+
+#[test]
+fn repeated_workspace_switches_release_threads_files_and_shell_sessions() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    let pid = app.child.process_id().unwrap();
+    let created = ProcessCommand::new(env!("CARGO_BIN_EXE_theseus"))
+        .env("HOME", &app.home)
+        .args(["--create-workspace", "work"])
+        .output()?;
+    assert!(created.status.success(), "{created:?}");
+    let cycle = |app: &mut ApplicationPty| -> io::Result<()> {
+        for (name, prompt) in [
+            ("work", "tester [work] theseus-shell>"),
+            ("default", "tester theseus-shell>"),
+        ] {
+            let offset = app.transcript_len();
+            app.write(&format!("/workspace {name}\r"))?;
+            app.wait_until(|b| screen_text(&b[offset..]).trim_end().ends_with(prompt))?;
+        }
+        Ok(())
+    };
+    cycle(&mut app)?;
+    let (threads, files) = workspace_resources(pid)?;
+    let baseline = rss_kib(pid)?;
+    for _ in 0..6 {
+        cycle(&mut app)?;
+    }
+    check_idle_budget(&mut app, false)?;
+    let (after_threads, after_files) = workspace_resources(pid)?;
+    assert!(
+        after_threads <= threads + 2,
+        "threads: {threads} -> {after_threads}"
+    );
+    assert!(
+        after_files <= files + 3,
+        "open files: {files} -> {after_files}"
+    );
+    check_rss_growth(pid, baseline, "workspace switching")?;
+    app.exit()
+}

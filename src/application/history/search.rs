@@ -301,7 +301,7 @@ impl Browser {
         self.search.is_some()
     }
 
-    pub(in crate::application) fn poll(&mut self) -> bool {
+    pub(in crate::application) fn poll(&mut self, workspace: &crate::workspace::Workspace) -> bool {
         let Some(scan) = self.search.as_mut() else {
             return false;
         };
@@ -317,9 +317,11 @@ impl Browser {
                 let query = self.picker.query.trim().to_lowercase();
                 let candidates = std::mem::take(candidates);
                 let (tx, rx) = oneshot::channel();
+                let lease = workspace.clone();
                 let spawned = std::thread::Builder::new()
                     .name("history-search".into())
                     .spawn(move || {
+                        let _lease = lease;
                         let hits = super::store::output_matches(&path, &query, candidates, || {
                             tx.is_closed()
                         });

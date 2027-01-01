@@ -18,6 +18,7 @@ pub(crate) use store::{ConfigUpdate, default_config_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
+    pub workspace_settings: WorkspaceSettings,
     pub palette: palette::Palette,
     pub history_settings: crate::common::shell_history::HistorySettings,
     pub logging_settings: crate::logging::LoggingSettings,
@@ -44,7 +45,7 @@ impl Default for SkillsSettings {
         Self {
             enabled: true,
             project_dirs: vec![".agents/skills".into()],
-            global_dirs: vec!["~/.theseus/skills".into()],
+            global_dirs: vec!["$WORKSPACE/skills".into()],
             search_parents: false,
             max_depth: 1,
         }
@@ -132,6 +133,7 @@ impl Default for MessagePalette {
 #[serde(default, deny_unknown_fields)]
 pub struct PromptSettings {
     pub show_route: bool,
+    pub show_workspace: bool,
     pub git_branch: bool,
     pub git_dirty: bool,
     pub exit_code: bool,
@@ -143,6 +145,7 @@ impl Default for PromptSettings {
     fn default() -> Self {
         Self {
             show_route: true,
+            show_workspace: true,
             git_branch: false,
             git_dirty: false,
             exit_code: false,
@@ -170,7 +173,7 @@ impl Default for CompletionSettings {
             builtin_specs: true,
             docker: false,
             kubectl: false,
-            spec_dirs: vec!["~/.theseus/completions".into()],
+            spec_dirs: vec!["$WORKSPACE/completions".into()],
             max_visible_items: 8,
         }
     }
@@ -267,7 +270,7 @@ pub(crate) fn validate_stream_settings(
     Ok(stream)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct McpServerConfig {
     pub enabled: bool,
     pub transport: McpTransport,
@@ -278,6 +281,16 @@ pub struct McpServerConfig {
     pub headers: BTreeMap<String, String>,
     pub tools: Vec<String>,
     pub timeout_seconds: usize,
+}
+
+impl std::fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerConfig")
+            .field("enabled", &self.enabled)
+            .field("transport", &self.transport)
+            .field("env_keys", &self.env.keys())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +332,7 @@ impl AgentConfig {
 
         Self {
             palette: Default::default(),
+            workspace_settings: Default::default(),
             history_settings: Default::default(),
             logging_settings: Default::default(),
             agent_settings: AgentSettings {
@@ -387,6 +401,20 @@ impl Default for ImageInputSettings {
             max_width: 640,
             max_height: 640,
         }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkspaceSettings {
+    pub env: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for WorkspaceSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceSettings")
+            .field("env_keys", &self.env.keys())
+            .finish()
     }
 }
 
@@ -1453,6 +1481,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let config = AgentConfig {
             palette: Default::default(),
+            workspace_settings: Default::default(),
             history_settings: Default::default(),
             logging_settings: crate::logging::LoggingSettings {
                 max_trajectories: 24,
@@ -1559,7 +1588,7 @@ mod tests {
         assert_eq!(
             prompt,
             json!({
-                "show_route":true,
+                "show_route":true, "show_workspace":true,
                 "git_branch":false, "git_dirty":false, "exit_code":false,
                 "duration":false, "duration_threshold_ms":3000
             })
@@ -1606,7 +1635,7 @@ mod tests {
         let settings = &mut root["shell_settings"];
         assert_eq!(
             settings["completion"]["spec_dirs"],
-            json!(["~/.theseus/completions"])
+            json!(["$WORKSPACE/completions"])
         );
         assert_eq!(settings["autosuggestions"], true);
         settings.as_object_mut().unwrap().remove("autosuggestions");
@@ -1647,7 +1676,7 @@ mod tests {
             &super::jsonc_parse_options(),
         )
         .unwrap();
-        assert_eq!(root["skills"]["global_dirs"], json!(["~/.theseus/skills"]));
+        assert_eq!(root["skills"]["global_dirs"], json!(["$WORKSPACE/skills"]));
         root.as_object_mut().unwrap().remove("skills");
         assert_eq!(
             AgentConfig::from_jsonc(&root.to_string()).unwrap(),
@@ -1853,7 +1882,8 @@ mod tests {
 
         assert!(text.contains("\"command\": \"pdf-mcp\""));
         assert!(!text.contains("\"args\""));
-        assert!(!text.contains("\"env\""));
+        let root: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(root["mcp_servers"]["pdf-mcp"].get("env").is_none());
         assert!(!text.contains("\"tools\""));
         assert!(!text.contains("\"timeout\""));
         assert!(!text.contains("\"disabled\""));

@@ -46,6 +46,7 @@ mod startup;
 mod state;
 mod terminal;
 mod terminal_motion;
+mod workspaces;
 
 const SHELL_PROMPT: &str = "user> ";
 
@@ -57,6 +58,7 @@ enum Interaction {
     Models(PickerState, model_catalog::ModelCatalogSource),
     Skills(PickerState, Vec<crate::agent::skills::Skill>),
     Resume(PickerState, Vec<ResumeSession>),
+    Workspace(PickerState, workspaces::Step),
 }
 
 enum TerminalAction {
@@ -117,27 +119,44 @@ struct Application {
     pending_config_confirmation: Option<config_ui::ConfigCompletion>,
     layout_worker: Option<document_layout::Worker>,
     prepared_layout: Option<IndexedPhysicalLayout>,
+    workspace: crate::workspace::Workspace,
+    switch: Option<Box<(crate::workspace::Workspace, crate::agent::ConfigInit)>>,
     layout_feedback: Option<(u64, common::events::Outcome)>,
 }
 
 impl Application {
-    fn new(init: crate::agent::ConfigInit) -> io::Result<Self> {
-        cleanup_expired_tmp_files_async(init.config.agent_settings.tmp_files_ttl_min);
-        let logger = AppLogger::configured(init.config.logging_settings)?;
+    fn new(
+        workspace: crate::workspace::Workspace,
+        init: crate::agent::ConfigInit,
+    ) -> io::Result<Self> {
+        cleanup_expired_tmp_files_async(
+            workspace.clone(),
+            init.config.agent_settings.tmp_files_ttl_min,
+        );
+        let logger = AppLogger::start_in(&workspace.logs_dir(), init.config.logging_settings)?;
         let agent = crate::agent::worker::AgentWorker::new(
-            init.config.clone(),
+            workspace.runtime(init.config.clone()),
             init.path.clone(),
             logger.clone(),
         )?;
         let working_dir = env::current_dir().ok();
-        let home = home_dir();
-        if let Some(home) = &home
-            && let Err(error) = model_catalog::migrate_caches(&common::persist::directory(home))
-        {
+        let dir = workspace.persist_dir();
+        if let Err(error) = model_catalog::migrate_caches(&dir) {
             eprintln!("Model cache unavailable: {error}");
         }
-        let history = History::open(home, working_dir.as_deref(), init.config.history_settings);
-        let prompt = prompt::Prompt::new(working_dir.as_deref());
+        let history = History::open(
+            Some(dir),
+            working_dir.as_deref(),
+            init.config.history_settings,
+        );
+        let mut prompt = prompt::Prompt::new(working_dir.as_deref());
+        prompt.set_workspace(
+            &workspace.name,
+            working_dir.as_deref(),
+            init.config.shell_settings.prompt,
+        );
+        let mut shell_env = init.config.workspace_settings.env.clone();
+        shell_env.insert("THESEUS_ACTIVE".into(), "1".into());
         let interaction = Interaction::Editor(UnifiedEditor::command(&history.entries));
         let shell_path = default_shell_path();
         let mut app = Self {
@@ -160,7 +179,9 @@ impl Application {
             agent,
             logger,
             shell_path,
-            shell_env: vec![("THESEUS_ACTIVE".to_string(), "1".to_string())],
+            shell_env: shell_env.into_iter().collect(),
+            workspace,
+            switch: None,
             working_dir,
             prompt,
             shell_commands: Default::default(),
@@ -190,18 +211,19 @@ impl Application {
     }
 
     fn render_info(&self) -> String {
-        let path = home_dir()
-            .and_then(|home| {
-                self.config_path.strip_prefix(&home).ok().or_else(|| {
-                    self.config_path
-                        .strip_prefix(home.canonicalize().ok()?)
+        let display = |path: &std::path::Path| {
+            home_dir()
+                .and_then(|home| {
+                    path.strip_prefix(&home)
                         .ok()
+                        .or_else(|| path.strip_prefix(home.canonicalize().ok()?).ok())
                 })
-            })
-            .map(|relative| PathBuf::from("~").join(relative))
-            .unwrap_or_else(|| self.config_path.clone());
+                .map(|relative| PathBuf::from("~").join(relative))
+                .unwrap_or_else(|| path.to_owned())
+        };
         common::info::render_info_with_config(
-            &path.to_string_lossy(),
+            &display(&self.config_path).to_string_lossy(),
+            &display(&self.workspace.logs_dir()).to_string_lossy(),
             self.config.shell_settings.autosuggestions,
         )
     }

@@ -1,8 +1,9 @@
 //! Read-only session inspection. Never open a logging session or run retention.
-use super::{default_logs_dir, storage};
+use super::storage;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::io::{self, Write};
+use std::path::Path;
 
 #[derive(Serialize)]
 pub(crate) struct SessionSummary {
@@ -23,21 +24,21 @@ pub(crate) enum Export {
     Trajectory,
 }
 
-fn reader() -> io::Result<Option<Connection>> {
-    let dir = default_logs_dir()?;
+fn reader(dir: &Path) -> io::Result<Option<Connection>> {
     if !dir.join(storage::FILE).try_exists()? {
         return Ok(None);
     }
-    storage::connect(&dir, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    storage::connect(dir, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map(Some)
         .map_err(io::Error::other)
 }
 
 pub(crate) fn summaries(
+    dir: &Path,
     limit: Option<usize>,
     with_trajectory: bool,
 ) -> io::Result<Vec<SessionSummary>> {
-    let Some(db) = reader()? else {
+    let Some(db) = reader(dir)? else {
         return Ok(Vec::new());
     };
     // Count prefix collisions before filtering. sessions.question is the most
@@ -124,8 +125,13 @@ fn resolve(db: &Connection, selector: &str) -> io::Result<String> {
 }
 
 // Stream a consistent read snapshot, including sessions too large to fit in memory.
-pub(crate) fn export(mut out: impl Write, kind: Export, selector: Option<&str>) -> io::Result<()> {
-    let Some(mut db) = reader()? else {
+pub(crate) fn export(
+    dir: &Path,
+    mut out: impl Write,
+    kind: Export,
+    selector: Option<&str>,
+) -> io::Result<()> {
+    let Some(mut db) = reader(dir)? else {
         return match selector {
             Some(s) => Err(not_found(s)),
             None => out.write_all(b"[]\n"),

@@ -4,7 +4,14 @@ use super::*;
 
 pub(super) fn run_fixture() {
     let directory = PathBuf::from(env::var_os("THESEUS_UI_FIXTURE").expect("fixture directory"));
-    let mut app = Application::new(AgentConfig::load_or_create_default().unwrap()).unwrap();
+    let mut app = Application::new(
+        crate::workspace::Catalog::user()
+            .unwrap()
+            .select(None, None, false)
+            .unwrap(),
+        AgentConfig::load_or_create_default().unwrap(),
+    )
+    .unwrap();
     let script_directory = directory.clone();
     app.agent = AgentWorker::with_executor(
         app.config.clone(),
@@ -73,7 +80,7 @@ pub(super) fn run_fixture() {
     let fault = env::var("THESEUS_CHANNEL_FAULT")
         .ok()
         .map(|mode| install_channel_fault(&mut app, directory, mode == "drop-completion"));
-    let result = run_interactive_application(app, false);
+    let result = run_interactive_application(&mut app, false);
     if let Some(worker) = fault {
         worker.join().unwrap();
     }

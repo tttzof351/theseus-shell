@@ -13,8 +13,10 @@ Check each changed error path. For every finding, give the file and line
 and suggest a test that would reproduce the problem.
 ```
 
-Use `~/.theseus/skills/rust-review/SKILL.md` to make the skill available
-across projects. The name must match the directory name. Use lowercase letters
+To share the skill across projects in the same [workspace](CONFIG.md#workspaces),
+use `~/.theseus/skills/rust-review/SKILL.md` for `default` or
+`~/.theseus/workspaces/work/skills/rust-review/SKILL.md` for `work`.
+The name must match the directory name. Use lowercase letters
 and digits separated by single hyphens, up to 64 characters. The description
 must be a nonempty string of up to 1,024 characters.
 
@@ -65,7 +67,7 @@ has no `skills` section.
   "skills": {
     "enabled": true,
     "project_dirs": [".agents/skills"],
-    "global_dirs": ["~/.theseus/skills"],
+    "global_dirs": ["$WORKSPACE/skills"],
     "search_parents": false,
     "max_depth": 1
   }
@@ -73,7 +75,7 @@ has no `skills` section.
 ```
 
 - Theseus checks project paths relative to the working directory first, then
-  global paths (absolute or starting with `~/`). The first valid skill with a
+  global paths (absolute or starting with `~/` or `$WORKSPACE/`). The first valid skill with a
   given name wins. Use `[]` to skip either group. Paths cannot contain `..`.
 - With `search_parents` enabled, project lookup continues up to the nearest
   Git root, inclusive. Outside Git it stays in the working directory.
@@ -86,7 +88,7 @@ to disable discovery, activation, skill notices and sending saved skill reminder
 settings leave ordinary tools such as `bash` and `read_file` unchanged. Loading
 a skill never runs scripts or grants tools through `tools` or `allowed-tools`.
 Theseus saves reminders, including manually added instructions, with the
-conversation under `~/.theseus/logs`. Keep secrets out of skills.
+conversation in the workspace’s `logs/` directory. Keep secrets out of skills.
 
 Discovery checks up to 4,096 directory entries and accepts YAML headers up to
 16 KiB. The model catalog fits 32 KiB. Use `/skills` to see other valid entries

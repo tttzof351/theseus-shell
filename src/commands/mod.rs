@@ -5,6 +5,7 @@ pub enum SlashCommand {
     Ask,
     Compact,
     Config,
+    Workspace,
     Exit,
     Help,
     History,
@@ -55,6 +56,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         command: SlashCommand::Stop,
         name: "/stop",
         description: "stop all background jobs or /stop PID",
+        allows_trailing_input: true,
+    },
+    SlashCommandSpec {
+        command: SlashCommand::Workspace,
+        name: "/workspace",
+        description: "switch or manage workspaces",
         allows_trailing_input: true,
     },
     SlashCommandSpec {

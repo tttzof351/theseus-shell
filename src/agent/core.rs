@@ -85,7 +85,6 @@ pub struct AgentRunContext {
     pub(crate) max_tool_output_bytes: usize,
     pub(crate) max_tool_bash_bytes: usize,
     pub(crate) tool_output_lines: Option<usize>,
-    #[cfg(test)]
     pub(crate) tmp_dir: Option<PathBuf>,
 }
 
@@ -228,13 +227,13 @@ impl Agent {
 
     pub(crate) fn resume_session(
         &mut self,
+        logs: &std::path::Path,
         id: &str,
         cancellation: &CancellationEvent,
     ) -> io::Result<usize> {
-        let messages =
-            crate::logging::read_messages(&crate::logging::default_logs_dir()?, id, |row| {
-                read_cancellable::<TrajectoryMessage>(row, cancellation)
-            })?;
+        let messages = crate::logging::read_messages(logs, id, |row| {
+            read_cancellable::<TrajectoryMessage>(row, cancellation)
+        })?;
         self.install_snapshot(messages, id, cancellation)
     }
 
@@ -462,7 +461,6 @@ impl Default for AgentRunContext {
             max_tool_output_bytes: super::config::models::DEFAULT_MAX_TOOL_OUTPUT_BYTES,
             max_tool_bash_bytes: super::config::models::DEFAULT_MAX_TOOL_BASH_BYTES,
             tool_output_lines: None,
-            #[cfg(test)]
             tmp_dir: None,
         }
     }

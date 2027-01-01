@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 pub(super) fn run_interactive_application(
-    mut app: Application,
+    app: &mut Application,
     exit_when_command_editor_returns: bool,
 ) -> io::Result<i32> {
     if !exit_when_command_editor_returns {
@@ -29,7 +29,9 @@ pub(super) fn run_interactive_application(
         app.refresh_prompt();
     }
     app.ensure_shell_session()?;
-    app.terminal = Some(terminal::TerminalController::enter()?);
+    if app.terminal.is_none() {
+        app.terminal = Some(terminal::TerminalController::enter()?);
+    }
     let mut stdout = io::BufWriter::new(app.terminal.as_ref().unwrap().writer());
     if let Some(path) = &app.working_dir {
         terminal::report_working_directory(&mut stdout, path)?;
@@ -73,10 +75,10 @@ pub(super) fn run_interactive_application(
                 break;
             }
             let idle = app.active_operation.is_none();
-            dirty |= handle_event(&mut app, &mut renderer, event)?;
+            dirty |= handle_event(app, &mut renderer, event)?;
             if integration && idle && app.active_operation.as_ref().is_some_and(|op| op.ran_agent) {
                 // No agent output has been polled yet, even for an immediate reply.
-                render_submission(&mut app, &mut renderer, &mut stdout, false)?;
+                render_submission(app, &mut renderer, &mut stdout, false)?;
                 terminal::start_output(&mut stdout)?;
             }
             if app.exit_requested
@@ -90,6 +92,10 @@ pub(super) fn run_interactive_application(
             }
         }
         if app.exit_requested {
+            if app.switch.is_some() && app.active_operation.is_some() {
+                // Drain cancellation and persist the final status before dropping this session.
+                app.wait_for_operation()?;
+            }
             // Complete any batched native publication before the document and
             // its writer are dropped. No producers can append after this point.
             let (width, height) = size()?;
@@ -98,12 +104,12 @@ pub(super) fn run_interactive_application(
             if let Some(layout) = app.prepared_layout.take() {
                 renderer.install_layout(layout);
             }
-            let screen = committed_screen(&mut app, size);
+            let screen = committed_screen(app, size);
             renderer.render_final(&mut stdout, &screen, &app.publication, size)?;
             return Ok(app.last_command_status);
         }
         if let Some(action) = app.pending_shell.take() {
-            render_submission(&mut app, &mut renderer, &mut stdout, true)?;
+            render_submission(app, &mut renderer, &mut stdout, true)?;
             let presentation = match action {
                 TerminalAction::Command(command) => {
                     let previous_dir = app.working_dir.clone();
@@ -155,7 +161,7 @@ pub(super) fn run_interactive_application(
             .poll(app.working_dir.as_deref(), app.config.shell_settings.prompt);
         dirty |= app.poll_completion();
         if let Interaction::History(browser) = &mut app.interaction {
-            dirty |= browser.poll();
+            dirty |= browser.poll(&app.workspace);
         }
         // Persist one draft per input batch, including changes made by Tab.
         if dirty {

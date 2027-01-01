@@ -1248,8 +1248,7 @@ mod tests {
             serde_json::to_vec(&[shell("pwd")]).unwrap(),
         )
         .unwrap();
-        let mut history =
-            super::super::History::open(Some(fixture.0.clone()), None, Default::default());
+        let mut history = super::super::History::open(Some(dir.clone()), None, Default::default());
         history.remember(shell("ls"));
         history.suggestions.push("make test".into());
         assert!(!history.refresh(None));

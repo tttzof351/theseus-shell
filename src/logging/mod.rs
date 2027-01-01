@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    env, io,
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
@@ -45,6 +45,7 @@ pub struct AppLogger {
 
 #[derive(Debug)]
 struct Session {
+    dir: PathBuf,
     id: String,
     settings: LoggingSettings,
     db: Mutex<Connection>,
@@ -94,6 +95,7 @@ impl AppLogger {
             .ok();
         let logger = Self {
             inner: Some(Arc::new(Session {
+                dir: dir.to_owned(),
                 id,
                 settings,
                 db: Mutex::new(db),
@@ -106,7 +108,7 @@ impl AppLogger {
 
     pub(crate) fn next_session(&self) -> io::Result<Self> {
         match &self.inner {
-            Some(s) => Self::configured(s.settings),
+            Some(s) => Self::start_in(&s.dir, s.settings),
             None => Ok(self.clone()),
         }
     }
@@ -155,9 +157,9 @@ impl AppLogger {
 }
 
 pub fn default_logs_dir() -> io::Result<PathBuf> {
-    env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".theseus/logs"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))
+    Ok(crate::workspace::Catalog::user()?
+        .default_root()
+        .join("logs"))
 }
 
 fn stamp() -> String {

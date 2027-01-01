@@ -14,7 +14,7 @@ use crate::{
 use serde_json::json;
 use std::io;
 
-fn format_running_jobs(jobs: &[RunningJob]) -> String {
+pub(super) fn format_running_jobs(jobs: &[RunningJob]) -> String {
     use std::fmt::Write;
     if jobs.is_empty() {
         return "No running background jobs.\n".into();
@@ -133,7 +133,11 @@ impl Application {
     pub(super) fn local_command(&mut self, command: SlashCommand, input: &str) {
         match command {
             SlashCommand::Help => self.append_text(&self.render_info()),
-            SlashCommand::Status => self.append_markdown(&self.agent.status_text()),
+            SlashCommand::Status => {
+                self.append_text(&format!("Workspace: {}\n", self.workspace.name));
+                self.append_markdown(&self.agent.status_text());
+            }
+            SlashCommand::Workspace => self.workspace_command(input),
             SlashCommand::Mcp => {
                 let text = self.agent.cached_mcp_status();
                 if self.config.mcp_servers.is_empty() {
@@ -201,6 +205,10 @@ impl Application {
                     self.last_shell_command = None;
                 }
                 self.local_command(command, trimmed);
+            }
+            Some(SlashCommand::Workspace) => {
+                self.workspace_command(trimmed);
+                return Ok(());
             }
             Some(SlashCommand::Skills) => {
                 if trimmed != "/skills" {

@@ -96,7 +96,10 @@ impl Application {
             editor.set_history(&self.history.entries);
         }
         if let Some(active) = &self.active_operation
-            && !matches!(self.interaction, Interaction::History(_))
+            && !matches!(
+                self.interaction,
+                Interaction::History(_) | Interaction::Workspace(..)
+            )
         {
             if let Event::Key(key) = &event {
                 let interrupt =
@@ -127,6 +130,7 @@ impl Application {
                                             | SlashCommand::Help
                                             | SlashCommand::Mcp
                                             | SlashCommand::History
+                                            | SlashCommand::Workspace
                                     )))
                         {
                             self.document.split_for_command(active.id);
@@ -200,7 +204,9 @@ impl Application {
                     }
                     None
                 }
-                Interaction::Models(picker, _) => {
+                Interaction::Workspace(picker, _) | Interaction::Models(picker, _)
+                    if picker.searchable =>
+                {
                     if let Event::Paste(text) = &event {
                         picker
                             .query
@@ -239,6 +245,11 @@ impl Application {
             Interaction::Skills(picker, _) => {
                 let outcome = picker.handle_key(*key);
                 self.finish_skill_picker(outcome)
+            }
+            Interaction::Workspace(picker, _) => {
+                let outcome = picker.handle_key(*key);
+                self.finish_workspace_picker(outcome);
+                Ok(true)
             }
             Interaction::Resume(picker, _) => {
                 let outcome = picker.handle_key(*key);

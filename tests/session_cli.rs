@@ -143,13 +143,14 @@ fn help_styles_headings_and_options_only_on_color_terminals() {
 
     let home = Home::empty();
     let plain = home.ok(&["--help"]);
+    let rows = u16::try_from(plain.lines().count() + 1).unwrap();
     for (term, no_color) in [
         ("xterm-256color", false),
         ("xterm-256color", true),
         ("dumb", false),
     ] {
         let pair = theseus::shell::open_pty(PtySize {
-            rows: 50,
+            rows,
             cols: 80,
             ..PtySize::default()
         })
@@ -173,7 +174,7 @@ fn help_styles_headings_and_options_only_on_color_terminals() {
         } else {
             assert!(output.contains("\x1b[1;32mUsage\x1b[0m"));
             assert!(output.contains("\x1b[1;36m--list-sessions\x1b[0m"));
-            let mut terminal = vt100::Parser::new(50, 80, 0);
+            let mut terminal = vt100::Parser::new(rows, 80, 0);
             terminal.process(output.as_bytes());
             assert_eq!(terminal.screen().contents(), plain.trim_end());
         }
@@ -254,4 +255,32 @@ fn empty_and_invalid_queries_do_not_start_the_application() {
         home.fails(args, "theseus:");
     }
     assert!(!home.0.join(".theseus").exists());
+}
+
+#[test]
+fn workspace_management_and_read_only_queries_do_not_open_config_or_start_sessions() {
+    let home = Home::seeded();
+    for args in [
+        &["--workspace"][..],
+        &["-w", "default", "--workspace=other"],
+        &["--clone", "default"],
+        &["--create-workspace", "test", "--list-workspaces"],
+        &["--list-workspaces", "--config", "foo"],
+        &["-w", "default", "--create-workspace", "work"],
+        &["-p", "hello", "--rename-workspace", "default", "new"],
+    ] {
+        home.fails(args, "theseus:");
+    }
+    home.ok(&["--create-workspace", "work"]);
+    home.fails(&["--delete-workspace", "work"], "confirmation");
+    let root = home.0.join(".theseus/workspaces/work");
+    fs::write(root.join("config.jsonc"), "invalid").unwrap();
+    assert_eq!(home.json(&["--workspace=work", "--export-logs"]), json!([]));
+    home.fails(
+        &["-w", "work", "--export-trajectory", "latest"],
+        "not found",
+    );
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    assert_eq!(home.json(&["--export-session", "latest"])["id"], FIRST);
+    assert_eq!(home.ok(&["--list-workspaces"]), "* default\n  work\n");
 }

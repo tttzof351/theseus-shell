@@ -1,9 +1,11 @@
 use std::{
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use super::{AgentConfig, ConfigInit};
+#[cfg(test)]
+use std::env;
 
 impl AgentConfig {
     pub fn load_or_create_default() -> io::Result<ConfigInit> {
@@ -19,7 +21,12 @@ impl AgentConfig {
             }
 
             let config = Self::default_empty();
-            fs::write(&path, config.to_jsonc())?;
+            if let Err(error) = Self::create_file(&path, config.to_jsonc().as_bytes()) {
+                if error.kind() == io::ErrorKind::AlreadyExists && path.is_file() {
+                    return Self::load_existing(&path);
+                }
+                return Err(error);
+            }
 
             return Ok(ConfigInit {
                 config,
@@ -29,6 +36,25 @@ impl AgentConfig {
         }
 
         Self::load_existing(&path)
+    }
+
+    // Publish only complete files. Concurrent first launches must never
+    // truncate or overwrite a config already opened by another tab.
+    pub(crate) fn create_file(path: &Path, content: &[u8]) -> io::Result<()> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let tmp = path.with_added_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        let result = (|| {
+            file.write_all(content)?;
+            file.sync_all()?;
+            fs::hard_link(&tmp, path)
+        })();
+        let _ = fs::remove_file(tmp);
+        result
     }
 
     pub(crate) fn load_existing(path: &Path) -> io::Result<ConfigInit> {
@@ -74,13 +100,9 @@ impl AgentConfig {
 }
 
 pub fn default_config_path() -> io::Result<PathBuf> {
-    home_dir()
-        .map(|home| home.join(".theseus").join("config.jsonc"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))
-}
-
-fn home_dir() -> Option<PathBuf> {
-    env::var_os("HOME").map(PathBuf::from)
+    Ok(crate::workspace::Catalog::user()?
+        .default_root()
+        .join("config.jsonc"))
 }
 
 // The target inode changes on rename, so all writers lock the same sibling.

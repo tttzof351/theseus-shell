@@ -340,6 +340,7 @@ pub(super) fn style_interaction_lines(
         | Interaction::Config(..)
         | Interaction::Models(..)
         | Interaction::Skills(..)
+        | Interaction::Workspace(..)
         | Interaction::Resume(_, _) => {
             for (index, line) in lines.iter_mut().enumerate() {
                 if index == 0 {

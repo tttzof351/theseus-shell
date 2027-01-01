@@ -44,6 +44,7 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
 struct SectionUpdates {
     legacy_limit: Option<usize>,
     add_show_route: bool,
+    workspace: bool,
     add_shell_history: bool,
     add_tool_output_lines: bool,
     add_message_backgrounds: bool,
@@ -58,6 +59,7 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     let (providers, updates) = normalize_providers(text)?;
     let upgraded_providers = matches!(providers, Cow::Owned(_));
     if updates.legacy_limit.is_none()
+        && !updates.workspace
         && !updates.add_show_route
         && !updates.add_shell_history
         && !updates.add_tool_output_lines
@@ -104,6 +106,46 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
                 .and_then(|shell| shell.object_value_or_create("prompt"))
                 .ok_or_else(|| invalid("shell_settings.prompt must be an object"))?;
             prompt.append("show_route", enabled.into());
+        }
+    }
+    if updates.workspace {
+        if object.get("workspace_settings").is_none() {
+            object.insert(
+                1,
+                "workspace_settings",
+                super::config_input(serde_json::json!({"env":{}})),
+            );
+        }
+        let section = object
+            .object_value("workspace_settings")
+            .ok_or_else(|| invalid("Expected workspace_settings object"))?;
+        if section.get("env").is_none() {
+            section.append("env", super::config_input(serde_json::json!({})));
+        }
+        let shell = object
+            .object_value("shell_settings")
+            .ok_or_else(|| invalid("Expected shell_settings object"))?;
+        let prompt = shell
+            .object_value("prompt")
+            .ok_or_else(|| invalid("Expected prompt object"))?;
+        if prompt.get("show_workspace").is_none() {
+            prompt.append("show_workspace", true.into());
+        }
+        for (section, key, folder) in [
+            (object.object_value("skills"), "global_dirs", "skills"),
+            (shell.object_value("completion"), "spec_dirs", "completions"),
+        ] {
+            if let Some(items) = section.and_then(|s| s.array_value(key)) {
+                for item in items.elements() {
+                    if let Some(lit) = item.as_string_lit()
+                        && lit
+                            .decoded_value()
+                            .is_ok_and(|v| v == format!("~/.theseus/{folder}"))
+                    {
+                        lit.set_raw_value(format!(r#""$WORKSPACE/{folder}""#));
+                    }
+                }
+            }
         }
     }
     if updates.add_shell_history {
@@ -249,6 +291,7 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
         "logging_settings",
         "palette",
         "history_settings",
+        "workspace_settings",
         "shell_settings",
     ] {
         if let Some(section) = root.get_object(key) {
@@ -279,7 +322,34 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
                             .any(|v| v.as_string_lit().is_some_and(|s| s.value == *name))
                     })
             });
+    let workspace = root.get_object("workspace_settings");
+    if let Some(env) = workspace.and_then(|s| s.get_object("env")) {
+        unique_keys(env, "workspace_settings.env")?;
+    }
+    let old_paths = [
+        (
+            root.get_object("skills"),
+            "global_dirs",
+            "~/.theseus/skills",
+        ),
+        (
+            shell.and_then(|s| s.get_object("completion")),
+            "spec_dirs",
+            "~/.theseus/completions",
+        ),
+    ]
+    .into_iter()
+    .any(|(section, key, old)| {
+        section.and_then(|s| s.get_array(key)).is_some_and(|a| {
+            a.elements
+                .iter()
+                .any(|v| v.as_string_lit().is_some_and(|s| s.value == old))
+        })
+    });
     let updates = SectionUpdates {
+        workspace: old_paths
+            || workspace.is_none_or(|s| s.get("env").is_none())
+            || prompt.is_none_or(|p| p.get("show_workspace").is_none()),
         add_palette: root.get("palette").is_none(),
         add_auto_compact: root
             .get_object("agent_settings")
@@ -1071,6 +1141,7 @@ mod tests {
                 jsonc_parser::parse_to_serde_value::<Value>(&migrated, &jsonc_parse_options())
                     .unwrap();
             value["shell_settings"]["prompt"]["show_route"] = true.into();
+            value["shell_settings"]["prompt"]["show_workspace"] = true.into();
             value["shell_settings"]["tool_output_lines"] = Value::Null;
             value["shell_settings"]["message_backgrounds"] = true.into();
             value["shell_settings"]["message_palette"] =
