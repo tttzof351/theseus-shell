@@ -51,6 +51,7 @@ impl Application {
 impl UnifiedEditor {
     fn suggestion<'a>(&self, candidates: &'a [String]) -> Option<&'a str> {
         if self.mode != EditorMode::Command
+            || self.routing.forced_agent()
             || self.suggestion_hidden
             || self.history_position.is_some()
             || self.buffer.lines.len() != 1

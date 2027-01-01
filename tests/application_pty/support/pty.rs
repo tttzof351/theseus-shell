@@ -68,6 +68,28 @@ impl ApplicationPty {
         args: &[&str],
         path: Option<&std::ffi::OsStr>,
     ) -> io::Result<Self> {
+        Self::start_configured(home, cwd, shell, args, path, false)
+    }
+
+    pub(crate) fn start_without_color() -> io::Result<Self> {
+        Self::start_configured(
+            temp_home()?,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
+            &[],
+            None,
+            true,
+        )
+    }
+
+    fn start_configured(
+        home: PathBuf,
+        cwd: &Path,
+        shell: Option<&Path>,
+        args: &[&str],
+        path: Option<&std::ffi::OsStr>,
+        no_color: bool,
+    ) -> io::Result<Self> {
         let pair = native_pty_system()
             .openpty(SIZE)
             .map_err(|error| io::Error::other(error.to_string()))?;
@@ -80,7 +102,11 @@ impl ApplicationPty {
         command.env("HOME", &home);
         command.env("USER", "tester");
         command.env("TERM", "xterm-256color");
-        command.env("NO_COLOR", "1");
+        if no_color {
+            command.env("NO_COLOR", "1");
+        } else {
+            command.env_remove("NO_COLOR");
+        }
         if let Some(shell) = shell {
             command.env("SHELL", shell);
         }

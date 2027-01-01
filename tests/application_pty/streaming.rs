@@ -19,6 +19,8 @@ mod lifecycle;
 mod plain;
 #[path = "streaming/rendering.rs"]
 mod rendering;
+#[path = "streaming/routing.rs"]
+mod routing;
 #[path = "streaming/tools.rs"]
 mod tools;
 

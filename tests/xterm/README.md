@@ -27,6 +27,7 @@ The traces cover the following scenarios.
 - curl and GNU Wget progress after 10,000 lines, completion and Ctrl+C at 50%
   using a loopback HTTP server
 - Ctrl+C during continuous `yes` output, prompt recovery and reuse of the same shell
+- shell and agent prompt colors, Ctrl+G overrides, submission and cancellation
 - configured shell prompt, failed commands, Git changes made by the agent,
   cursor position in a narrow window and leaving the repository
 - Tab completion, cancellation, menu selection and a personal specification

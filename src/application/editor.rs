@@ -3,6 +3,7 @@ use super::{
     history::{HistoryEntry, HistoryKind, HistoryMode},
     interaction::is_key_action,
     prompt::Prompt,
+    routing::Routing,
 };
 use crate::{
     agent::config::KeyProvider,
@@ -67,7 +68,8 @@ pub(super) struct UnifiedEditor {
     pub(super) history: Vec<HistoryEntry>,
     pub(super) history_indices: Vec<usize>,
     pub(super) history_position: Option<usize>,
-    history_draft: Option<Box<(EditorBuffer, editing::Undo)>>,
+    history_draft: Option<Box<(EditorBuffer, editing::Undo, Routing)>>,
+    pub(super) routing: Routing,
     suggestion_hidden: bool,
     pub(super) ctrl_x_pending: bool,
     undo: editing::Undo,
@@ -126,6 +128,7 @@ impl UnifiedEditor {
             argument_cycle: None,
             history_position: None,
             history_draft: None,
+            routing: Routing::default(),
             recalled_mode: None,
             completion: None,
         };
@@ -195,11 +198,15 @@ impl UnifiedEditor {
     }
 
     pub(super) fn handle_event(&mut self, event: Event) -> EditorOutcome {
-        match event {
+        let outcome = match event {
             Event::Paste(text) => self.handle_paste(&text),
             Event::Key(key) if is_key_action(key.kind) => self.handle_key(key),
             _ => EditorOutcome::Unchanged,
+        };
+        if matches!(outcome, EditorOutcome::Changed) {
+            self.clear_reserved_route();
         }
+        outcome
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> EditorOutcome {
@@ -221,6 +228,9 @@ impl UnifiedEditor {
             return EditorOutcome::Redraw;
         }
         if key.code == KeyCode::Esc {
+            if self.routing.reset_override() {
+                return EditorOutcome::Changed;
+            }
             if matches!(self.mode, EditorMode::ApiKey(_)) {
                 return EditorOutcome::Cancel;
             }
@@ -360,6 +370,15 @@ impl UnifiedEditor {
         EditorOutcome::Changed
     }
 
+    fn needs_continuation(&self) -> bool {
+        let text = self.buffer.text();
+        if self.routing.forced_agent() {
+            shell::input_syntax::should_read_shell_continuation(&format!("/ask {text}"))
+        } else {
+            shell::input_syntax::should_read_shell_continuation(&text)
+        }
+    }
+
     pub(super) fn handle_enter(&mut self) -> EditorOutcome {
         self.completion = None;
         if self.history_is_browsing() {
@@ -372,7 +391,7 @@ impl UnifiedEditor {
 
         match self.mode {
             EditorMode::Command => {
-                if shell::input_syntax::should_read_shell_continuation(&self.buffer.text()) {
+                if self.needs_continuation() {
                     self.split_line();
                     EditorOutcome::Changed
                 } else {
@@ -431,7 +450,7 @@ impl UnifiedEditor {
         if allow_submit
             && self.mode == EditorMode::Command
             && ended_with_newline
-            && !shell::input_syntax::should_read_shell_continuation(&self.buffer.text())
+            && !self.needs_continuation()
         {
             while self.buffer.lines.last().is_some_and(String::is_empty)
                 && self.buffer.lines.len() > 1
@@ -493,6 +512,7 @@ impl UnifiedEditor {
                 self.history_draft = Some(Box::new((
                     self.buffer.clone(),
                     std::mem::take(&mut self.undo),
+                    std::mem::take(&mut self.routing),
                 )));
                 self.history_indices.len() - 1
             }
@@ -507,7 +527,7 @@ impl UnifiedEditor {
         };
         if position + 1 >= self.history_indices.len() {
             if let Some(draft) = self.history_draft.take() {
-                (self.buffer, self.undo) = *draft;
+                (self.buffer, self.undo, self.routing) = *draft;
             }
             self.stop_history();
         } else {
@@ -524,6 +544,7 @@ impl UnifiedEditor {
             return;
         };
         self.undo = editing::Undo::default();
+        self.routing = Routing::default();
         self.buffer.replace_with(&entry.editor_text(self.mode));
         self.history_position = Some(position);
         self.recalled_mode = Some(entry.mode);

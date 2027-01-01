@@ -49,7 +49,9 @@ pub(crate) fn render_info_with_config(path: &str, autosuggestions: bool) -> Stri
             VERSION
         ),
         command_help,
-        hint.to_owned(),
+        format!(
+            "{hint}\n<bold>Ctrl+G</bold> switch route · <green>shell</green> / <cyan>agent</cyan>"
+        ),
         format!("<cyan>{path}</cyan>\n<cyan>~/.theseus/logs</cyan>"),
     ];
 

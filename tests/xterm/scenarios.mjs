@@ -35,6 +35,26 @@ export const scenarios = {
     interrupted: { cursorAfter: 'tester theseus-shell> ', screenContains: ['y\ny'] },
     recovered: { cursorAfter: 'tester theseus-shell> ', normalOnce: ['SHELL_RECOVERED'] },
   },
+  'command-routing': {
+    shell: { cursorAfter: 'tester theseus-shell> echo hello', route: 'shell' },
+    'forced-agent': { cursorAfter: 'tester theseus-shell [agent]> echo hello', route: 'agent' },
+    agent: { cursorAfter: 'tester theseus-shell> покажи файлы', route: 'agent', normalOnce: ['AGENT_REPLY'] },
+    'forced-shell': { cursorAfter: 'tester theseus-shell [shell]> find biggest file', route: 'shell' },
+    special: { cursorAfter: 'tester theseus-shell> /help', route: 'neutral' },
+    final: {
+      cursorAfter: 'tester theseus-shell> ', route: 'neutral',
+      normalOnce: ['AGENT_REPLY', 'AUTO_REPLY', 'FOUND_biggest', 'EXPLICIT_REPLY'],
+    },
+  },
+  'hidden-route': {
+    shell: { cursorAfter: 'tester theseus-shell> echo hello', route: 'neutral' },
+    'forced-agent': { cursorAfter: 'tester theseus-shell [agent]> echo hello', route: 'agent' },
+    agent: { cursorAfter: 'tester theseus-shell> покажи файлы', route: 'neutral' },
+    final: {
+      cursorAfter: 'tester theseus-shell> ', route: 'neutral',
+      normalOnce: ['\nhello\n', 'AUTO_REPLY'], normalExcludes: ['[agent]', '[shell]'],
+    },
+  },
   'configured-prompt': {
     clean: { cursorAfter: 'tester repo git:(main)> ', bold: ['git:(main)'] },
     failed: { cursorAfter: 'tester repo git:(main) [✗ 1]> ' },

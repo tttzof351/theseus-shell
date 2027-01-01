@@ -1,5 +1,5 @@
-//! Upgrade the old flat llm_request_settings object without reserializing
-//! credentials, opaque request bodies, or unrelated sections of the file.
+//! Upgrade config sections without reserializing credentials, opaque request
+//! bodies, or unrelated sections of the file.
 use super::{AgentConfig, ConfigUpdate, jsonc_parse_options, models};
 use jsonc_parser::{CollectOptions, ast::Object, common::Ranged, parse_to_ast, tokens::Token};
 use std::{
@@ -41,18 +41,46 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
     Ok(normalized)
 }
 
+struct SectionUpdates {
+    legacy_limit: Option<usize>,
+    add_show_route: bool,
+}
+
 // Only the old provider migration owns the .pre-providers.bak snapshot.
 fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
-    let (providers, legacy_limit) = normalize_providers(text)?;
+    let (providers, updates) = normalize_providers(text)?;
     let upgraded_providers = matches!(providers, Cow::Owned(_));
-    let Some(limit) = legacy_limit else {
+    if updates.legacy_limit.is_none() && !updates.add_show_route {
         return Ok((providers, upgraded_providers));
-    };
+    }
     let root = jsonc_parser::cst::CstRootNode::parse(&providers, &jsonc_parse_options())
         .map_err(|e| invalid(e.to_string()))?;
     let object = root
         .object_value()
         .ok_or_else(|| invalid("Expected config object"))?;
+    if let Some(limit) = updates.legacy_limit {
+        migrate_logging_limit(&object, limit)?;
+    }
+    if updates.add_show_route {
+        let enabled = super::PromptSettings::default().show_route;
+        if object.get("shell_settings").is_none() {
+            object.insert(
+                1,
+                "shell_settings",
+                super::config_input(serde_json::json!({"prompt": {"show_route": enabled}})),
+            );
+        } else {
+            let prompt = object
+                .object_value("shell_settings")
+                .and_then(|shell| shell.object_value_or_create("prompt"))
+                .ok_or_else(|| invalid("shell_settings.prompt must be an object"))?;
+            prompt.append("show_route", enabled.into());
+        }
+    }
+    Ok((Cow::Owned(root.to_string()), upgraded_providers))
+}
+
+fn migrate_logging_limit(object: &jsonc_parser::cst::CstObject, limit: usize) -> io::Result<()> {
     let old = object
         .object_value("agent_settings")
         .and_then(|s| s.get("max_resume_traj"))
@@ -79,10 +107,10 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
         );
     }
     old.remove();
-    Ok((Cow::Owned(root.to_string()), upgraded_providers))
+    Ok(())
 }
 
-fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, Option<usize>)> {
+fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)> {
     let parsed = parse_to_ast(
         text,
         &CollectOptions {
@@ -108,11 +136,21 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, Option<usize>)> 
                 .map_err(|_| invalid("max_resume_traj must be an unsigned integer"))
         })
         .transpose()?;
-    for key in ["agent_settings", "logging_settings"] {
+    for key in ["agent_settings", "logging_settings", "shell_settings"] {
         if let Some(section) = root.get_object(key) {
             unique_keys(section, key)?;
         }
     }
+    let prompt = root
+        .get_object("shell_settings")
+        .and_then(|s| s.get_object("prompt"));
+    if let Some(prompt) = prompt {
+        unique_keys(prompt, "shell_settings.prompt")?;
+    }
+    let updates = SectionUpdates {
+        legacy_limit,
+        add_show_route: prompt.is_none_or(|p| p.get("show_route").is_none()),
+    };
     if let Some(skills) = root.get_object("skills") {
         unique_keys(skills, "skills")?;
     }
@@ -144,7 +182,7 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, Option<usize>)> 
                 .ok_or_else(|| invalid(format!("llm_request_settings.{key} must be an object")))?;
             unique_keys(section, key)?;
         }
-        return Ok((Cow::Borrowed(text), legacy_limit));
+        return Ok((Cow::Borrowed(text), updates));
     }
 
     // Move whole properties including their leading comments. Locate commas by
@@ -223,7 +261,7 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, Option<usize>)> 
         replacement.insert_str(replacement.len() - 1, tail);
     }
     result.replace_range(settings.start()..settings.end(), &replacement);
-    Ok((Cow::Owned(result), legacy_limit))
+    Ok((Cow::Owned(result), updates))
 }
 
 pub(super) fn load(path: &Path) -> io::Result<AgentConfig> {
@@ -482,9 +520,63 @@ mod tests {
     }
 
     #[test]
+    fn show_route_is_written_once_even_if_prompt_or_shell_settings_are_missing() {
+        let mut value: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        for shell in [
+            None,
+            Some(serde_json::json!({"autosuggestions": false})),
+            Some(serde_json::json!({"prompt": {"git_branch": true}})),
+        ] {
+            value.as_object_mut().unwrap().remove("shell_settings");
+            if let Some(shell) = shell {
+                value["shell_settings"] = shell;
+            }
+            let source = value.to_string().replace(
+                r#""git_branch":true"#,
+                r#"/* keep this comment */ "git_branch":true,"#,
+            );
+            let file = File::new(&source);
+            let config = load(&file.0).unwrap();
+            assert!(config.shell_settings.prompt.show_route);
+            let migrated = fs::read_to_string(&file.0).unwrap();
+            let parsed =
+                jsonc_parser::parse_to_serde_value::<Value>(&migrated, &jsonc_parse_options())
+                    .unwrap();
+            value["shell_settings"]["prompt"]["show_route"] = true.into();
+            assert_eq!(parsed, value);
+            if source.contains("/* keep this comment */") {
+                assert!(migrated.contains("/* keep this comment */"));
+            }
+            assert!(!file.backup().exists());
+            let _lock = ConfigUpdate::start(&file.0).unwrap();
+            assert_eq!(load(&file.0).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn explicit_show_route_false_survives_other_migrations() {
+        let source = LEGACY.replace(
+            r#""skills":"#,
+            r#""shell_settings": {"prompt": {"show_route": false}}, "skills":"#,
+        );
+        let file = File::new(&source);
+        assert!(!load(&file.0).unwrap().shell_settings.prompt.show_route);
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        assert_eq!(migrated.matches("show_route").count(), 1);
+        assert!(migrated.contains(r#""show_route": false"#));
+        assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+    }
+
+    #[test]
     fn invalid_or_ambiguous_configs_are_never_rewritten() {
         let new = AgentConfig::default_empty().to_jsonc();
         for text in [
+            new.replace(
+                r#""show_route": true"#,
+                r#""show_route": false, "show_route": true"#,
+            ),
+            new.replace(r#""show_route": true"#, r#""show_route": "false""#),
             LEGACY.replace("\"max_resume_traj\": 5", "\"max_resume_traj\": -1"),
             new.replace("\"max_trajectories\": 100", "\"max_trajectories\": -1"),
             new.replace(
@@ -591,6 +683,7 @@ mod tests {
         fs::remove_file(&file.0).unwrap();
         assert!(AgentConfig::load_or_create_at(&file.0).unwrap().created);
         let json: Value = serde_json::from_str(&fs::read_to_string(&file.0).unwrap()).unwrap();
+        assert_eq!(json["shell_settings"]["prompt"]["show_route"], true);
         let settings = &json["llm_request_settings"];
         assert_eq!(settings["provider"], "openrouter");
         assert_eq!(settings["openrouter"]["base_url"], models::DEFAULT_BASE_URL);

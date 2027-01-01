@@ -104,6 +104,7 @@ impl Application {
             self.return_to_command_editor();
             return Ok(());
         }
+        let hint = self.submission_hint(EditorMode::Command, trimmed);
         match parse_slash_command(trimmed) {
             Some(SlashCommand::Exit) => self.exit_requested = true,
             Some(SlashCommand::Help) => {
@@ -179,7 +180,7 @@ impl Application {
                 self.store_history(HistoryEntry {
                     text: rest.to_string(),
                     kind: HistoryKind::Shell,
-                    mode: HistoryMode::SingleLine,
+                    mode: HistoryMode::SingleLineShell,
                 });
                 self.run_shell(rest)?;
             }
@@ -189,25 +190,25 @@ impl Application {
                 return Ok(());
             }
             None if trimmed == "exit" => self.exit_requested = true,
-            None if self
-                .shell_commands
-                .classify(trimmed, self.working_dir.as_deref())
-                == CommandRoute::Agent =>
-            {
-                self.store_history(HistoryEntry {
-                    text: trimmed.to_string(),
-                    kind: HistoryKind::Agent,
-                    mode: HistoryMode::SingleLine,
-                });
-                self.run_agent(trimmed)?;
-            }
             None => {
+                let hint = hint.expect("nonempty command has a destination");
+                let (kind, mode) = match (hint.route, hint.manual) {
+                    (CommandRoute::Agent, true) => (HistoryKind::Agent, HistoryMode::SingleLineAsk),
+                    (CommandRoute::Agent, false) => (HistoryKind::Agent, HistoryMode::SingleLine),
+                    (CommandRoute::Shell, true) => {
+                        (HistoryKind::Shell, HistoryMode::SingleLineShell)
+                    }
+                    (CommandRoute::Shell, false) => (HistoryKind::Shell, HistoryMode::SingleLine),
+                };
                 self.store_history(HistoryEntry {
                     text: trimmed.to_string(),
-                    kind: HistoryKind::Shell,
-                    mode: HistoryMode::SingleLine,
+                    kind,
+                    mode,
                 });
-                self.run_shell(trimmed)?;
+                match hint.route {
+                    CommandRoute::Agent => self.run_agent(trimmed)?,
+                    CommandRoute::Shell => self.run_shell(trimmed)?,
+                }
             }
         }
         if !matches!(

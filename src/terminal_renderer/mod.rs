@@ -625,6 +625,8 @@ impl LayoutBuilder {
             && prompt.chars().map(display_width).sum::<usize>() > prompt_limit
         {
             match prompt_limit {
+                10.. if prompt.ends_with(" [agent]> ") => "…[agent]> ",
+                10.. if prompt.ends_with(" [shell]> ") => "…[shell]> ",
                 0 => "",
                 1 => ">",
                 2 => "> ",
@@ -650,7 +652,15 @@ impl LayoutBuilder {
             );
         }
         for ch in suffix.chars() {
-            self.put_glyph(ch, 1, CellStyle::default());
+            let style = if ch == '>' {
+                styles
+                    .get(styles.len().saturating_sub(2))
+                    .copied()
+                    .unwrap_or_default()
+            } else {
+                CellStyle::default()
+            };
+            self.put_glyph(ch, 1, style);
         }
     }
 

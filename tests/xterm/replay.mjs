@@ -50,6 +50,17 @@ function check(terminal, expected, name) {
     const before = active.getLine(active.baseY + active.cursorY).translateToString(false, 0, active.cursorX);
     assert.equal(before, expected.cursorAfter, `${name}: cursor position within editor`);
   }
+  if (expected.route !== undefined) {
+    const line = active.getLine(active.baseY + active.cursorY);
+    const cell = line.getCell(expected.cursorAfter.indexOf('>'));
+    assert.equal(cell.getChars(), '>', name);
+    if (expected.route === 'neutral') {
+      assert.ok(cell.isFgDefault() && !cell.isBold(), name + ': expected neutral prompt');
+    } else {
+      const color = { shell: 2, agent: 6 }[expected.route];
+      assert.ok(cell.isFgPalette() && cell.getFgColor() === color && cell.isBold(), name + ': wrong route');
+    }
+  }
   if (expected.suggestion !== undefined) {
     const line = active.getLine(active.baseY + active.cursorY);
     assert.equal(line.translateToString(true, active.cursorX), expected.suggestion, name);

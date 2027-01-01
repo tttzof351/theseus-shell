@@ -4,10 +4,12 @@ use super::{
     ansi::{char_len, terminal_styled_text},
     editor::EditorMode,
     lookup,
+    routing::RouteHint,
 };
 use crate::agent::config::PromptSettings;
 use crate::{
     input,
+    shell::command_routing::CommandRoute,
     terminal_renderer::{CellStyle, CellStyles, RenderLine, TerminalColor},
 };
 use std::{
@@ -20,6 +22,8 @@ use tokio::sync::oneshot;
 #[derive(Default)]
 pub(super) struct Prompt {
     text: String,
+    show_route: bool,
+    text_routes: bool,
     styles: CellStyles,
     pub(super) last_command: Option<(Option<i32>, Duration)>,
     git: Option<(PathBuf, GitStatus)>,
@@ -34,7 +38,11 @@ struct GitStatus {
 
 impl Prompt {
     pub(super) fn new(cwd: Option<&Path>) -> Self {
-        let mut prompt = Self::default();
+        let mut prompt = Self {
+            text_routes: env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+                || env::var_os("TERM").is_some_and(|v| v == "dumb"),
+            ..Self::default()
+        };
         prompt.rebuild(cwd, PromptSettings::default());
         prompt
     }
@@ -59,6 +67,30 @@ impl Prompt {
         }
     }
 
+    pub(super) fn show_route(&self, line: &mut RenderLine, hint: RouteHint) {
+        if !self.show_route && !hint.manual {
+            return;
+        }
+        let (label, color) = match hint.route {
+            CommandRoute::Shell => (" [shell]", TerminalColor::Green),
+            CommandRoute::Agent => (" [agent]", TerminalColor::Cyan),
+        };
+        let style = CellStyle {
+            foreground: (!self.text_routes).then_some(color),
+            bold: !self.text_routes,
+            ..Default::default()
+        };
+        let marker = line.prefix_styles.len() - 2;
+        if self.text_routes || hint.manual {
+            line.prefix.insert_str(line.prefix.len() - 2, label);
+            line.prefix_styles = line.prefix_styles.slice(0..marker);
+            line.prefix_styles.append(label.len() + 1, style);
+            line.prefix_styles.append(1, CellStyle::default());
+        } else {
+            line.prefix_styles.set_range(marker..marker + 1, style);
+        }
+    }
+
     pub(super) fn ansi(&self) -> String {
         terminal_styled_text(&self.text, &self.styles)
     }
@@ -77,6 +109,7 @@ impl Prompt {
 
     fn rebuild(&mut self, working_dir: Option<&Path>, settings: PromptSettings) {
         use TerminalColor::*;
+        self.show_route = settings.show_route;
         self.text.clear();
         self.styles = CellStyles::default();
         let user = env::var("USER")

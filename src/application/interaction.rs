@@ -66,6 +66,11 @@ impl Application {
             Event::Paste(_) => self.cancel_pending_completion(),
             _ => {}
         }
+        if key.is_some_and(|k| k.code == KeyCode::Char('g') && k.modifiers == KeyModifiers::CONTROL)
+            && let Interaction::Editor(editor) = &mut self.interaction
+        {
+            return Ok(editor.toggle_route(&self.shell_commands, self.working_dir.as_deref()));
+        }
         if alt_dot && let Interaction::Editor(editor) = &mut self.interaction {
             editor.insert_last_argument(&mut self.history);
             return Ok(true);

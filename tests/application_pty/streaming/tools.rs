@@ -197,7 +197,20 @@ fn configured_prompt_tracks_git_shell_status_and_agent_edits() -> io::Result<()>
     let editor = ui.wait(|s| at_prompt(s, failed))?;
     ui.xterm_checkpoint("failed");
 
-    ui.app.write("/ask write file\r")?;
+    ui.app.write("/ask write file")?;
+    let asking = ui.wait(|s| at_prompt(s, &format!("{failed}/ask write file")))?;
+    assert_eq!(
+        asking
+            .screen()
+            .cell(
+                asking.screen().cursor_position().0,
+                failed.chars().count() as u16 - 2
+            )
+            .unwrap()
+            .fgcolor(),
+        vt100::Color::Idx(6)
+    );
+    ui.app.write("\r")?;
     ui.server.request()?;
     ui.server.headers()?;
     ui.server.delta(tool_delta("touch new_file"))?;
@@ -210,9 +223,9 @@ fn configured_prompt_tracks_git_shell_status_and_agent_edits() -> io::Result<()>
         at_prompt(s, "tester repo git:(main*) [✗ 1]> ") && s.contents().contains("FILE_CREATED")
     })?;
     ui.xterm_checkpoint("dirty");
-    // Both committed lines must retain the exact prompt visible before Enter.
+    // The submission retains its route. Agent tool previews use the neutral prompt.
     let screen = after.screen();
-    for command in ["/ask write file", "touch new_file"] {
+    for (command, editor) in [("/ask write file", &asking), ("touch new_file", &editor)] {
         let row = screen
             .rows(0, SIZE.cols)
             .position(|line| line.starts_with(&format!("{failed}{command}")))

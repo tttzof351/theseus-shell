@@ -104,6 +104,7 @@ pub struct ShellSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PromptSettings {
+    pub show_route: bool,
     pub git_branch: bool,
     pub git_dirty: bool,
     pub exit_code: bool,
@@ -114,6 +115,7 @@ pub struct PromptSettings {
 impl Default for PromptSettings {
     fn default() -> Self {
         Self {
+            show_route: true,
             git_branch: false,
             git_dirty: false,
             exit_code: false,
@@ -1487,6 +1489,7 @@ mod tests {
         assert_eq!(
             prompt,
             json!({
+                "show_route":true,
                 "git_branch":false, "git_dirty":false, "exit_code":false,
                 "duration":false, "duration_threshold_ms":3000
             })
@@ -1507,6 +1510,7 @@ mod tests {
         );
         assert_eq!(AgentConfig::from_jsonc(&config.to_jsonc()).unwrap(), config);
         for bad in [
+            json!({"show_route": "false"}),
             json!({"duration_threshold_ms": -1}),
             json!({"git_branch": 1}),
             json!({"typo":true}),

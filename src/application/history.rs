@@ -26,6 +26,7 @@ pub(super) enum HistoryKind {
 pub(super) enum HistoryMode {
     SingleLine,
     SingleLineAsk,
+    SingleLineShell,
     MultiLineAsk,
     MultiLineShell,
 }
@@ -39,10 +40,14 @@ pub(super) struct HistoryEntry {
 
 impl HistoryEntry {
     pub(super) fn editor_text(&self, mode: EditorMode) -> std::borrow::Cow<'_, str> {
-        if mode == EditorMode::Command && self.mode == HistoryMode::SingleLineAsk {
-            format!("/ask {}", self.text).into()
-        } else {
-            self.text.as_str().into()
+        match (mode, self.mode) {
+            (EditorMode::Command, HistoryMode::SingleLineAsk) => {
+                format!("/ask {}", self.text).into()
+            }
+            (EditorMode::Command, HistoryMode::SingleLineShell) => {
+                format!("/shell {}", self.text).into()
+            }
+            _ => self.text.as_str().into(),
         }
     }
 }

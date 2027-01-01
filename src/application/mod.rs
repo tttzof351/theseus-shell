@@ -39,6 +39,7 @@ mod plain;
 mod presentation;
 mod prompt;
 mod resume;
+mod routing;
 mod shell_commands;
 mod skills;
 mod startup;

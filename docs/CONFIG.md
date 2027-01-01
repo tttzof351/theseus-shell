@@ -117,6 +117,7 @@ configs use these defaults for missing fields.
 {
   "shell_settings": {
     "prompt": {
+      "show_route": true,
       "git_branch": false,
       "git_dirty": false,
       "exit_code": false,
@@ -127,7 +128,7 @@ configs use these defaults for missing fields.
 }
 ```
 
-With all four switches enabled, a failed build might leave this prompt.
+With Git, exit status and duration enabled, a failed build might leave this prompt.
 
 ```text
 euclid theseus-shell git:(master*) [✗ 101] [12s]>
@@ -146,6 +147,28 @@ at startup, after shell commands and agent requests, and on `/reset`. Outside
 a repository, or if Git is missing or takes more than one second, the Git
 section disappears. Agent command previews use the prompt from the start of
 the request. Agent tools and slash commands leave the last shell result intact.
+
+## Shell or agent
+
+At the main prompt, a green `>` means Enter runs the command in the shell.
+A cyan `>` sends the text to the agent. Empty input and local commands such
+as `/help` keep the neutral prompt. With a nonempty `NO_COLOR` or `TERM=dumb`,
+the prompt shows `[shell]` or `[agent]` in place of the color cue.
+
+Set `shell_settings.prompt.show_route` to `false` to hide automatic colors
+and labels. Routing stays the same, and **Ctrl+G** still shows your manual
+choice. On startup, Theseus writes `"show_route": true` to older configs
+that lack this field.
+
+Press **Ctrl+G** on a draft to switch its destination without changing the
+text. The label stays visible as you edit. Press **Ctrl+G** again to restore
+automatic routing. Clearing, submitting or cancelling the draft resets the
+choice. History recalls a manual choice with an explicit `/shell` or `/ask`
+prefix so repeating the command keeps its destination.
+
+Explicit `/ask`, `/shell`, local commands and multiline editors ignore
+**Ctrl+G**. Only accepted text affects the destination. Gray suggestions
+are excluded.
 
 ## Editing commands
 

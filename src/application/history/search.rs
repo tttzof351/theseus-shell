@@ -64,6 +64,7 @@ fn insert(editor: &mut UnifiedEditor, entry: &HistoryEntry) -> EditorOutcome {
         }
     }
     editor.stop_history();
+    editor.routing = Default::default();
     editor.prepare_edit();
     let text = entry.editor_text(editor.mode);
     if editor.buffer.text() != text {

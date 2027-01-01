@@ -68,6 +68,7 @@ impl UiPty {
         command.env("SHELL", "/bin/sh");
         command.env("USER", "fixture");
         command.env("TERM", "xterm-256color");
+        command.env_remove("NO_COLOR");
         command.env("THESEUS_UI_FIXTURE", &directory);
         if let Some(fault) = fault {
             command.env("THESEUS_CHANNEL_FAULT", fault);

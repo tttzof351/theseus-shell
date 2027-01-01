@@ -60,7 +60,12 @@ impl Application {
         let (mut active_lines, cursor, cursor_visible) = match &mut self.interaction {
             Interaction::ChatGptLogin(prompt) => prompt.render(terminal_size),
             Interaction::Editor(editor) => {
-                let (lines, cursor) = editor.render_lines(&self.prompt);
+                let (mut lines, cursor) = editor.render_lines(&self.prompt);
+                if let Some(hint) =
+                    editor.route_hint(&self.shell_commands, self.working_dir.as_deref())
+                {
+                    self.prompt.show_route(&mut lines[0], hint);
+                }
                 (lines, cursor, !editor.history_is_browsing())
             }
             Interaction::Skills(picker, _) => {
@@ -144,6 +149,9 @@ impl Application {
             .enumerate()
             .map(|(index, text)| self.prompt.line(submission.kind, index, text))
             .collect();
+        if let Some(hint) = self.submission_hint(submission.kind, &submission.text) {
+            self.prompt.show_route(&mut committed[0], hint);
+        }
         if matches!(submission.kind, EditorMode::Command | EditorMode::Shell) {
             style_shell_lines(
                 &mut committed,
