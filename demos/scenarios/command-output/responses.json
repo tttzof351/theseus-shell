@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "expect": ["du -sh ./* | sort -rh", "./target", "./src", "what can I safely clean up?"],
+      "content": "Most space is in `target/`. Preview what Cargo would remove.\n\n`cargo clean --dry-run --verbose`\n\nIf you can rebuild those files, run `cargo clean`."
+    }
+  ]
+}

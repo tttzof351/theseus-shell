@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "expect": ["<instructions>", "Check each changed error path", "review my staged changes"],
+      "tool": "bash",
+      "arguments": {"command": "git show :src/lib.rs"}
+    },
+    {
+      "expect": ["status: 0", "s.parse().unwrap()"],
+      "delay": 1.35,
+      "content": "**src/lib.rs:2** — `unwrap()` panics on invalid input.\n\nReturn a `Result` and test that `parse_port(\"abc\")` returns `Err`."
+    }
+  ]
+}

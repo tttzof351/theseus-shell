@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "expect": ["Review the staged changes"],
+      "tool": "bash",
+      "arguments": {"command": "git show :src/lib.rs"}
+    },
+    {
+      "expect": ["status: 0", "s.parse().unwrap()"],
+      "content": "src/lib.rs:2 — Invalid ports cause a panic. Return a Result."
+    },
+    {
+      "model": "ci",
+      "expect": ["Check for outdated dependencies"],
+      "tool": "bash",
+      "arguments": {"command": "cargo update --offline --dry-run"}
+    },
+    {
+      "model": "ci",
+      "expect": ["status: 0", "Updating itoa v1.0.18", "not updating lockfile"],
+      "content": "One update available for itoa. Cargo.lock is unchanged."
+    }
+  ]
+}

@@ -18,12 +18,55 @@ curl -fsSL https://raw.githubusercontent.com/tttzof351/theseus-shell/master/inst
 Run `theseus` to get started. At the same prompt, you can run shell commands
 as usual or ask the agent for help in your own words.
 
-For example, if `cargo check` fails, just type `fix this`. The agent sees
+### Fix a build error
+
+If `cargo check` fails, just type `fix this`. The agent sees
 the command and its output, so you don’t need to paste the error message.
 
 ![After cargo check fails, Theseus changes "2" to 2 in src/main.rs and runs the program, which prints 120 minutes.](assets/fix-this.gif)
 
-*The model responses are scripted for this demo. Theseus edits the file and runs Cargo in a real terminal.*
+### Navigate and autocomplete
+
+Type `cd thes` and press **Tab** to complete the path to a project you’ve visited before.
+Inside the project, **Tab** completes Git commands and local branch names.
+Press **→** to accept a gray suggestion from that directory’s command history.
+
+![Theseus completes the path to theseus-shell, switches to feature/login and suggests cargo test --locked from the project’s history.](assets/navigate-and-autocomplete.gif)
+
+### Work in your existing environment
+
+Activate your virtual environment and export any variables your project needs.
+Each command the agent runs [inherits your shell environment](docs/CONFIG.md#shell-context).
+Here, both test runs use `.venv/bin/python` and see `APP_ENV=testing`.
+
+![A sandbox test fails. Theseus changes the mailer’s APP_ENV check from "test" to "testing" and the same test passes.](assets/shell-environment.gif)
+
+### Ask about command output
+
+Run `du`, then ask what you can clean up. The agent sees the last command
+and [up to 32 KiB of its output](docs/CONFIG.md#shell-context).
+
+![Theseus identifies target/ as the largest directory and suggests previewing files with cargo clean --dry-run --verbose.](assets/command-output.gif)
+
+### Project-specific skills
+
+Theseus lists available skills when you enter a project. Open `/skills`,
+search for [rust-review](docs/SKILLS.md) and press **Enter** to add its
+instructions to the conversation.
+
+![The user filters the skills list and activates rust-review. The agent spots an unchecked unwrap() and suggests a test for invalid ports.](assets/project-skills.gif)
+
+### Use Theseus in scripts
+
+Use `-p` to run one request and exit. Add `--config` to use a
+[different config file](docs/CONFIG.md#choose-a-config-file) for that invocation.
+
+![Theseus reviews staged Rust code, then uses a CI config to find an available itoa update without changing Cargo.lock.](assets/use-in-scripts.gif)
+
+```sh
+theseus -p "Review the staged changes"
+theseus --config ./ci.jsonc -p "Check for outdated dependencies"
+```
 
 ## Documentation
 
@@ -31,3 +74,4 @@ the command and its output, so you don’t need to paste the error message.
 - [Agent Skills](docs/SKILLS.md) — project instructions, personal skills and `/skills`
 - [MCP servers](docs/MCP.md)
 - [Development](docs/DEV.md) — building from source, testing and releases
+- [Demos](docs/DEMOS.md) — recording and checking the Usage GIFs

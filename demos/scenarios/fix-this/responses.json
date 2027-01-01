@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "expect": ["fix this", "cargo check -q", "mismatched types", "E0308"],
+      "content": "The quotes make `\"2\"` a string. `hours` needs a number.",
+      "tool": "edit_file",
+      "arguments": {"path": "src/main.rs", "oldString": "\"2\"", "newString": "2"}
+    },
+    {
+      "expect": ["Edited src/main.rs"],
+      "delay": 1.8,
+      "tool": "bash",
+      "arguments": {"command": "cargo run -q"}
+    },
+    {
+      "expect": ["status: 0", "120 minutes"],
+      "content": "**Fixed.** The program builds and prints `120 minutes`."
+    }
+  ]
+}

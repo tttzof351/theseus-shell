@@ -1,0 +1,30 @@
+{
+  "steps": [
+    {
+      "expect": ["export APP_ENV=testing", "run the tests and fix any failures"],
+      "tool": "bash",
+      "arguments": {"command": "pytest -q"}
+    },
+    {
+      "expect": ["status: 1", ".venv/bin/python", "APP_ENV=testing", "1 failed", "Sandbox off"],
+      "delay": 1.35,
+      "tool": "read_file",
+      "arguments": {"path": "mailer.py"}
+    },
+    {
+      "expect": ["SANDBOX", "APP_ENV", "\"test\""],
+      "tool": "edit_file",
+      "arguments": {"path": "mailer.py", "oldString": "== \"test\"", "newString": "== \"testing\""}
+    },
+    {
+      "expect": ["Edited mailer.py"],
+      "delay": 1.65,
+      "tool": "bash",
+      "arguments": {"command": "pytest -q"}
+    },
+    {
+      "expect": ["status: 0", ".venv/bin/python", "APP_ENV=testing", "1 passed"],
+      "content": "**Fixed.** The mailer now uses the sandbox in `testing`."
+    }
+  ]
+}
