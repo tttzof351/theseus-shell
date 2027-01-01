@@ -48,7 +48,7 @@ impl Application {
             return false;
         };
         let mode = editor.mode;
-        if matches!(mode, EditorMode::ApiKey(_)) || self.active_operation.is_some() {
+        if mode.config_field() || self.active_operation.is_some() {
             return false;
         }
         let compact = query.is_none();

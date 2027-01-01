@@ -70,7 +70,7 @@ theseus --config ./ci.jsonc -p "Check for outdated dependencies"
 
 ## Documentation
 
-- [Configuration](docs/CONFIG.md) — OpenRouter, ChatGPT, Z.ai, Fireworks AI, streaming and WebSearch
+- [Configuration](docs/CONFIG.md) — OpenRouter, ChatGPT, Z.ai, Fireworks AI, LiteLLM, streaming and WebSearch
 - [Agent Skills](docs/SKILLS.md) — project instructions, personal skills and `/skills`
 - [MCP servers](docs/MCP.md)
 - [Development](docs/DEV.md) — building from source, testing and releases

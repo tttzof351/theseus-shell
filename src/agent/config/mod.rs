@@ -12,7 +12,7 @@ pub(crate) mod model_catalog;
 pub(crate) mod models;
 mod store;
 pub(crate) use jsonc::{config_input, jsonc_parse_options};
-pub(crate) use key_provider::KeyProvider;
+pub(crate) use key_provider::{KeyProvider, litellm_base_url};
 pub(crate) use store::{ConfigUpdate, default_config_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +159,7 @@ pub enum Provider {
     ChatGpt,
     Zai,
     Fireworks,
+    LiteLlm,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -168,6 +169,7 @@ pub struct LlmRequestSettings {
     pub chatgpt: ChatGptSettings,
     pub zai: key_provider::ApiKeySettings,
     pub fireworks: key_provider::ApiKeySettings,
+    pub litellm: key_provider::ApiKeySettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -314,6 +316,7 @@ impl AgentConfig {
                 chatgpt: Default::default(),
                 zai: KeyProvider::Zai.defaults(),
                 fireworks: KeyProvider::Fireworks.defaults(),
+                litellm: KeyProvider::LiteLlm.defaults(),
                 openrouter: RequestSettings {
                     base_url: models::DEFAULT_BASE_URL.to_string(),
                     retries: models::DEFAULT_LLM_REQUEST_RETRIES,
@@ -1438,6 +1441,7 @@ mod tests {
                 chatgpt: Default::default(),
                 zai: KeyProvider::Zai.defaults(),
                 fireworks: KeyProvider::Fireworks.defaults(),
+                litellm: KeyProvider::LiteLlm.defaults(),
                 openrouter: RequestSettings {
                     base_url: "https://example.test/chat".to_string(),
                     retries: 5,

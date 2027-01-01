@@ -45,7 +45,7 @@ impl Application {
             if let Some(key) = key
                 && key.modifiers == KeyModifiers::CONTROL
                 && self.active_operation.is_none()
-                && !matches!(editor.mode, EditorMode::ApiKey(_))
+                && !editor.mode.config_field()
                 && !editor.history_is_browsing()
             {
                 if prefix && key.code == KeyCode::Char('e') {
@@ -87,7 +87,7 @@ impl Application {
         if matches!(&event, Event::Key(key) if is_key_action(key.kind) && key.code==KeyCode::Up)
             && let Interaction::Editor(editor) = &mut self.interaction
             && editor.history_position.is_none()
-            && !matches!(editor.mode, EditorMode::ApiKey(_))
+            && !editor.mode.config_field()
             && self.history.refresh(self.working_dir.as_deref())
         {
             editor.set_history(&self.history.entries);
@@ -267,7 +267,9 @@ impl Application {
                     }
                     Some(EditorMode::Ask) => self.append_text("\nAsk cancelled.\n"),
                     Some(EditorMode::Shell) => self.append_text("\nShell cancelled.\n"),
-                    Some(EditorMode::ApiKey(_)) => self.append_text("Config cancelled.\n"),
+                    Some(EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl) => {
+                        self.append_text("Config cancelled.\n")
+                    }
                     None => self.append_text("Cancelled.\n"),
                 }
                 self.return_to_command_editor();
@@ -294,6 +296,7 @@ impl Application {
     }
 
     pub(super) fn return_to_command_editor(&mut self) {
+        self.pending_litellm_url = None;
         self.history.cancel();
         self.active_draft = None;
         if self.pending_shell.is_none() {

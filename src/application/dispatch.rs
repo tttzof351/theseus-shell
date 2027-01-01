@@ -43,6 +43,7 @@ impl Application {
                 self.return_to_command_editor();
                 Ok(())
             }
+            EditorMode::LiteLlmUrl => self.submit_litellm_url(&submission.text),
             EditorMode::ApiKey(kind) => self.submit_api_key(kind, &submission.text),
         }
     }

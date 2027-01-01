@@ -73,9 +73,18 @@ Start Docker and run the [check script](../tests/docker/check.sh).
 ./tests/docker/check.sh
 ```
 
-The [Ubuntu 24.04 image](../tests/docker/Dockerfile) runs fmt, Clippy, the full
-Rust suite including Linux PTY performance tests, Vim and xterm.js. Each run
-must record fresh PTY traces in `target/xterm/run-*`.
+Every run uses a fresh copy of the working tree, runs fmt, Clippy, the full
+Rust suite including Linux PTY performance tests, Vim and xterm.js, and
+records new PTY traces in `target/xterm/run-*`.
+
+The script reuses the local image for the selected platform when the
+[Dockerfile](../tests/docker/Dockerfile) and `rust-version` match.
+Use `./tests/docker/check.sh --pull` to refresh Ubuntu and Node explicitly.
+Cargo downloads, Linux build artifacts and npm packages persist in a Docker
+volume per image. The first run needs network access and several GiB of disk.
+List caches with `docker volume ls --filter name=theseus-tests-`.
+To reclaim space, run `docker volume rm NAME` with the printed name of an
+unused volume.
 
 Docker uses the host architecture by default. On Apple Silicon, use
 `DOCKER_DEFAULT_PLATFORM=linux/amd64 ./tests/docker/check.sh` to match Ubuntu CI.

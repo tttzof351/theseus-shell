@@ -1,4 +1,4 @@
-//! Settings for streaming Chat Completions providers with a fixed API endpoint.
+//! Settings for streaming Chat Completions providers using API keys.
 use super::{Provider, RequestSettings, models};
 use serde_json::{Map, json};
 use std::{collections::BTreeMap, fmt};
@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fmt};
 pub(crate) enum KeyProvider {
     Zai,
     Fireworks,
+    LiteLlm,
 }
 
 impl KeyProvider {
@@ -14,6 +15,7 @@ impl KeyProvider {
         match self {
             Self::Zai => Provider::Zai,
             Self::Fireworks => Provider::Fireworks,
+            Self::LiteLlm => Provider::LiteLlm,
         }
     }
 
@@ -21,12 +23,14 @@ impl KeyProvider {
         match self {
             Self::Zai => "zai",
             Self::Fireworks => "fireworks",
+            Self::LiteLlm => "litellm",
         }
     }
 
     pub(crate) fn endpoint(self) -> &'static str {
         match self {
             Self::Zai => "https://api.z.ai/api/coding/paas/v4/chat/completions",
+            Self::LiteLlm => "",
             Self::Fireworks => "https://api.fireworks.ai/inference/v1/chat/completions",
         }
     }
@@ -34,6 +38,7 @@ impl KeyProvider {
     pub(crate) fn models_url(self) -> &'static str {
         match self {
             Self::Zai => "https://api.z.ai/api/coding/paas/v4/models",
+            Self::LiteLlm => "",
             Self::Fireworks => "https://api.fireworks.ai/inference/v1/models",
         }
     }
@@ -42,6 +47,7 @@ impl KeyProvider {
         match self {
             Self::Zai => &settings.zai,
             Self::Fireworks => &settings.fireworks,
+            Self::LiteLlm => &settings.litellm,
         }
     }
 
@@ -87,7 +93,10 @@ impl KeyProvider {
             );
         }
         RequestSettings {
-            base_url: self.endpoint().into(),
+            base_url: match self {
+                Self::LiteLlm => format!("{}/chat/completions", config.base_url),
+                _ => self.endpoint().into(),
+            },
             header: if config.api_key.is_empty() {
                 BTreeMap::new()
             } else {
@@ -105,6 +114,7 @@ impl KeyProvider {
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ApiKeySettings {
     pub base_url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub models_url: String,
     pub api_key: String,
     pub model: String,
@@ -122,11 +132,110 @@ impl fmt::Debug for ApiKeySettings {
     }
 }
 
+// Store one API root for LiteLLM. Never let a separate catalog URL receive the key.
+pub(crate) fn litellm_base_url(input: &str) -> Option<String> {
+    if input
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+    let (scheme, rest) = input.split_once("://")?;
+    if !matches!(scheme, "http" | "https")
+        || rest.starts_with('/')
+        || rest.split('/').next()?.contains('@')
+    {
+        return None;
+    }
+    let url = reqwest::Url::parse(input).ok()?;
+    if !url.has_host() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let root = url.as_str().trim_end_matches('/');
+    Some(
+        root.strip_suffix("/chat/completions")
+            .unwrap_or(root)
+            .trim_end_matches('/')
+            .to_owned(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::{Agent, AgentConfig};
     use serde_json::Value;
+
+    #[test]
+    fn litellm_uses_one_api_root_and_keeps_existing_configs_valid() {
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let settings = &mut root["llm_request_settings"];
+        assert_eq!(
+            settings["litellm"],
+            json!({
+                "base_url":"", "api_key":"", "model":"",
+                "retries":3, "connect_timeout_seconds":30, "stream_idle_timeout_seconds":60
+            })
+        );
+        settings.as_object_mut().unwrap().remove("litellm");
+        let old = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+        assert_eq!(old.llm_request_settings.provider, Provider::OpenRouter);
+        root["llm_request_settings"]["provider"] = json!("litellm");
+        assert!(AgentConfig::from_jsonc(&root.to_string()).is_err());
+        for invalid in [
+            json!({"api_key":"secret"}),
+            json!({"base_url":"", "api_key":"secret"}),
+            json!({"base_url":"https://gateway", "api_key":"secret", "models_url":"https://other.test"}),
+            json!({"base_url":"https://gateway", "api_key":"secret\nheader"}),
+        ] {
+            root["llm_request_settings"]["litellm"] = invalid;
+            let error = AgentConfig::from_jsonc(&root.to_string()).unwrap_err();
+            assert!(!error.to_string().contains("secret"));
+        }
+        root["llm_request_settings"]["litellm"] = json!({
+            "base_url":"https://gateway.test/proxy/v1/chat/completions/",
+            "api_key":"secret", "model":"team/model", "stream_idle_timeout_seconds":81
+        });
+        let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+        assert_eq!(
+            config.llm_request_settings.litellm.base_url,
+            "https://gateway.test/proxy/v1"
+        );
+        assert!(!format!("{config:?}").contains("secret"));
+        let agent = Agent::new(config);
+        assert_eq!(
+            agent.base_url,
+            "https://gateway.test/proxy/v1/chat/completions"
+        );
+        assert_eq!(agent.header["Authorization"], "Bearer secret");
+        assert_eq!(agent.stream_idle_timeout.as_secs(), 81);
+        assert_eq!(agent.body["model"], "team/model");
+        assert!(agent.status_text().contains("LiteLLM"));
+        assert!(!agent.status_text().contains("secret"));
+    }
+
+    #[test]
+    fn litellm_validates_gateway_urls_before_accepting_keys() {
+        assert_eq!(
+            litellm_base_url("http://localhost:4000/").as_deref(),
+            Some("http://localhost:4000")
+        );
+        for bad in [
+            "",
+            "proxy/v1",
+            "ftp://gateway",
+            "https:///gateway",
+            "https://user:password@host",
+            "https://gateway/?key=secret",
+            "https://gateway#frag",
+            "https://bad host",
+            "http://host\n/path",
+            r"https://host\path",
+        ] {
+            assert_eq!(litellm_base_url(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn zai_defaults_and_validation_keep_requests_on_the_plan() {

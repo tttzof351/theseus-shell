@@ -49,6 +49,7 @@ The traces cover the following scenarios.
 - path completion through command execution, including escaped spaces, Cyrillic
   menu filtering and cursor placement after emoji and CJK characters
 - two agent subshell calls followed by a user command with the original shell state
+- LiteLLM gateway setup, masked credentials, searchable models and switching gateways
 - masked Fireworks AI key entry, model selection, status and switching back to OpenRouter
 - provider menus, cancelling Z.ai setup and confirming the current OpenRouter model
 - masked key entry and switching WebSearch on and off during a conversation

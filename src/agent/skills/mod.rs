@@ -628,6 +628,7 @@ mod tests {
             Provider::ChatGpt,
             Provider::Zai,
             Provider::Fireworks,
+            Provider::LiteLlm,
         ] {
             let mut config = f.config();
             config.llm_request_settings.provider = provider;

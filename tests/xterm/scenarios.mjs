@@ -352,6 +352,20 @@ export const scenarios = {
       normalExcludes: ['Switch branches', '> cherry-pick'],
     },
   },
+  litellm: {
+    masked: {
+      screenContains: ['LiteLLM API key: ****'],
+      normalExcludes: ['sk-private-fixture'],
+    },
+    models: {
+      screenContains: ['Select model (LiteLLM)', 'corp/alpha', 'corp/beta'],
+      normalExcludes: ['sk-private-fixture'],
+    },
+    final: {
+      cursorAfter: 'tester theseus-shell> ',
+      normalExcludes: ['sk-private-fixture', 'sk-rotated-fixture', 'Select model (LiteLLM'],
+    },
+  },
   fireworks: {
     masked: {
       screenContains: ['Fireworks AI API key: ****'],

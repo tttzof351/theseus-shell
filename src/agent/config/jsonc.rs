@@ -581,7 +581,34 @@ fn read_key_provider(
         return Ok(config);
     }
     let section = read_object_ref(settings, name)?;
-    if section.contains_key("base_url")
+    // Removing a key leaves an explicit empty string and preserves the selected model.
+    if selected == provider.provider() || section.contains_key("api_key") {
+        config.api_key = read_string_field(section, "api_key")?;
+        if !config.api_key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(invalid("api_key", "contains invalid characters"));
+        }
+    }
+    if provider == super::KeyProvider::LiteLlm {
+        if section.contains_key("models_url") {
+            return Err(invalid(
+                "models_url",
+                "is derived from base_url and cannot be set separately",
+            ));
+        }
+        let url = if section.contains_key("base_url") {
+            read_string_field(section, "base_url")?
+        } else {
+            String::new()
+        };
+        if !url.is_empty() || selected == provider.provider() || !config.api_key.is_empty() {
+            config.base_url = super::litellm_base_url(&url).ok_or_else(|| {
+                invalid(
+                    "base_url",
+                    "must be an HTTP(S) API root without credentials, query or fragment",
+                )
+            })?;
+        }
+    } else if section.contains_key("base_url")
         && read_string_field(section, "base_url")? != provider.endpoint()
     {
         return Err(invalid(
@@ -596,13 +623,6 @@ fn read_key_provider(
             "models_url",
             &format!("must be {}", provider.models_url()),
         ));
-    }
-    // Removing a key leaves an explicit empty string and preserves the selected model.
-    if selected == provider.provider() || section.contains_key("api_key") {
-        config.api_key = read_string_field(section, "api_key")?;
-        if !config.api_key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(invalid("api_key", "contains invalid characters"));
-        }
     }
     if section.contains_key("model") {
         config.model = read_string_field(section, "model")?;
@@ -629,7 +649,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "llm_request_settings.provider must be openrouter, chatgpt, zai or fireworks",
+                "llm_request_settings.provider must be openrouter, chatgpt, zai, fireworks or litellm",
             )
         })?;
     let router = read_object_ref(settings, "openrouter")?;
@@ -698,6 +718,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
     Ok(LlmRequestSettings {
         zai: read_key_provider(super::KeyProvider::Zai, settings, provider)?,
         fireworks: read_key_provider(super::KeyProvider::Fireworks, settings, provider)?,
+        litellm: read_key_provider(super::KeyProvider::LiteLlm, settings, provider)?,
         provider,
         openrouter,
         chatgpt,

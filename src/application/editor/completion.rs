@@ -114,10 +114,7 @@ impl Application {
             return false;
         }
         let settings = &self.config.shell_settings.completion;
-        if !settings.enabled
-            || editor.history_is_browsing()
-            || matches!(editor.mode, EditorMode::ApiKey(_))
-        {
+        if !settings.enabled || editor.history_is_browsing() || editor.mode.config_field() {
             return true;
         }
         // Tab owns the resulting draft. Do not overlay a different history

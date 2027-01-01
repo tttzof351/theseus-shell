@@ -920,10 +920,16 @@ fn fireworks_stream_uses_its_own_credentials_and_resumes_after_tools() {
 }
 
 #[test]
-fn fireworks_rejects_redirects_and_hides_invalid_keys() {
-    for status in [307, 401] {
+fn fireworks_and_litellm_reject_redirects_and_hide_invalid_keys() {
+    for (provider, status) in [
+        (Provider::Fireworks, 307),
+        (Provider::Fireworks, 401),
+        (Provider::LiteLlm, 307),
+        (Provider::LiteLlm, 401),
+        (Provider::LiteLlm, 403),
+    ] {
         let (url, server) = server(1, move |_, stream, _| {
-            let body = if status == 401 {
+            let body = if status >= 400 {
                 r#"{"error":{"message":"bad key fw_secret"}}"#
             } else {
                 ""
@@ -932,16 +938,25 @@ fn fireworks_rejects_redirects_and_hides_invalid_keys() {
         });
         let mut config = AgentConfig::default_empty();
         config.skills.enabled = false;
-        config.llm_request_settings.provider = Provider::Fireworks;
-        config.llm_request_settings.fireworks.model = "fixture-model".into();
-        config.llm_request_settings.fireworks.api_key = "fw_secret".into();
+        config.llm_request_settings.provider = provider;
+        let settings = if provider == Provider::LiteLlm {
+            &mut config.llm_request_settings.litellm
+        } else {
+            &mut config.llm_request_settings.fireworks
+        };
+        settings.model = "fixture-model".into();
+        settings.api_key = "fw_secret".into();
         let mut agent = Agent::new(config);
         agent.base_url = url;
         let error = agent.run("test").unwrap_err().to_string();
         assert!(error.contains(&status.to_string()), "{error}");
         assert!(!error.contains("fw_secret"));
-        if status == 401 {
-            assert!(error.contains("Fireworks AI → Update API key"));
+        if status >= 400 {
+            assert!(error.contains(if provider == Provider::LiteLlm {
+                "Model providers → LiteLLM"
+            } else {
+                "Fireworks AI → Update API key"
+            }));
         }
         server.join().unwrap();
     }

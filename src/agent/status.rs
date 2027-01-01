@@ -104,6 +104,7 @@ impl Agent {
         use super::config::Provider;
         let (auth_label, auth_value) = match self.provider {
             Provider::ChatGpt => ("provider", "ChatGPT plan".to_owned()),
+            Provider::LiteLlm => ("provider", "LiteLLM".to_owned()),
             Provider::Fireworks => ("provider", "Fireworks AI".to_owned()),
             Provider::Zai => ("provider", "Z.ai GLM Coding Plan".to_owned()),
             Provider::OpenRouter => (

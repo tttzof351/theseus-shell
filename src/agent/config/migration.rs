@@ -210,7 +210,7 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
         .get_object("llm_request_settings")
         .ok_or_else(|| invalid("config field `llm_request_settings` must be an object"))?;
     unique_keys(settings, "llm_request_settings")?;
-    for key in ["zai", "fireworks"] {
+    for key in ["zai", "fireworks", "litellm"] {
         if let Some(section) = settings.get_object(key) {
             unique_keys(section, &format!("llm_request_settings.{key}"))?;
         }
@@ -721,6 +721,7 @@ mod tests {
                 r#""web_search": {"#,
                 r#""web_search": {"tavily_api_key":"duplicate","#,
             ),
+            new.replace(r#""litellm": {"#, r#""litellm": {"base_url":"duplicate","#),
             new.replace(
                 r#""fireworks": {"#,
                 r#""fireworks": {"api_key":"duplicate","#,

@@ -1,6 +1,9 @@
 use crate::agent::{
     AgentConfig,
-    config::{ConfigUpdate, KeyProvider, config_input, jsonc_parse_options},
+    config::{
+        ConfigUpdate, KeyProvider, config_input, jsonc_parse_options,
+        model_catalog::LiteLlmConnection,
+    },
 };
 use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
 use std::{io, path::Path};
@@ -8,6 +11,7 @@ use std::{io, path::Path};
 pub(super) enum ConfigPatch {
     OpenRouterModel(String),
     ProviderModel(KeyProvider, String),
+    LiteLlm(LiteLlmConnection, String),
     ProviderKey(KeyProvider, String),
     ChatGpt(uuid::Uuid, String),
     WebSearchDisabled(bool),
@@ -31,6 +35,13 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
     let settings = config_object_field(&object, "llm_request_settings", "llm_request_settings")?;
     let router = config_object_field(&settings, "openrouter", "llm_request_settings.openrouter")?;
     match patch {
+        ConfigPatch::LiteLlm(connection, model) => {
+            let plan = provider_section(&settings, KeyProvider::LiteLlm)?;
+            set_or_insert_config_string(&plan, "base_url", connection.base_url, &["api_key"]);
+            set_or_insert_config_string(&plan, "api_key", connection.api_key, &["model"]);
+            set_or_insert_config_string(&plan, "model", model, &["retries"]);
+            set_or_insert_config_string(&settings, "provider", "litellm".into(), &["openrouter"]);
+        }
         ConfigPatch::ProviderKey(provider, key) => {
             let plan = provider_section(&settings, provider)?;
             set_or_insert_config_string(&plan, "api_key", key, &["model"]);

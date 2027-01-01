@@ -29,6 +29,7 @@ pub(crate) struct ModelOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModelCatalogSource {
     ChatGpt(uuid::Uuid),
+    LiteLlm(LiteLlmConnection, CatalogStatus),
     Api(Option<KeyProvider>, CatalogStatus),
 }
 
@@ -67,28 +68,38 @@ struct CachedModels {
     models: Vec<ModelOption>,
 }
 
+// Keep the pending URL and credential together through discovery and model
+// selection. Only the final selection commits the connection to the config.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct LiteLlmConnection {
+    pub base_url: String,
+    pub api_key: String,
+}
+
+impl std::fmt::Debug for LiteLlmConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiteLlmConnection").finish_non_exhaustive()
+    }
+}
+
 // The public OpenRouter catalog never needs credentials. Private catalogs
 // use the key being configured, which may differ from the active provider.
 pub(crate) enum CatalogRequest {
     OpenRouter,
     Key(KeyProvider, String),
+    LiteLlm(LiteLlmConnection),
 }
 
 impl CatalogRequest {
-    fn provider(&self) -> Option<KeyProvider> {
-        match self {
-            Self::OpenRouter => None,
-            Self::Key(provider, _) => Some(*provider),
-        }
-    }
-
     pub(crate) fn load(&self, cancellation: &CancellationEvent) -> io::Result<ModelCatalog> {
-        let url = self
-            .provider()
-            .map_or(OPENROUTER_MODELS_URL, KeyProvider::models_url);
+        let url = match self {
+            Self::OpenRouter => OPENROUTER_MODELS_URL.to_owned(),
+            Self::Key(provider, _) => provider.models_url().to_owned(),
+            Self::LiteLlm(connection) => format!("{}/models", connection.base_url),
+        };
         let dir =
             env::var_os("HOME").map(|home| crate::common::persist::directory(Path::new(&home)));
-        self.load_at(dir.as_deref(), url, cancellation)
+        self.load_at(dir.as_deref(), &url, cancellation)
     }
 
     fn load_at(
@@ -103,7 +114,13 @@ impl CatalogRequest {
         }
         let catalog = |models, status| ModelCatalog {
             models,
-            source: ModelCatalogSource::Api(self.provider(), status),
+            source: match self {
+                Self::OpenRouter => ModelCatalogSource::Api(None, status),
+                Self::Key(provider, _) => ModelCatalogSource::Api(Some(*provider), status),
+                Self::LiteLlm(connection) => {
+                    ModelCatalogSource::LiteLlm(connection.clone(), status)
+                }
+            },
         };
         let db = dir.and_then(|dir| cache::open(dir).ok());
         let key = self.cache_key();
@@ -140,9 +157,11 @@ impl CatalogRequest {
                 Ok(catalog(models, Fresh))
             }
             Err(AccessDenied(code)) => {
-                // Some Fire Pass keys only authorize inference. Allow a manual
-                // router ID, but never offer a cached model after a denial.
-                if matches!(self, Self::Key(p, key) if p.fire_pass(key)) {
+                // Inference-only keys can still use a manual ID. Never offer
+                // stale catalog entries after an access denial.
+                if matches!(self, Self::Key(p, key) if p.fire_pass(key))
+                    || (matches!(self, Self::LiteLlm(_)) && code == 403)
+                {
                     return Ok(catalog(Vec::new(), AccessDenied(code)));
                 }
                 Err(io::Error::new(
@@ -166,10 +185,12 @@ impl CatalogRequest {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|_| Unavailable)?;
-        let mut request = client.get(url);
-        if let Self::Key(_, key) = self {
-            request = request.bearer_auth(key);
-        }
+        let request = client.get(url);
+        let request = match self {
+            Self::OpenRouter => request,
+            Self::Key(_, key) => request.bearer_auth(key),
+            Self::LiteLlm(connection) => request.bearer_auth(&connection.api_key),
+        };
         let response = request.send().await.map_err(|_| Unavailable)?;
         let status = response.status();
         if matches!(status.as_u16(), 401 | 403) {
@@ -191,7 +212,7 @@ impl CatalogRequest {
             .map(|entry| entry.model)
             .filter(|model| !model.id.trim().is_empty() && !model.id.chars().any(char::is_control))
             .filter(|model| match self {
-                Self::OpenRouter => true,
+                Self::OpenRouter | Self::LiteLlm(_) => true,
                 Self::Key(provider, key) => provider.accepts_model(key, &model.id),
             })
             .collect::<Vec<_>>();
@@ -266,7 +287,8 @@ mod tests {
                 let headers = headers.to_lowercase();
                 assert!(headers.starts_with("get /models "));
                 match request {
-                    CatalogRequest::Key(_, key) => {
+                    CatalogRequest::Key(_, key)
+                    | CatalogRequest::LiteLlm(LiteLlmConnection { api_key: key, .. }) => {
                         assert!(headers.contains(&format!("authorization: bearer {key}\r\n")));
                     }
                     CatalogRequest::OpenRouter => assert!(!headers.contains("authorization:")),
@@ -357,6 +379,25 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    #[test]
+    fn litellm_distinguishes_invalid_keys_from_restricted_catalogs() {
+        let connection = LiteLlmConnection {
+            base_url: "https://proxy.test/v1".into(),
+            api_key: "sk-fixture".into(),
+        };
+        let request = CatalogRequest::LiteLlm(connection.clone());
+        let error = serve(&request, None, 401, "invalid sk-fixture").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!error.to_string().contains("sk-fixture"));
+        let restricted = serve(&request, None, 403, "").unwrap();
+        assert!(restricted.models.is_empty());
+        assert!(!format!("{:?}", restricted.source).contains("sk-fixture"));
+        assert_eq!(
+            restricted.source,
+            ModelCatalogSource::LiteLlm(connection, CatalogStatus::AccessDenied(403))
+        );
     }
 
     #[test]

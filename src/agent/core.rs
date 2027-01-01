@@ -110,6 +110,7 @@ impl Agent {
             Provider::OpenRouter => (None, settings.openrouter),
             Provider::Zai => (None, KeyProvider::Zai.request(settings.zai)),
             Provider::Fireworks => (None, KeyProvider::Fireworks.request(settings.fireworks)),
+            Provider::LiteLlm => (None, KeyProvider::LiteLlm.request(settings.litellm)),
             Provider::ChatGpt => {
                 let plan = settings.chatgpt;
                 let session = super::chatgpt::Session::new(plan.account, path);
@@ -467,6 +468,7 @@ mod tests {
             Provider::ChatGpt,
             Provider::Zai,
             Provider::Fireworks,
+            Provider::LiteLlm,
         ] {
             let mut config = AgentConfig::default_empty();
             config.skills.enabled = false;

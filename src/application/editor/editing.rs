@@ -70,7 +70,7 @@ impl UnifiedEditor {
         &mut self,
         history: &mut crate::application::history::History,
     ) {
-        if matches!(self.mode, EditorMode::ApiKey(_)) || self.history_is_browsing() {
+        if self.mode.config_field() || self.history_is_browsing() {
             return;
         }
         let repeat = self.argument_cycle.is_some();

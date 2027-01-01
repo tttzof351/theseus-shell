@@ -41,3 +41,6 @@ fn log_events(home: &Path) -> io::Result<Vec<Value>> {
 
 #[path = "streaming/skills.rs"]
 mod skills;
+
+#[path = "streaming/litellm.rs"]
+mod litellm;

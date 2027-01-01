@@ -301,7 +301,10 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
             }
             Interaction::Models(picker, source) => {
                 println!("{}", picker.title);
-                if matches!(source, super::model_catalog::ModelCatalogSource::Api(..)) {
+                if !matches!(
+                    source,
+                    super::model_catalog::ModelCatalogSource::ChatGpt(..)
+                ) {
                     println!("Search or enter model ID:");
                 }
                 for item in &picker.items {
@@ -364,17 +367,20 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                 )?;
             }
             Interaction::Editor(editor) => match editor.mode {
-                EditorMode::ApiKey(kind) => {
-                    if kind == super::editor::ApiKeyKind::Tavily {
+                mode @ (EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl) => {
+                    if mode == EditorMode::ApiKey(super::editor::ApiKeyKind::Tavily) {
                         println!("{}", super::config_ui::WEB_SEARCH_HELP);
                     }
-                    print!("{}", kind.prompt());
+                    print!(
+                        "{}",
+                        match mode {
+                            EditorMode::ApiKey(kind) => kind.prompt(),
+                            _ => super::config_ui::LITELLM_URL_PROMPT,
+                        }
+                    );
                     io::stdout().flush()?;
                     if let Some(text) = read_plain_line(input)? {
-                        app.execute_submission(EditorSubmission {
-                            kind: EditorMode::ApiKey(kind),
-                            text,
-                        })?;
+                        app.execute_submission(EditorSubmission { kind: mode, text })?;
                     } else {
                         app.append_text("Config cancelled.\n");
                         app.return_to_command_editor();

@@ -197,6 +197,12 @@ impl Agent {
             let body = read_body(&mut response, state, idle, 64 * 1024).await?;
             state.provider_error = true;
             state.retryable = matches!(status.as_u16(), 408 | 429 | 500..=599);
+            if self.provider == Provider::LiteLlm && matches!(status.as_u16(), 401 | 403) {
+                return Err(io::Error::other(format!(
+                    "LiteLLM denied access (HTTP {}). Check the base URL, API key and model in /config → Model providers → LiteLLM.",
+                    status.as_u16()
+                )));
+            }
             if self.provider == Provider::Fireworks && status == reqwest::StatusCode::UNAUTHORIZED {
                 return Err(io::Error::other(
                     "Fireworks AI rejected the API key (HTTP 401). Check /config → Model providers → Fireworks AI → Update API key.",

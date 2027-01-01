@@ -89,7 +89,7 @@ impl Agent {
                     .unwrap_or_default();
                 KeyProvider::Fireworks.accepts_model(key, model)
             }
-            Provider::Zai => !model.is_empty(),
+            Provider::Zai | Provider::LiteLlm => !model.is_empty(),
             Provider::OpenRouter if self.base_url == models::DEFAULT_BASE_URL => !model.is_empty(),
             _ => true,
         };
@@ -272,7 +272,10 @@ impl Agent {
             return responses::request(self.model_name(), messages, tools);
         }
         let mut request = self.body.clone();
-        let reasoning_content = matches!(self.provider, Provider::Zai | Provider::Fireworks);
+        let reasoning_content = matches!(
+            self.provider,
+            Provider::Zai | Provider::Fireworks | Provider::LiteLlm
+        );
         let messages = messages
             .into_iter()
             .map(|mut message| {
@@ -295,7 +298,10 @@ impl Agent {
         if self.provider == Provider::Zai && include_tools && !tools.is_empty() {
             request.insert("tool_stream".into(), json!(true));
         }
-        if include_tools && (self.provider != Provider::Fireworks || !tools.is_empty()) {
+        if include_tools
+            && (!matches!(self.provider, Provider::Fireworks | Provider::LiteLlm)
+                || !tools.is_empty())
+        {
             request.insert("tools".to_string(), Value::Array(tools));
         } else {
             request.remove("tools");
@@ -349,8 +355,11 @@ fn interrupted_error() -> io::Error {
 pub(super) fn llm_client(connect_timeout: Duration, provider: Provider) -> Result<Client, String> {
     // The coordinator applies the total deadline to JSON requests only.
     let mut builder = Client::builder().connect_timeout(connect_timeout);
-    if matches!(provider, Provider::Zai | Provider::Fireworks) {
-        // Keep fixed-endpoint providers on the selected service.
+    if matches!(
+        provider,
+        Provider::Zai | Provider::Fireworks | Provider::LiteLlm
+    ) {
+        // Keep authenticated requests on the selected endpoint.
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
     builder.build().map_err(|error| error.to_string())
@@ -607,6 +616,7 @@ mod tests {
             Provider::ChatGpt,
             Provider::Zai,
             Provider::Fireworks,
+            Provider::LiteLlm,
         ] {
             for key in ["", "   ", "tvly-fixture-secret"] {
                 let mut config = AgentConfig::default_empty();
@@ -618,7 +628,10 @@ mod tests {
                 let request = agent.build_completion_request(vec![]).unwrap();
                 assert!(!request.to_string().contains("tvly-fixture-secret"));
                 let tools = match provider {
-                    Provider::OpenRouter | Provider::Zai | Provider::Fireworks => &request["tools"],
+                    Provider::OpenRouter
+                    | Provider::Zai
+                    | Provider::Fireworks
+                    | Provider::LiteLlm => &request["tools"],
                     Provider::ChatGpt => &request["tools"][0]["tools"],
                 };
                 let names = tools
@@ -648,7 +661,12 @@ mod tests {
     fn cancelled_selection_does_not_send_a_request_without_a_compatible_model() {
         use crate::agent::config::Provider;
         use crate::common::cancellation::CancellationEvent;
-        for provider in [Provider::OpenRouter, Provider::Zai, Provider::Fireworks] {
+        for provider in [
+            Provider::OpenRouter,
+            Provider::Zai,
+            Provider::Fireworks,
+            Provider::LiteLlm,
+        ] {
             let mut config = AgentConfig::default_empty();
             config.llm_request_settings.provider = provider;
             config.llm_request_settings.fireworks.api_key = "fpk_test".into();

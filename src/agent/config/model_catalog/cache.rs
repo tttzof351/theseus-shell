@@ -16,6 +16,13 @@ impl CatalogRequest {
     pub(super) fn cache_key(&self) -> Key {
         match self {
             Self::OpenRouter => Key::public(),
+            Self::LiteLlm(connection) => Key {
+                provider: "litellm",
+                fingerprint: URL_SAFE_NO_PAD.encode(digest::digest(
+                    &digest::SHA256,
+                    format!("{}\0{}", connection.base_url, connection.api_key).as_bytes(),
+                )),
+            },
             Self::Key(provider, key) => Key {
                 provider: provider.section(),
                 fingerprint: URL_SAFE_NO_PAD

@@ -3,26 +3,27 @@
 Run `/config` to see your current model, LLM provider and search provider.
 
 - **Select model** opens the current provider’s model list.
-- **Model providers** lets you connect OpenRouter, ChatGPT, Z.ai or Fireworks AI and manage credentials.
+- **Model providers** lets you connect OpenRouter, ChatGPT, Z.ai, Fireworks AI or [LiteLLM](#litellm) and manage credentials.
 - **Web search providers** lets you configure or disable [WebSearch](#websearch).
 
 After entering an API key, choosing a saved key or signing in, select a model
 to activate the connection. Press **Enter** to accept the highlighted model.
-**Esc** or **Ctrl+C** in the model list keeps the saved credentials and leaves
-the provider, account and model unchanged. An updated key for the active
-provider takes effect immediately.
+**Esc** or **Ctrl+C** in the model list leaves the provider, account and model
+unchanged. OpenRouter, Z.ai and Fireworks save key updates immediately.
+LiteLLM saves the gateway URL and key together when you select a model.
 
 Changing the provider, account or model starts a new conversation. Confirming
 the same selection preserves the current one. Use `/status` to check the result.
 Removing the selected provider’s key leaves it selected without access until
 you reconnect or choose another provider.
 
-OpenRouter, Z.ai and Fireworks AI load models when you open the picker.
-Theseus caches results for an hour. Z.ai and Fireworks have separate caches
-for each API key. If the service is unavailable, the picker labels any stale
-results. To use an unlisted model, type or paste its full ID and press **Enter**
-when **Use custom model ID** appears. An existing selection remains available
-even if the catalog omits it. Startup and `-p` use the saved model directly.
+OpenRouter, Z.ai, Fireworks AI and LiteLLM load models when you open the picker.
+Theseus caches results for an hour. Z.ai and Fireworks cache models per key.
+LiteLLM caches them per gateway URL and key. If the service is unavailable,
+the picker labels any stale results. To use an unlisted model, type or paste
+its full ID and press **Enter** when **Use custom model ID** appears. An existing
+selection remains available even if the catalog omits it. Startup and `-p` use
+the saved model directly.
 
 ## Choose a config file
 
@@ -588,9 +589,32 @@ Theseus sends streaming requests directly to the
 Existing configs work without a `fireworks` section. Saving a key adds it
 without changing other providers.
 
+## LiteLLM
+
+1. Open `/config` and choose **Model providers → LiteLLM**.
+2. Enter your gateway’s API base URL, for example `https://gateway.example/proxy/v1`.
+   If you use OpenCode, copy `provider.litellm.options.baseURL` from its config.
+   Include any path prefix and version your gateway requires. Theseus accepts
+   HTTP and HTTPS URLs without embedded credentials, query parameters or fragments.
+3. Paste your [LiteLLM virtual key](https://docs.litellm.ai/docs/proxy/user_keys).
+   Theseus sends it as a Bearer token to both endpoints.
+4. Search the model list and press **Enter** to select a model. If the gateway
+   restricts the list (HTTP 403), enter the full model ID manually. An HTTP 401
+   stops setup and leaves your saved connection unchanged.
+
+For the example above, Theseus loads models with `GET /proxy/v1/models` and
+streams responses with `POST /proxy/v1/chat/completions`. Both interactive
+requests and `-p` use the saved model. To switch models, use **Select model**.
+
+Return to **Model providers → LiteLLM** to update the key or change gateways.
+A new gateway requires a fresh key entry and starts a new conversation.
+Updating only the key and confirming the same model preserves the conversation.
+Existing configs can omit `litellm`. The first completed setup adds it and
+preserves the other providers’ settings.
+
 ## Provider settings and migration
 
-`llm_request_settings.provider` selects `openrouter`, `chatgpt`, `zai` or `fireworks`.
+`llm_request_settings.provider` selects `openrouter`, `chatgpt`, `zai`, `fireworks` or `litellm`.
 Each has its own endpoint, retry count, connection timeout and stream idle timeout. The
 following excerpt shows the default layout. Keep your existing headers and body
 options when editing it.
@@ -631,6 +655,14 @@ options when editing it.
       "retries": 3,
       "connect_timeout_seconds": 30,
       "stream_idle_timeout_seconds": 60
+    },
+    "litellm": {
+      "base_url": "",
+      "api_key": "",
+      "model": "",
+      "retries": 3,
+      "connect_timeout_seconds": 30,
+      "stream_idle_timeout_seconds": 60
     }
   }
 }
@@ -662,7 +694,7 @@ An endpoint returning JSON to a streaming request is handled without a second re
 
 In the terminal, reasoning and formatted Markdown appear as they arrive, above the
 existing spinner and editor. Tools run after Theseus validates the complete assistant
-message at `[DONE]` for OpenRouter, Z.ai and Fireworks AI or
+message at `[DONE]` for OpenRouter, Z.ai, Fireworks AI and LiteLLM or
 `response.completed` for ChatGPT.
 Cancelled or interrupted streams retain their
 visible prefix. Theseus stops retrying once it receives semantic data.

@@ -30,6 +30,7 @@ impl ApiKeyKind {
         match self {
             Self::OpenRouter => "OpenRouter API key: ",
             Self::Provider(KeyProvider::Zai) => "Z.ai API key: ",
+            Self::Provider(KeyProvider::LiteLlm) => "LiteLLM API key: ",
             Self::Provider(KeyProvider::Fireworks) => "Fireworks AI API key: ",
             Self::Tavily => "Tavily API key: ",
         }
@@ -42,6 +43,7 @@ pub(super) enum EditorMode {
     Ask,
     Shell,
     ApiKey(ApiKeyKind),
+    LiteLlmUrl,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,12 +82,16 @@ pub(super) struct UnifiedEditor {
 }
 
 impl EditorMode {
+    pub(super) fn config_field(self) -> bool {
+        matches!(self, Self::ApiKey(_) | Self::LiteLlmUrl)
+    }
+
     pub(super) fn accepts_history(self, kind: HistoryKind) -> bool {
         match self {
             Self::Command => true,
             Self::Ask => kind == HistoryKind::Agent,
             Self::Shell => kind == HistoryKind::Shell,
-            Self::ApiKey(_) => false,
+            Self::ApiKey(_) | Self::LiteLlmUrl => false,
         }
     }
 }
@@ -109,6 +115,10 @@ impl UnifiedEditor {
             editor.buffer.replace_with(&initial);
         }
         editor
+    }
+
+    pub(super) fn litellm_url() -> Self {
+        Self::new(EditorMode::LiteLlmUrl, &[])
     }
 
     pub(super) fn api_key(kind: ApiKeyKind) -> Self {
@@ -220,7 +230,9 @@ impl UnifiedEditor {
             return match self.mode {
                 EditorMode::Command if self.buffer.is_empty() => EditorOutcome::Exit,
                 EditorMode::Ask | EditorMode::Shell => self.submit(),
-                EditorMode::ApiKey(_) if self.buffer.is_empty() => EditorOutcome::Cancel,
+                EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl if self.buffer.is_empty() => {
+                    EditorOutcome::Cancel
+                }
                 _ => EditorOutcome::Unchanged,
             };
         }
@@ -231,7 +243,7 @@ impl UnifiedEditor {
             if self.routing.reset_override() {
                 return EditorOutcome::Changed;
             }
-            if matches!(self.mode, EditorMode::ApiKey(_)) {
+            if self.mode.config_field() {
                 return EditorOutcome::Cancel;
             }
             return EditorOutcome::Unchanged;
@@ -409,7 +421,7 @@ impl UnifiedEditor {
                     EditorOutcome::Changed
                 }
             }
-            EditorMode::ApiKey(_) => self.submit(),
+            EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl => self.submit(),
         }
     }
 
@@ -426,10 +438,10 @@ impl UnifiedEditor {
             return EditorOutcome::Changed;
         }
         self.prepare_edit();
-        if matches!(self.mode, EditorMode::ApiKey(_)) {
+        if self.mode.config_field() {
             let filtered = text
                 .chars()
-                .filter(|ch| !matches!(ch, '\r' | '\n'))
+                .filter(|ch| !ch.is_control())
                 .collect::<String>();
             self.buffer.insert_text(&filtered);
             return EditorOutcome::Changed;
