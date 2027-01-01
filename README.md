@@ -30,5 +30,4 @@ the command and its output, so you don’t need to paste the error message.
 - [Configuration](docs/CONFIG.md) — OpenRouter, ChatGPT, Z.ai, Fireworks AI, streaming and WebSearch
 - [Agent Skills](docs/SKILLS.md) — project instructions, personal skills and `/skills`
 - [MCP servers](docs/MCP.md)
-- [Build from source](docs/BUILD.md)
-- [Development guidelines](docs/GUIDELINES.md) — tests and releases
+- [Development](docs/DEV.md) — building from source, testing and releases

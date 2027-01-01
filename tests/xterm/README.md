@@ -1,7 +1,7 @@
 # xterm.js terminal checks
 
 For the overall verification workflow, fmt/Clippy requirements and Rust/PTY test
-commands, see [the development guidelines](../../docs/GUIDELINES.md).
+commands, see the [development guide](../../docs/DEV.md#required-checks).
 
 On Linux or macOS, from the repository root, with the project's Rust toolchain,
 Node.js 22+, Vim, curl and GNU Wget:
