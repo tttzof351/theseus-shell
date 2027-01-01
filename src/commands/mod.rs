@@ -40,7 +40,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: SlashCommand::History,
         name: "/history",
-        description: "search input history (Ctrl+R)",
+        description: "browse history and output (Ctrl+R)",
         allows_trailing_input: true,
     },
     SlashCommandSpec {

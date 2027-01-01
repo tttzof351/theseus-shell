@@ -38,7 +38,7 @@ The traces cover the following scenarios.
 - Ctrl+X Ctrl+E with real Vim, return to the draft and one-step undo
 - Alt+. insertion of a quoted argument in the middle of a command, undo and execution
 - command editing, cut and yank, undo of a multiline paste and Unicode cursor placement
-- Ctrl+R and `/history` search, cursor restoration, selection and insertion
+- Ctrl+R and `/history` search, output preview, deletion, cursor restoration and insertion
 - inline history suggestions, gray suffix styling, cursor position, partial
   acceptance, dismissal and execution of accepted text only
 - directory-specific suggestions when switching between two projects with

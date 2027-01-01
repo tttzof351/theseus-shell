@@ -231,6 +231,18 @@ impl PickerState {
                 } else {
                     "  "
                 };
+                if self.history_terms.is_some() && !item.detail.is_empty() && width >= 36 {
+                    // Keep the exit status visible even when the command is long.
+                    let detail = truncate_for_width(&item.detail, width.saturating_sub(24));
+                    let budget = width - 4 - detail.chars().map(display_width).sum::<usize>();
+                    let label = truncate_for_width(&item.label, budget);
+                    let pad = budget - label.chars().map(display_width).sum::<usize>();
+                    lines.push(RenderLine::plain(format!(
+                        "{marker}{label}  {:pad$}{detail}",
+                        ""
+                    )));
+                    continue;
+                }
                 let detail = if item.detail.is_empty() {
                     String::new()
                 } else {
@@ -248,15 +260,7 @@ impl PickerState {
             "Enter: select · Esc/Ctrl+C: cancel"
         };
         lines.push(RenderLine::plain(truncate_for_width(footer, width)));
-        // The virtual cursor doubles as the viewport anchor. Keep it on the
-        // last picker row so a picker opened near the bottom of a long
-        // transcript remains fully visible.
-        let cursor_line = lines.len().saturating_sub(1);
-        let cursor = VirtualCursor {
-            line: cursor_line,
-            char_offset: char_len(&lines[cursor_line].text),
-        };
-        (lines, cursor, false)
+        frame(lines)
     }
 
     fn render_wrapped_items(&mut self, lines: &mut Vec<RenderLine>, capacity: usize, width: usize) {
@@ -326,6 +330,18 @@ impl PickerItem {
     }
 }
 
+pub(super) fn frame(lines: Vec<RenderLine>) -> (Vec<RenderLine>, VirtualCursor, bool) {
+    // The virtual cursor doubles as the viewport anchor. Keep it on the
+    // last picker row so a picker opened near the bottom of a long
+    // transcript remains fully visible.
+    let cursor_line = lines.len().saturating_sub(1);
+    let cursor = VirtualCursor {
+        line: cursor_line,
+        char_offset: char_len(&lines[cursor_line].text),
+    };
+    (lines, cursor, false)
+}
+
 fn split_line(text: &str, columns: usize) -> (&str, &str) {
     let end = fitting_prefix(text, columns);
     if end == text.len() || text[end..].starts_with(' ') {
@@ -335,7 +351,7 @@ fn split_line(text: &str, columns: usize) -> (&str, &str) {
     text.split_at(text[..end].rfind(' ').unwrap_or(end))
 }
 
-fn fitting_prefix(text: &str, mut columns: usize) -> usize {
+pub(super) fn fitting_prefix(text: &str, mut columns: usize) -> usize {
     for (index, ch) in text.char_indices() {
         let width = display_width(ch);
         if width > columns {

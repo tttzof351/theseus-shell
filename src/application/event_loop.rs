@@ -154,6 +154,9 @@ pub(super) fn run_interactive_application(
             .prompt
             .poll(app.working_dir.as_deref(), app.config.shell_settings.prompt);
         dirty |= app.poll_completion();
+        if let Interaction::History(browser) = &mut app.interaction {
+            dirty |= browser.poll();
+        }
         // Persist one draft per input batch, including changes made by Tab.
         if dirty {
             app.sync_multiline_draft();
@@ -256,7 +259,10 @@ pub(super) fn run_interactive_application(
         let wait = event_wait(
             last_frame.elapsed(),
             dirty || status_changed,
-            app.active_operation.is_some() || app.completions.waiting() || app.prompt.pending(),
+            app.active_operation.is_some()
+                || app.completions.waiting()
+                || app.prompt.pending()
+                || matches!(&app.interaction, Interaction::History(browser) if browser.pending()),
             app.layout_pending(terminal_size.width),
             renderer.publication_pending(),
         );

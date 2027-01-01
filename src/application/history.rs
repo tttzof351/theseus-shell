@@ -10,6 +10,7 @@ use std::{
 
 pub(super) mod search;
 mod store;
+mod viewer;
 pub(super) use store::ranked_directories;
 use store::{Snapshot, Store};
 

@@ -134,10 +134,9 @@ impl Application {
         let Event::Key(key) = &event else {
             let outcome = match &mut self.interaction {
                 Interaction::Editor(editor) => Some(editor.handle_event(event)),
-                Interaction::History(picker, _) => {
+                Interaction::History(browser) => {
                     if let Event::Paste(text) = &event {
-                        picker.query.push_str(&text.replace(char::is_control, " "));
-                        picker.refresh();
+                        browser.paste(text);
                         return Ok(true);
                     }
                     None
@@ -169,15 +168,7 @@ impl Application {
                 let outcome = editor.handle_event(event);
                 self.finish_editor_outcome(outcome)
             }
-            Interaction::History(picker, _) => {
-                use super::picker::PickerOutcome;
-                match picker.handle_key(*key) {
-                    PickerOutcome::Submit(id) => self.close_history_search(id.parse().ok()),
-                    PickerOutcome::Cancel => self.close_history_search(None),
-                    PickerOutcome::Changed => Ok(true),
-                    PickerOutcome::Unchanged => Ok(false),
-                }
-            }
+            Interaction::History(_) => self.history_key(*key),
             Interaction::Config(picker, _) => {
                 let outcome = picker.handle_key(*key);
                 self.finish_config_picker(outcome)

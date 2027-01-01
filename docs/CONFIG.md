@@ -276,23 +276,38 @@ the prompt shows only what you typed.
 Set `shell_settings.autosuggestions` to `false` to disable suggestions independently
 of Tab. Existing configs default to `true`.
 
-Press **Ctrl+R** to search the entire saved history using your draft as the
-initial query. You can also type `/history` or `/history cargo test` at the
-main prompt. Search includes other tabs and matches across lines, ignoring
-case. In multiline `/ask` or `/shell`, only entries of that kind appear.
+### Browse history
 
-- **↑** and **↓** move the selection. **Ctrl+R** moves to the next match.
-- **Ctrl+U** clears the query. **Esc** or **Ctrl+C** restores the draft and cursor.
-- **Enter** inserts the selected text for editing. Multiline entries reopen in
-  their original mode. Submit separately when ready.
+Open `/history` to see each run separately, including its exit status, duration
+and local start time when available. Use `/history cargo test` to filter by input.
+**Ctrl+R** starts with your current draft and groups repeated inputs by their
+most recent run. In multiline `/ask` or `/shell`, only entries of that kind appear.
 
-Tabs share `~/.theseus/persist/persist.sqlite3`. **↑** starts browsing a fresh
-snapshot. **↓** past the newest entry restores your draft and cursor. Repeated
-commands appear once. The database keeps 10,000 user entries by default. Arrow keys
-browse the latest 1,000 distinct entries across all directories. Inline suggestions
-use the latest 1,000 distinct single-line shell commands in the current directory.
-The editor recalls only user input. Agent `bash` calls never appear in arrow-key
-recall, `Ctrl+R`, `Alt+.` or inline suggestions.
+| Key | Action |
+| --- | --- |
+| **↑** / **↓** | Move the selection. **Ctrl+R** advances to the next match. |
+| **Enter** | Insert your input for editing. Multiline entries reopen in their original mode. Submit separately to run. |
+| **Ctrl+O** | Preview saved output. Scroll with arrows, Page Up/Down or Home/End. **Esc** returns to the results. |
+| **Ctrl+F** | Switch between input search and a case-insensitive substring search in saved output. Each matching run appears separately. |
+| **Ctrl+L** | Toggle between all directories and the current directory. A command belongs to the directory it started in. |
+| **Ctrl+A** | Show or hide agent `[bash]` calls. **Enter** on a call opens its output. |
+| **Ctrl+U** | Clear the query. |
+| **Delete** or **Ctrl+D** | Press **y** to delete the selected entry and its output. Any other key cancels. |
+| **Esc** or **Ctrl+C** | Close the list and restore the draft and cursor. |
+
+For example, type `/history E0308`, press **Ctrl+F**, then **Ctrl+O** to jump
+to the first matching line in the selected run. Search covers only the
+[retained output](#history-limits).
+
+Tabs share `~/.theseus/persist/persist.sqlite3`. Deletion affects all tabs and
+the read-only `shell_history` tool. It leaves session logs and messages intact.
+Running commands and live drafts are protected.
+
+At the prompt, **↑** starts a fresh snapshot of the latest 1,000 distinct user
+inputs across directories. **↓** past the newest entry restores your draft and
+cursor. Inline suggestions use the latest 1,000 distinct single-line commands
+in the current directory. Arrow keys, **Alt+.** and inline suggestions exclude
+agent `bash` calls.
 
 Close tabs running an older version before upgrading. On the first shell
 launch, Theseus moves `history.sqlite3` and the OpenRouter, Z.ai and Fireworks

@@ -1063,3 +1063,91 @@ fn cd_tab_remembers_a_final_function_visit_across_tabs_and_restarts() -> io::Res
     app.wait_until(|b| screen_text(b).contains("tester Мой проект>"))?;
     app.exit()
 }
+
+#[test]
+fn history_browses_individual_runs_and_deletes_only_the_confirmed_row() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    let trace = xterm::Trace::default();
+    let db = rusqlite::Connection::open(app.home.join(".theseus/persist/persist.sqlite3")).unwrap();
+    db.execute_batch("INSERT INTO history(command,kind,mode,source,shared,cwd,started_ms,duration_ms,exit_code,output,output_bytes)
+        VALUES ('echo REMOTE','shell','single_line','user',1,'/other',1000,37,0,'REMOTE_ONLY',11),
+               ('echo AUTO','shell','single_line','agent',1,'/other',2000,10,0,'TOOL_ONLY',9);").unwrap();
+    for _ in 0..2 {
+        app.write("printf 'RESULT_%s\\n' GOOD; false")?;
+        app.wait_until(|b| draft(b, "printf 'RESULT_%s\\n' GOOD; false"))?;
+        run_completed(&mut app, "RESULT_GOOD")?;
+    }
+    app.write("\x0c\x12")?;
+    app.wait_until(|b| {
+        let s = screen_text(b);
+        s.matches("[shell] printf").count() == 1 && s.contains("echo REMOTE")
+    })?;
+    app.write("\x03/history\r")?;
+    let menu = app.wait_until(|b| {
+        let s = screen_text(b);
+        s.matches("[shell] printf").count() == 2
+            && s.contains("echo REMOTE")
+            && !s.contains("echo AUTO")
+            && s.contains("✗ 1")
+            && s.contains("Ctrl+O")
+    })?;
+    trace.checkpoint(menu.len(), "menu");
+    app.write("\x01")?;
+    app.wait_until(|b| screen_text(b).contains("[bash] echo AUTO"))?;
+    app.write("\x1b[B\x1b[B\r")?;
+    app.wait_until(|b| screen_text(b).contains("TOOL_ONLY"))?;
+    app.write("\x0f")?;
+    app.wait_until(|b| screen_text(b).contains("> [bash] echo AUTO"))?;
+    app.write("\x0c")?;
+    app.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("[shell] printf") && !s.contains("echo REMOTE") && !s.contains("echo AUTO")
+    })?;
+    app.write("\x06result_good")?;
+    app.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("Output: result_good") && s.matches("[shell] printf").count() == 2
+    })?;
+    app.write("\x1b[B\x0f")?;
+    let preview = app.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("Output #3") && s.contains("RESULT_GOOD") && !s.contains("Enter: insert")
+    })?;
+    trace.checkpoint(preview.len(), "preview");
+    app.write("\x1b")?;
+    app.wait_until(|b| screen_text(b).contains("Output: result_good"))?;
+    app.write("\x1b[3~")?;
+    app.wait_until(|b| screen_text(b).contains("Delete #3"))?;
+    app.write("n")?;
+    app.wait_until(|b| !screen_text(b).contains("Delete #3"))?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM history", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    app.write("\x1b[3~")?;
+    app.wait_until(|b| screen_text(b).contains("Delete #3"))?;
+    app.write("y")?;
+    let deleted = app.wait_until(|b| {
+        let s = screen_text(b);
+        s.contains("> [shell] printf")
+            && s.matches("[shell] printf").count() == 1
+            && !s.contains("Delete #3")
+    })?;
+    trace.checkpoint(deleted.len(), "deleted");
+    assert_eq!(
+        db.query_row(
+            "SELECT group_concat(id ORDER BY id) FROM history",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "1,2,4"
+    );
+    app.write("\r")?;
+    let done = app.wait_until(|b| draft(b, "printf 'RESULT_%s\\n' GOOD; false"))?;
+    trace.checkpoint(done.len(), "inserted");
+    trace.export("history-output", &done)?;
+    app.write("\x03")?;
+    app.exit()
+}

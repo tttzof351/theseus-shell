@@ -52,7 +52,7 @@ const SHELL_PROMPT: &str = "user> ";
 enum Interaction {
     ChatGptLogin(Box<chatgpt_login::LoginPrompt>),
     Editor(UnifiedEditor),
-    History(PickerState, Vec<history::HistoryEntry>),
+    History(Box<history::search::Browser>),
     Config(PickerState, Vec<config_ui::ConfigAction>),
     Models(PickerState, model_catalog::ModelCatalogSource),
     Skills(PickerState, Vec<crate::agent::skills::Skill>),

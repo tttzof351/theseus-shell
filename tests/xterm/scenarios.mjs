@@ -163,6 +163,27 @@ export const scenarios = {
       normalExcludes: ['TEMP', 'DRAFT'],
     },
   },
+  'history-output': {
+    menu: {
+      screenContains: ['echo REMOTE', '✗ 1', 'Ctrl+O'],
+      bold: ['> [shell] printf'],
+      screenExcludes: ['echo AUTO', 'RESULT_GOOD'],
+      historyExcludes: ['[shell]'],
+    },
+    preview: {
+      screenContains: ['Output #3', 'RESULT_GOOD', 'Esc: back'],
+      normalExcludes: ['[shell]', 'TOOL_ONLY', 'Enter: insert'],
+      historyExcludes: ['Output #3'],
+    },
+    deleted: {
+      screenContains: ['Output: result_good', '> [shell] printf'],
+      normalExcludes: ['Delete #3', 'Output #3', 'echo REMOTE'],
+    },
+    inserted: {
+      cursorAfter: "tester theseus-shell> printf 'RESULT_%s\\n' GOOD; false",
+      normalExcludes: ['Command history', '[shell]', '[bash]', 'Output #', 'Delete #', 'TOOL_ONLY'],
+    },
+  },
   'history-search': {
     menu: {
       screenContains: ['Search: echo SE', 'Enter: insert'],

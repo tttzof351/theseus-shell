@@ -4,9 +4,12 @@ use crate::common::{
     persist::{self, file_id},
     shell_history::{self, HistorySettings},
 };
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{io, path::Path, time::Instant};
 use uuid::Uuid;
+
+const SELECT_OUTPUT: &str = "SELECT output FROM history WHERE id=?1 AND draft=0 AND shared=1
+            AND kind='shell' AND owner_pid IS NULL AND output IS NOT NULL";
 
 const HISTORY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,6 +39,34 @@ pub(super) struct Store {
     session: String,
     draft: Option<i64>,
     running: Option<(i64, Instant)>,
+}
+
+pub(super) struct Run {
+    pub entry: HistoryEntry,
+    pub id: Option<i64>,
+    pub agent: bool,
+    pub cwd: Option<String>,
+    pub running: bool,
+    pub time: Option<String>,
+    pub code: Option<i32>,
+    pub duration: Option<i64>,
+    pub saved: bool,
+}
+
+impl Run {
+    pub fn memory(entry: HistoryEntry) -> Self {
+        Self {
+            entry,
+            id: None,
+            agent: false,
+            cwd: None,
+            running: false,
+            time: None,
+            code: None,
+            duration: None,
+            saved: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -403,9 +434,44 @@ impl Store {
             .collect()
     }
 
-    // Ctrl+R gets its own newest-first snapshot, independent of the arrow-key limit.
-    pub fn search_entries(&self) -> rusqlite::Result<Vec<HistoryEntry>> {
-        self.recent_entries(-1) // SQLite treats a negative LIMIT as unlimited.
+    // Keep output out of the snapshot. A run can contain many KiB of text.
+    pub fn runs(&self) -> rusqlite::Result<Vec<Run>> {
+        self.db
+            .prepare_cached(
+                "SELECT command,kind,mode,id,source='agent',cwd,owner_pid IS NOT NULL,
+                strftime('%m-%d %H:%M', started_ms/1000, 'unixepoch', 'localtime'),
+                exit_code,duration_ms,output_bytes IS NOT NULL
+             FROM history WHERE (source='user' AND (draft=0 OR owner_pid IS NULL))
+                OR (source='agent' AND kind='shell' AND draft=0 AND shared=1 AND owner_pid IS NULL)
+             ORDER BY id DESC",
+            )?
+            .query_map([], |row| {
+                Ok(Run {
+                    entry: history_entry(row)?,
+                    id: row.get(3)?,
+                    agent: row.get(4)?,
+                    cwd: row.get(5)?,
+                    running: row.get(6)?,
+                    time: row.get(7)?,
+                    code: row.get(8)?,
+                    duration: row.get(9)?,
+                    saved: row.get(10)?,
+                })
+            })?
+            .collect()
+    }
+
+    pub fn output(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.db
+            .query_row(SELECT_OUTPUT, [id], |r| r.get(0))
+            .optional()
+    }
+
+    pub fn delete(&self, id: i64) -> rusqlite::Result<bool> {
+        Ok(self.db.execute(
+            "DELETE FROM history WHERE id=?1 AND owner_pid IS NULL",
+            [id],
+        )? == 1)
     }
 
     fn recent_entries(&self, limit: i64) -> rusqlite::Result<Vec<HistoryEntry>> {
@@ -454,7 +520,7 @@ impl Store {
 
 // getcwd at startup and the shell's logical pwd after cd may name the same
 // directory differently. Also match the original spelling on older records.
-fn history_directory(path: &Path) -> Option<String> {
+pub(super) fn history_directory(path: &Path) -> Option<String> {
     path.canonicalize()
         .as_deref()
         .unwrap_or(path)
@@ -471,6 +537,36 @@ pub(in crate::application) fn ranked_directories(database: &Path) -> rusqlite::R
         "SELECT path FROM directory_visits GROUP BY path ORDER BY COUNT(*) DESC, MAX(id) DESC",
     )?;
     statement.query_map([], |row| row.get(0))?.collect()
+}
+
+// Look up only the runs that survived the directory and source filters.
+// Return picker indices in snapshot order and keep one output in memory.
+pub(super) fn output_matches(
+    database: &Path,
+    query: &str,
+    candidates: Vec<(usize, i64)>,
+    cancelled: impl Fn() -> bool,
+) -> rusqlite::Result<Vec<usize>> {
+    let db = Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_millis(100))?;
+    let mut stmt = db.prepare(SELECT_OUTPUT)?;
+    let mut hits = Vec::new();
+    for (index, id) in candidates {
+        if cancelled() {
+            break;
+        }
+        let mut rows = stmt.query([id])?;
+        if let Some(row) = rows.next()?
+            && row
+                .get_ref(0)?
+                .as_str()?
+                .lines()
+                .any(|line| line.to_lowercase().contains(query))
+        {
+            hits.push(index);
+        }
+    }
+    Ok(hits)
 }
 
 fn history_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
@@ -650,8 +746,13 @@ mod tests {
             c.record(&shell(cmd), Some(&fixture.0)).unwrap();
             c.finish(Some(0), true, None).unwrap();
         }
+        let runs = c.runs().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert!(runs[1].running);
+        assert!(!c.delete(runs[1].id.unwrap()).unwrap());
+        assert!(!c.delete(a.draft.unwrap()).unwrap());
         assert_eq!(
-            c.search_entries().unwrap(),
+            c.recent_entries(-1).unwrap(),
             [shell("latest"), shell("running")]
         );
         assert_eq!(
@@ -665,13 +766,13 @@ mod tests {
         );
         a.cancel().unwrap();
         assert_eq!(b.finish(Some(0), true, None).unwrap(), None);
-        assert_eq!(c.search_entries().unwrap(), [shell("latest")]);
+        assert_eq!(c.recent_entries(-1).unwrap(), [shell("latest")]);
         c.shell_history(&fixture.0, true)
             .unwrap()
             .start_bash()
             .finish("agent", Some(0), None)
             .unwrap();
-        assert_eq!(c.search_entries().unwrap(), [shell("latest")]);
+        assert_eq!(c.recent_entries(-1).unwrap(), [shell("latest")]);
         c.set_limits(HistorySettings {
             max_shared_entries: 0,
             ..limits
@@ -691,7 +792,7 @@ mod tests {
             ..limits
         })
         .unwrap();
-        assert!(c.search_entries().unwrap().is_empty());
+        assert!(c.recent_entries(-1).unwrap().is_empty());
     }
 
     #[test]
@@ -728,7 +829,7 @@ mod tests {
             ["visible", "disabled", "old"]
         );
         assert_eq!(
-            store.search_entries().unwrap(),
+            store.recent_entries(-1).unwrap(),
             [shell("visible"), shell("disabled"), shell("old")]
         );
         let shared: String = db

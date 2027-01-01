@@ -16,7 +16,9 @@ fn startup_and_help_show_identical_info_with_inline_suggestions() -> io::Result<
         .collect();
     assert_eq!(boxes.len(), 2);
     assert_eq!(boxes[0], boxes[1]);
-    assert!(boxes[0].contains("/history") && boxes[0].contains("search input history (Ctrl+R)"));
+    assert!(
+        boxes[0].contains("/history") && boxes[0].contains("browse history and output (Ctrl+R)")
+    );
     assert!(boxes[0].contains("Inline autosuggestions from history"));
     assert!(boxes[0].contains("→ accept all · Alt+→ accept word · Esc dismiss"));
     app.exit()

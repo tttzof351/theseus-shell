@@ -80,8 +80,8 @@ impl Application {
             Interaction::Skills(picker, _) => {
                 picker.render_lines(terminal_size.height.saturating_sub(5), terminal_size.width)
             }
-            Interaction::History(picker, _)
-            | Interaction::Config(picker, _)
+            Interaction::History(browser) => browser.render(terminal_size),
+            Interaction::Config(picker, _)
             | Interaction::Models(picker, _)
             | Interaction::Resume(picker, _) => picker.render_lines(
                 terminal_size.height.saturating_sub(5).min(16),
