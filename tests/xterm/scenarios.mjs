@@ -11,7 +11,30 @@ const tablePreview = i => ({
 
 const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
 
+function download(half, full, interrupted = false) {
+  const meter = interrupted ? half : full;
+  const returned = {
+    cursorAfter: 'tester theseus-shell> ',
+    screenContains: [meter],
+    normalOnce: ['\n10000\n', 'BEGIN_BAR', meter],
+    normalExcludes: [interrupted ? full : half],
+  };
+  return {
+    half: { screenContains: ['BEGIN_BAR', half], normalExcludes: [full] },
+    returned,
+    next: { ...returned, normalOnce: [...returned.normalOnce, 'AFTER_DOWNLOAD'] },
+  };
+}
+
 export const scenarios = {
+  curl: download('50.0%', '100.0%'),
+  wget: download('50%', '100%'),
+  'curl-interrupt': download('50.0%', '100.0%', true),
+  'wget-interrupt': download('50%', '100%', true),
+  'shell-interrupt': {
+    interrupted: { cursorAfter: 'tester theseus-shell> ', screenContains: ['y\ny'] },
+    recovered: { cursorAfter: 'tester theseus-shell> ', normalOnce: ['SHELL_RECOVERED'] },
+  },
   'configured-prompt': {
     clean: { cursorAfter: 'tester repo git:(main)> ', bold: ['git:(main)'] },
     failed: { cursorAfter: 'tester repo git:(main) [✗ 1]> ' },

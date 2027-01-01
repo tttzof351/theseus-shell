@@ -26,9 +26,8 @@ mod subshell;
 
 use input_forwarder::InputForwarder;
 use protocol::{
-    CompletedCommand, is_zsh_shell, new_nonce, output_ends_with_unfinished_visible_line,
-    parse_completed_command, ready_marker, shell_group_payload, streamable_prefix_len,
-    strip_ready_marker,
+    CompletedCommand, VisibleLineState, is_zsh_shell, new_nonce, parse_completed_command,
+    ready_marker, shell_group_payload, streamable_prefix_len, strip_ready_marker,
 };
 
 // Capture state at startup and during the post-command cwd query. No user
@@ -51,6 +50,9 @@ fi"#;
 
 const POST_SENTINEL_DRAIN_TIMEOUT: Duration = Duration::from_millis(25);
 const STREAM_HOLD_BACK_BYTES: usize = 512;
+// Keep the terminal close to the foreground process even when a producer
+// writes faster than stdout. The independent stdin forwarder can still send ^C.
+const QUEUED_PTY_EVENTS: usize = 2;
 
 #[derive(Debug, Clone)]
 pub struct PersistentShellConfig {
@@ -131,7 +133,7 @@ impl PersistentShellSession {
             .master
             .take_writer()
             .map_err(|err| io::Error::other(err.to_string()))?;
-        let (event_tx, event_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::sync_channel(QUEUED_PTY_EVENTS);
         let reader_thread = spawn_reader_thread(reader, event_tx.clone());
         #[cfg(unix)]
         let (resize_signal_handle, resize_thread) = spawn_resize_thread(event_tx)?;
@@ -419,6 +421,7 @@ impl PersistentShellSession {
         }
         let mut pending = Vec::new();
         let mut transcript = Vec::new();
+        let mut line = VisibleLineState::default();
         loop {
             let chunk = match initial.take().filter(|chunk| !chunk.is_empty()) {
                 Some(chunk) => chunk,
@@ -440,14 +443,13 @@ impl PersistentShellSession {
                 if let Some(input) = input {
                     input.stop()?;
                 }
-                let needs_prompt_separator =
-                    output_ends_with_unfinished_visible_line(&transcript, &completed.transcript);
+                line.consume(&completed.transcript);
                 output.write_all(&completed.transcript)?;
-                if needs_prompt_separator {
+                output.capture(&mut transcript, &completed.transcript);
+                if line.has_unfinished_visible_text {
                     output.write_all(b"\r\n")?;
                 }
                 output.flush()?;
-                transcript.extend_from_slice(&completed.transcript);
                 completed.transcript = transcript;
                 self.drain_pending_output();
                 return Ok(completed);
@@ -457,7 +459,8 @@ impl PersistentShellSession {
             if safe_len > 0 {
                 output.write_all(&pending[..safe_len])?;
                 output.flush()?;
-                transcript.extend_from_slice(&pending[..safe_len]);
+                line.consume(&pending[..safe_len]);
+                output.capture(&mut transcript, &pending[..safe_len]);
                 pending.drain(..safe_len);
             }
         }
@@ -506,6 +509,8 @@ impl Drop for PersistentShellSession {
             // command resizes the PTY before writing user input.
             handle.close();
         }
+        // Disconnect first: either producer may be blocked on a full queue.
+        self.event_rx = mpsc::channel().1;
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(reader_thread) = self.reader_thread.take() {
@@ -563,7 +568,7 @@ fn handle_shell_event(
 
 fn spawn_reader_thread(
     mut reader: Box<dyn Read + Send>,
-    tx: mpsc::Sender<ShellEvent>,
+    tx: mpsc::SyncSender<ShellEvent>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut buffer = [0; 8192];
@@ -594,7 +599,7 @@ fn spawn_reader_thread(
 
 #[cfg(unix)]
 fn spawn_resize_thread(
-    tx: mpsc::Sender<ShellEvent>,
+    tx: mpsc::SyncSender<ShellEvent>,
 ) -> io::Result<(SignalHandle, thread::JoinHandle<()>)> {
     let mut signals = Signals::new([SIGWINCH])?;
     let handle = signals.handle();

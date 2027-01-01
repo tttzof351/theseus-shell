@@ -35,6 +35,17 @@ struct StreamState {
 }
 
 impl AnsiDecoder {
+    pub(super) fn with_style(style: CellStyle) -> Self {
+        Self {
+            style,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn style(&self) -> CellStyle {
+        self.style
+    }
+
     pub(super) fn push(&mut self, bytes: &[u8]) {
         self.push_stream(0, bytes);
     }

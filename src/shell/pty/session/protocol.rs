@@ -39,6 +39,18 @@ pub(super) fn parse_completed_command(bytes: &[u8], nonce: &str) -> Option<Compl
 
 pub(super) fn streamable_prefix_len(bytes: &[u8], nonce: &str) -> usize {
     let marker = sentinel_marker(nonce);
+    // A read can end anywhere inside the exit status or its terminator.
+    // Hold at most a signed i32 and one underscore after a complete marker.
+    let start = bytes.len().saturating_sub(marker.len() + 12);
+    if let Some(index) = find_subslice(&bytes[start..], &marker) {
+        let marker_start = start + index;
+        let suffix = &bytes[marker_start + marker.len()..];
+        let status = suffix.strip_suffix(b"_").unwrap_or(suffix);
+        let digits = status.strip_prefix(b"-").unwrap_or(status);
+        if digits.len() <= 10 && digits.iter().all(u8::is_ascii_digit) {
+            return marker_start - trailing_line_break_len(&bytes[..marker_start]);
+        }
+    }
     let hold = marker
         .iter()
         .enumerate()
@@ -74,10 +86,8 @@ fn trailing_line_break_len(bytes: &[u8]) -> usize {
     }
 }
 
-pub(super) fn output_ends_with_unfinished_visible_line(
-    streamed: &[u8],
-    final_chunk: &[u8],
-) -> bool {
+#[cfg(test)]
+fn output_ends_with_unfinished_visible_line(streamed: &[u8], final_chunk: &[u8]) -> bool {
     let mut state = VisibleLineState::default();
     state.consume(streamed);
     state.consume(final_chunk);
@@ -85,8 +95,8 @@ pub(super) fn output_ends_with_unfinished_visible_line(
 }
 
 #[derive(Default)]
-struct VisibleLineState {
-    has_unfinished_visible_text: bool,
+pub(super) struct VisibleLineState {
+    pub(super) has_unfinished_visible_text: bool,
     escape: EscapeState,
 }
 
@@ -101,7 +111,7 @@ enum EscapeState {
 }
 
 impl VisibleLineState {
-    fn consume(&mut self, bytes: &[u8]) {
+    pub(super) fn consume(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             self.consume_byte(byte);
         }
@@ -396,6 +406,21 @@ mod tests {
         assert!(payload.contains("} always {"));
         assert!(payload.contains("eval ' sleep 100'"));
         assert!(payload.contains("__THESEUS_DONE_nonce_%s__"));
+    }
+
+    #[test]
+    fn streaming_preserves_interrupted_status_at_every_split() {
+        let bytes = b"y\r\n\r\n__THESEUS_DONE_nonce_130__";
+        for split in 0..bytes.len() {
+            let sent = streamable_prefix_len(&bytes[..split], "nonce");
+            let completed = parse_completed_command(&bytes[sent..], "nonce").unwrap();
+            assert_eq!(completed.status_code, 130);
+            assert_eq!(
+                [&bytes[..sent], &completed.transcript].concat(),
+                b"y\r\n",
+                "split {split}"
+            );
+        }
     }
 
     #[test]

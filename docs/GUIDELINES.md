@@ -1,7 +1,8 @@
 # Development guidelines
 
 Run commands from the repository root. Requires Linux/macOS, Docker, Rust from
-[Cargo.toml](../Cargo.toml) (`rust-version`), Vim and Node.js 22+ for xterm.js.
+[Cargo.toml](../Cargo.toml) (`rust-version`), Vim, curl, GNU Wget and Node.js 22+ for xterm.js.
+On macOS, install GNU Wget with `brew install wget`.
 
 ## Required checks
 

@@ -4,15 +4,15 @@ For the overall verification workflow, fmt/Clippy requirements and Rust/PTY test
 commands, see [the development guidelines](../../docs/GUIDELINES.md).
 
 On Linux or macOS, from the repository root, with the project's Rust toolchain,
-Node.js 22+ and Vim:
+Node.js 22+, Vim, curl and GNU Wget:
 
 ```sh
 npm --prefix tests/xterm ci --ignore-scripts --no-audit --no-fund
 npm --prefix tests/xterm test
 ```
 
-The command runs the completion, external editor and HTTP/SSE tests in
-`tests/application_pty/`. Selected scenarios export their actual output
+The command runs selected PTY tests in `tests/application_pty/`.
+The scenarios export their actual output
 bytes, resize boundaries and named checkpoints into a fresh `target/xterm/run-*`
 directory. Checkpoints use the exact bytes inspected by the Rust wait condition;
 completion checks must also wait for native history publication, since a hidden
@@ -24,6 +24,9 @@ LLM service.
 
 The traces cover the following scenarios.
 
+- curl and GNU Wget progress after 10,000 lines, completion and Ctrl+C at 50%
+  using a loopback HTTP server
+- Ctrl+C during continuous `yes` output, prompt recovery and reuse of the same shell
 - configured shell prompt, failed commands, Git changes made by the agent,
   cursor position in a narrow window and leaving the repository
 - Tab completion, cancellation, menu selection and a personal specification

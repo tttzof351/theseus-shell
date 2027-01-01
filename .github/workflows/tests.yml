@@ -31,8 +31,14 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: tests/xterm/package-lock.json
-      - name: Verify Vim fixture is available
-        run: vim --version
+      - name: Install GNU Wget if missing on macOS
+        if: runner.os == 'macOS'
+        run: command -v wget || brew install wget
+      - name: Verify terminal fixtures
+        run: |
+          vim --version
+          curl --version
+          wget --version
       - name: Verify dash fixture is available
         if: runner.os == 'Linux'
         run: test -x /bin/dash

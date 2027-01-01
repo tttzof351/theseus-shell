@@ -290,3 +290,40 @@ fn git_branch_output_has_no_extra_rows_around_streamed_output() -> io::Result<()
 
     shell.exit()
 }
+
+#[test]
+fn ctrl_c_stops_flooding_output_and_returns_to_the_same_shell() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    let trace = xterm::Trace::default();
+    app.write("saved=RECOVERED; yes\r")?;
+    // Interrupt a real foreground producer only after its output reaches the
+    // outer PTY. Do not repeatedly parse the entire growing stream while waiting.
+    let started = Instant::now();
+    while app.transcript_len() < 96 * 1024 {
+        assert!(started.elapsed() < WAIT_TIMEOUT, "yes did not start");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let offset = app.transcript_len();
+    app.write("\x03")?;
+    let stopped = app.wait_until(|bytes| {
+        let tail = &bytes[offset..];
+        assert!(
+            tail.len() < 256 * 1024,
+            "excessive queued output after Ctrl+C: {} bytes",
+            tail.len()
+        );
+        tail.ends_with(b"\x1b[?25h") && settled_prompt_is_visible(tail)
+    })?;
+    assert!(find_bytes(&stopped[..offset], b"y\r\ny\r\ny\r\n").is_some());
+    trace.checkpoint(stopped.len(), "interrupted");
+    app.write("printf 'SHELL_%s\\n' \"$saved\"\r")?;
+    let done = app.wait_until(|bytes| {
+        let tail = &bytes[stopped.len()..];
+        tail.ends_with(b"\x1b[?25h")
+            && find_bytes(tail, b"SHELL_RECOVERED").is_some()
+            && settled_prompt_is_visible(tail)
+    })?;
+    trace.checkpoint(done.len(), "recovered");
+    trace.export("shell-interrupt", &done)?;
+    app.exit()
+}

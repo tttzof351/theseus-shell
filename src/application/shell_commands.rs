@@ -2,6 +2,7 @@
 use super::{
     Application, ShellPresentation,
     ansi::{ansi_render_lines, primary_screen_output, suffix_after_last_display_clear},
+    ansi_decoder::AnsiDecoder,
     terminal,
 };
 use crate::{
@@ -23,6 +24,80 @@ use std::{
 };
 
 const MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES: usize = 32 * 1024;
+const SCROLLBACK_BATCH: usize = 8192;
+
+/// Native scrollback already owns published rows. Retain a recent publication
+/// boundary for the renderer, plus the original prefix for the agent reminder.
+#[derive(Default)]
+pub(super) struct ShellCapture {
+    prefix: Vec<u8>,
+    discarded: usize,
+    checkpoint: usize,
+    style: crate::terminal_renderer::CellStyle,
+}
+
+impl ShellCapture {
+    pub(super) fn record(
+        &mut self,
+        transcript: &mut Vec<u8>,
+        bytes: &[u8],
+        published: Option<usize>,
+    ) {
+        transcript.extend_from_slice(bytes);
+        let Some(end) = published else { return };
+        // Keep one batch of published source for the publication anchor. Only
+        // split at a primary-screen row boundary reported by TerminalMotion.
+        if end < self.checkpoint + SCROLLBACK_BATCH {
+            return;
+        }
+        let cut = std::mem::replace(&mut self.checkpoint, end) - self.discarded;
+        if cut == 0 || transcript.len() < MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES + 4 {
+            return;
+        }
+        if self.discarded == 0 {
+            // Include lookahead for a UTF-8 character straddling the limit.
+            self.prefix
+                .extend_from_slice(&transcript[..MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES + 4]);
+        }
+        if transcript[..cut].contains(&0x1b) {
+            let primary = primary_screen_output(&String::from_utf8_lossy(&transcript[..cut]));
+            self.style = self.decode(&primary).style();
+        }
+        transcript.drain(..cut);
+        self.discarded += cut;
+    }
+
+    fn decode(&self, primary: &str) -> AnsiDecoder {
+        let suffix = suffix_after_last_display_clear(primary);
+        let mut decoder = if suffix.is_some() {
+            AnsiDecoder::default()
+        } else {
+            AnsiDecoder::with_style(self.style)
+        };
+        decoder.push(suffix.unwrap_or(primary).as_bytes());
+        decoder.finish();
+        decoder
+    }
+
+    pub(super) fn published_byte(&self, absolute: usize) -> usize {
+        absolute.saturating_sub(self.discarded)
+    }
+
+    fn context(&self, text: &str, retained: usize) -> String {
+        if self.discarded == 0 {
+            return common::text::truncate_utf8_to_bytes(
+                text,
+                MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES,
+                common::text::TruncatePosition::End,
+            );
+        }
+        common::text::truncate_utf8_prefix(
+            &String::from_utf8_lossy(&self.prefix),
+            MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES,
+            self.discarded + retained,
+        )
+    }
+}
 
 struct ExternalTerminalGuard {
     was_raw: bool,
@@ -122,17 +197,17 @@ impl Application {
         let text = output.transcript_lossy();
         let primary = primary_screen_output(&text);
         let display = lease.as_ref().map(|lease| lease.display());
-        let visible = if let Some(visible_suffix) = suffix_after_last_display_clear(&primary) {
+        let empty = ShellCapture::default();
+        let capture = lease.as_ref().map_or(&empty, |lease| &lease.writer.capture);
+        let suffix = suffix_after_last_display_clear(&primary);
+        if suffix.is_some() || display.is_some_and(|display| display.cleared) {
             // The streamed terminal has already discarded everything that
             // preceded ED 2. Mirror that state transition in the
             // persistent virtual scene so the recovery frame cannot bring
             // the old transcript back.
             self.clear_output();
-            visible_suffix
-        } else {
-            &primary
-        };
-        let shell_block = self.document.append_lines(ansi_render_lines(visible));
+        }
+        let shell_block = self.document.append_lines(capture.decode(&primary).lines());
         let published = shell_block.and_then(|block| {
             let end = display?.published_byte?.min(output.transcript.len());
             let prefix = primary_screen_output(&String::from_utf8_lossy(&output.transcript[..end]));
@@ -149,11 +224,7 @@ impl Application {
         });
         self.last_shell_command = Some(ShellCommandContext {
             command: command.to_string(),
-            output: common::text::truncate_utf8_to_bytes(
-                &text,
-                MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES,
-                common::text::TruncatePosition::End,
-            ),
+            output: capture.context(&text, output.transcript.len()),
         });
         Ok(display.map(|display| ShellPresentation { display, published }))
     }
@@ -173,5 +244,50 @@ pub(super) fn default_shell_path() -> PathBuf {
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("cmd.exe"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollback_keeps_the_original_reminder_and_visible_style() {
+        let mut capture = ShellCapture::default();
+        let mut tail = Vec::new();
+        let mut source = String::from("\x1b[1m");
+        source.push_str(&"x".repeat(MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES - source.len() - 1));
+        source.push_str("猫\r\n");
+        source.push_str(&"y\r\n".repeat(100_000));
+        let mut total = 0;
+        for bytes in source.as_bytes().chunks(4000) {
+            total += bytes.len();
+            let end = source.as_bytes()[..total].iter().rposition(|&b| b == b'\n');
+            capture.record(&mut tail, bytes, end.map(|i| i + 1));
+        }
+        assert!(tail.len() < 2 * MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES);
+        assert_eq!(&source.as_bytes()[capture.discarded..], tail);
+        assert_eq!(capture.published_byte(total), tail.len());
+        assert!(capture.style.bold);
+        assert_eq!(
+            capture.context(&String::from_utf8_lossy(&tail), tail.len()),
+            common::text::truncate_utf8_to_bytes(
+                &source,
+                MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES,
+                common::text::TruncatePosition::End
+            )
+        );
+        assert!(!capture.decode("\x1b[2Jclear").style().bold);
+    }
+
+    #[test]
+    fn unpublished_source_is_never_evicted() {
+        let mut capture = ShellCapture::default();
+        let mut tail = Vec::new();
+        let bytes = "x".repeat(MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES * 2);
+        for chunk in bytes.as_bytes().chunks(4096) {
+            capture.record(&mut tail, chunk, None);
+        }
+        assert_eq!(tail, bytes.as_bytes());
     }
 }

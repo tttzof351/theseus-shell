@@ -123,3 +123,24 @@ fn performance_two_mb_shell_output_stays_within_rss_budget() -> io::Result<()> {
     check_idle_budget(&mut app, false)?;
     app.exit()
 }
+
+#[test]
+fn performance_many_short_shell_lines_stay_within_rss_budget() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    let pid = app.child.process_id().expect("application PID");
+    let baseline = sample(pid)?.rss_kib;
+    app.write("yes | head -n 100000; printf 'FLOOD_%s\\n' DONE\r")?;
+    let output = app.wait_until(|bytes| {
+        let tail = &bytes[bytes.len().saturating_sub(4096)..];
+        tail.ends_with(b"\x1b[?25h")
+            && find_bytes(tail, b"FLOOD_DONE").is_some()
+            && settled_prompt_is_visible(tail)
+    })?;
+    assert!(output.windows(3).filter(|line| *line == b"y\r\n").count() >= 100_000);
+    let retained = sample(pid)?.rss_kib.saturating_sub(baseline);
+    assert!(
+        retained < 50 * 1024,
+        "short lines grew RSS by {retained} KiB (budget 50 MiB)"
+    );
+    app.exit()
+}

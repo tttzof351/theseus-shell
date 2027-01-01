@@ -34,12 +34,15 @@ pub(crate) fn truncate_utf8_to_bytes(
             let marker = truncate_marker(removed_bytes);
             format!("{}\n{marker}\n{}", &text[..end], &text[start..])
         }
-        TruncatePosition::End => {
-            let end = utf8_prefix_end(text, max_bytes);
-            let marker = truncate_marker(text.len().saturating_sub(end));
-            format!("{}\n{marker}", &text[..end])
-        }
+        TruncatePosition::End => truncate_utf8_prefix(text, max_bytes, text.len()),
     }
+}
+
+/// The caller can keep just the beginning of a long stream and count the rest.
+pub(crate) fn truncate_utf8_prefix(text: &str, max_bytes: usize, total: usize) -> String {
+    let end = utf8_prefix_end(text, max_bytes);
+    let marker = truncate_marker(total.saturating_sub(end));
+    format!("{}\n{marker}", &text[..end])
 }
 
 fn truncate_marker(removed_bytes: usize) -> String {

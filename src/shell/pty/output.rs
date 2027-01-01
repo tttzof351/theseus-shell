@@ -3,6 +3,12 @@
 use std::io::{self, Write};
 
 pub(crate) trait PtyOutput: Write {
+    /// Record source bytes after writing them. Managed terminals may release
+    /// rows which are already in native scrollback.
+    fn capture(&mut self, transcript: &mut Vec<u8>, bytes: &[u8]) {
+        transcript.extend_from_slice(bytes);
+    }
+
     fn resized(&mut self, size: portable_pty::PtySize) -> io::Result<()>;
 }
 

@@ -57,6 +57,7 @@ pub(super) struct TerminalWriter {
     output: Arc<Mutex<TerminalOutput>>,
     leased: Arc<AtomicBool>,
     shell: bool,
+    pub(super) capture: super::shell_commands::ShellCapture,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -92,6 +93,18 @@ impl Write for TerminalWriter {
 }
 
 impl crate::shell::pty::PtyOutput for TerminalWriter {
+    fn capture(&mut self, transcript: &mut Vec<u8>, bytes: &[u8]) {
+        let published = self
+            .output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .motion
+            .state
+            .snapshot
+            .published_byte;
+        self.capture.record(transcript, bytes, published);
+    }
+
     fn resized(&mut self, size: portable_pty::PtySize) -> io::Result<()> {
         if !self.shell || !self.leased.load(Ordering::Acquire) {
             return Err(io::Error::other("PTY resize reported outside shell lease"));
@@ -136,6 +149,7 @@ impl TerminalController {
             output: self.output.clone(),
             leased: self.leased.clone(),
             shell: false,
+            capture: Default::default(),
         }
     }
 
@@ -169,6 +183,7 @@ impl TerminalController {
                 output: self.output.clone(),
                 leased: self.leased.clone(),
                 shell: true,
+                capture: Default::default(),
             },
             start,
         };
@@ -218,7 +233,9 @@ impl ShellLease {
                     self.start.scrolled
                 },
             cleared,
-            published_byte: snapshot.published_byte,
+            published_byte: snapshot
+                .published_byte
+                .map(|end| self.writer.capture.published_byte(end)),
         }
     }
 }
