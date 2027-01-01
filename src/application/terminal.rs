@@ -149,6 +149,23 @@ impl TerminalController {
         Ok(controller)
     }
 
+    pub(super) fn sync_colors(
+        &self,
+        out: &mut impl Write,
+        wanted: [Option<crate::terminal_renderer::TerminalColor>; 3],
+        force: bool,
+    ) -> io::Result<crate::common::terminal_colors::ColorUpdate> {
+        self.input
+            .lock()
+            .map_err(|_| io::Error::other("terminal input poisoned"))?
+            .colors
+            .sync(out, wanted, force)
+    }
+
+    pub(super) fn clear(&self) -> io::Result<()> {
+        execute!(self.writer(), Clear(ClearType::All), MoveTo(0, 0))
+    }
+
     pub(super) fn writer(&self) -> TerminalWriter {
         TerminalWriter {
             output: self.output.clone(),
@@ -171,6 +188,13 @@ impl TerminalController {
     }
 
     pub(super) fn lease_shell(&self) -> io::Result<ShellLease> {
+        if self.is_leased() {
+            return Err(io::Error::other("terminal is already leased"));
+        }
+        self.input
+            .lock()
+            .map_err(|_| io::Error::other("terminal input poisoned"))?
+            .before_lease()?;
         if self.leased.swap(true, Ordering::AcqRel) {
             return Err(io::Error::other("terminal is already leased"));
         }

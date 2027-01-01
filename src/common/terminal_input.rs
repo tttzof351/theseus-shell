@@ -18,6 +18,7 @@ pub(crate) struct TerminalInput {
     tty: std::fs::File,
     pending: VecDeque<u8>,
     escape_since: Option<Instant>,
+    pub(crate) colors: super::terminal_colors::TerminalColors,
 }
 
 impl TerminalInput {
@@ -27,6 +28,7 @@ impl TerminalInput {
             tty,
             pending: VecDeque::new(),
             escape_since: None,
+            colors: Default::default(),
         }))
     }
 
@@ -44,6 +46,7 @@ impl TerminalInput {
             tty,
             pending: VecDeque::new(),
             escape_since: None,
+            colors: Default::default(),
         })))
     }
 
@@ -70,7 +73,24 @@ impl TerminalInput {
                 let escape_expired = self
                     .escape_since
                     .is_some_and(|t| t.elapsed() >= Duration::from_millis(25));
-                match decode(bytes, escape_expired) {
+                // Esc cancelling a preview and a reply can arrive in one read.
+                let decoded = if bytes.starts_with(b"\x1b\x1b]") && self.colors.queried() {
+                    key(KeyCode::Esc, KeyModifiers::NONE, 1)
+                } else {
+                    match self.colors.reply(bytes) {
+                        Some(0) if !self.colors.remaining().is_zero() || !escape_expired => {
+                            Decoded::Incomplete
+                        }
+                        Some(0) if bytes.len() >= 5 => Decoded::Skip(bytes.len()),
+                        Some(0) | None => decode(bytes, escape_expired),
+                        Some(n) => {
+                            self.pending.drain(..n);
+                            self.escape_since = None;
+                            return Ok(None);
+                        }
+                    }
+                };
+                match decoded {
                     Decoded::Event(event, used) => {
                         self.pending.drain(..used);
                         self.escape_since = None;
@@ -107,6 +127,46 @@ impl TerminalInput {
                 self.pending.extend(&bytes[..count]);
             }
         }
+    }
+
+    /// Once Enter commits a command, leave its stdin opaque. Finish any
+    /// outstanding color probes within their original shared deadline.
+    pub(crate) fn before_lease(&mut self) -> io::Result<()> {
+        let mut pos = 0;
+        let mut paste = false;
+        while !self.colors.remaining().is_zero() {
+            while pos < self.pending.len() {
+                let bytes = &self.pending.make_contiguous()[pos..];
+                let marker = if paste { b"\x1b[201~" } else { b"\x1b[200~" };
+                if bytes.starts_with(marker) {
+                    pos += marker.len();
+                    paste = !paste;
+                    continue;
+                }
+                if marker.starts_with(bytes) {
+                    break;
+                }
+                if !paste && let Some(n) = self.colors.reply(bytes) {
+                    if n == 0 {
+                        break;
+                    }
+                    self.pending.drain(pos..pos + n);
+                } else {
+                    pos += 1;
+                }
+            }
+            let wait = self.colors.remaining();
+            if wait.is_zero() || self.pending.len() > 8 * 1024 * 1024 {
+                break;
+            }
+            let mut buf = [0; 8192];
+            let n = self.read_tty(&mut buf, wait)?;
+            if n == 0 {
+                break;
+            }
+            self.pending.extend(&buf[..n]);
+        }
+        Ok(())
     }
 
     /// Called exclusively by the shell forwarder while managed input is paused.
@@ -557,6 +617,7 @@ mod tests {
             tty: std::fs::File::from(OwnedFd::from(reader)),
             pending: VecDeque::new(),
             escape_since: None,
+            colors: Default::default(),
         };
         sender
             .write_all("\r\x1b[200~Привет\r\n\x03\x1b[1;5D\x1b[201~Z".as_bytes())
@@ -630,6 +691,35 @@ thread_local! { static POLL_CALLS: std::cell::Cell<usize> = const { std::cell::C
 mod performance_tests {
     use super::*;
     use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
+    #[test]
+    fn color_replies_preserve_paste_and_same_write_shell_input() {
+        use crate::terminal_renderer::TerminalColor;
+        use std::io::Write;
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        let input = TerminalInput::from_test_file(std::fs::File::from(OwnedFd::from(reader)));
+        let mut input = input.lock().unwrap();
+        let target = [None, Some(TerminalColor::Rgb(1, 2, 3)), None];
+        let mut out = Vec::new();
+        input.colors.sync(&mut out, target, false).unwrap();
+        writer
+            .write_all(b"\x1b[200~\x1b]11;rgb:a/b/c\x07\x1b[201~\rabc\x1b]11;rgb:0/1/2\x1b\\def\n")
+            .unwrap();
+        assert_eq!(
+            input.next_event(Duration::ZERO).unwrap(),
+            Some(Event::Paste("\x1b]11;rgb:a/b/c\x07".into()))
+        );
+        assert!(
+            matches!(input.next_event(Duration::ZERO).unwrap(),Some(Event::Key(k)) if k.code==KeyCode::Enter)
+        );
+        input.before_lease().unwrap();
+        let mut buf = [0; 32];
+        let n = input.read_raw(&mut buf, Duration::ZERO).unwrap();
+        assert_eq!(&buf[..n], b"abcdef\n");
+        input.colors.sync(&mut out, target, false).unwrap();
+        input.colors.sync(&mut out, [None; 3], false).unwrap();
+        assert!(out.ends_with(b"\x1b]11;rgb:0/1/2\x1b\\"));
+    }
 
     #[test]
     fn input_drains_final_bytes_then_reports_eof() {

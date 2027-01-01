@@ -37,6 +37,15 @@ function check(terminal, expected, name) {
   for (const [key, haystack] of [['screenExcludes', state.screen], ['normalExcludes', state.normal], ['historyExcludes', state.history]]) {
     for (const text of expected[key] ?? []) assert.ok(!haystack.includes(text), `${name}: ${key} contains ${text}`);
   }
+  for (const [marker, color] of expected.foregrounds ?? []) {
+    const rows = state.screen.split('\n');
+    const row = rows.findIndex(line => line.includes(marker));
+    assert.ok(row >= 0, name + ': missing visible marker ' + marker);
+    const buffer = terminal.buffer.active;
+    const cell = buffer.getLine(buffer.baseY + row).getCell(rows[row].indexOf(marker));
+    const actual = cell.isFgRGB() ? cell.getFgColor() : cell.isFgPalette() ? 'ansi:' + cell.getFgColor() : null;
+    assert.equal(actual, color, name + ': wrong foreground at ' + marker);
+  }
   for (const [marker, color] of expected.backgrounds ?? []) {
     const row = state.normal.split('\n').findIndex(line => line.includes(marker));
     assert.ok(row >= 0, name + ': missing row ' + marker);

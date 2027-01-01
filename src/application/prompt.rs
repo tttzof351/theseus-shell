@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 
 #[derive(Default)]
 pub(super) struct Prompt {
+    pub(super) ui: crate::agent::config::themes::UiColors,
     workspace: Option<String>,
     text: String,
     show_route: bool,
@@ -77,7 +78,8 @@ impl Prompt {
             CommandRoute::Agent => (" [agent]", TerminalColor::Cyan),
         };
         let style = CellStyle {
-            foreground: (!self.text_routes).then_some(color),
+            foreground: (!self.text_routes).then_some(self.ui.color(color)),
+            ui_foreground: (!self.text_routes).then_some(color),
             bold: !self.text_routes,
             ..Default::default()
         };
@@ -101,7 +103,8 @@ impl Prompt {
         self.styles.append(
             char_len(text),
             CellStyle {
-                foreground,
+                foreground: foreground.map(|c| self.ui.color(c)),
+                ui_foreground: foreground,
                 bold: foreground.is_some(),
                 ..CellStyle::default()
             },
@@ -277,6 +280,7 @@ fn parse_git(output: &str, settings: PromptSettings) -> GitStatus {
 
 impl Application {
     pub(super) fn refresh_prompt(&mut self) {
+        self.prompt.ui = self.config.shell_settings.appearance.ui;
         self.prompt.refresh(
             self.working_dir.as_deref(),
             self.config.shell_settings.prompt,

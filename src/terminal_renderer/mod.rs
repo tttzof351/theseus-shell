@@ -33,6 +33,7 @@ pub struct VirtualCursor {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualScreen {
+    pub ui: UiColors,
     pub lines: Vec<String>,
     pub prefixes: Vec<String>,
     pub line_styles: Vec<CellStyles>,
@@ -45,6 +46,7 @@ pub struct VirtualScreen {
 impl VirtualScreen {
     pub fn new(prompt: &str) -> Self {
         Self {
+            ui: UiColors::default(),
             lines: vec![String::new()],
             prefixes: vec![prompt.to_string()],
             line_styles: vec![CellStyles::default()],
@@ -63,6 +65,7 @@ impl VirtualScreen {
         let line_len = char_len(&text);
         let char_offset = char_offset.min(line_len);
         Self {
+            ui: UiColors::default(),
             lines: vec![text],
             prefixes: vec![prompt.to_string()],
             line_styles: vec![CellStyles::plain(line_len)],
@@ -92,6 +95,7 @@ impl VirtualScreen {
             line_styles.push(line.styles);
         }
         Self {
+            ui: UiColors::default(),
             lines: logical_lines,
             prefixes,
             line_styles,
@@ -162,6 +166,9 @@ impl RenderLine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CellStyle {
     pub foreground: Option<TerminalColor>,
+    /// Original Theseus accent, retained across theme previews. External ANSI
+    /// output and explicit syntax colors leave this unset.
+    pub ui_foreground: Option<TerminalColor>,
     pub background: Option<TerminalColor>,
     pub bold: bool,
     pub dim: bool,
@@ -286,6 +293,45 @@ pub enum PhysicalCell {
 pub struct PhysicalRow {
     pub(crate) background: Option<TerminalColor>,
     pub cells: Vec<PhysicalCell>,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiColors {
+    pub user: Option<TerminalColor>,
+    pub directory: Option<TerminalColor>,
+    pub error: Option<TerminalColor>,
+    pub success: Option<TerminalColor>,
+    pub inline_code: Option<TerminalColor>,
+    pub muted: Option<TerminalColor>,
+}
+
+impl UiColors {
+    pub(crate) fn color(self, c: TerminalColor) -> TerminalColor {
+        use TerminalColor::*;
+        match c {
+            Cyan | BrightCyan => self.user,
+            Magenta | BrightMagenta | Indexed(208) | Yellow => self.directory,
+            Green | BrightGreen => self.success,
+            Red | BrightRed => self.error,
+            BrightBlack => self.muted,
+            _ => None,
+        }
+        .unwrap_or(c)
+    }
+
+    fn apply(self, row: &mut PhysicalRow, foreground: Option<TerminalColor>) {
+        for cell in &mut row.cells {
+            if let PhysicalCell::Glyph { style, .. } = cell {
+                // Terminal.app can use a separate profile color for bold text.
+                // Give uncolored glyphs the same explicit RGB in every weight.
+                style.foreground = style
+                    .ui_foreground
+                    .map(|accent| self.color(accent))
+                    .or(style.foreground)
+                    .or(foreground);
+            }
+        }
+    }
 }
 
 impl PhysicalRow {

@@ -306,6 +306,7 @@ pub(super) fn style_interaction_lines(
                         char_len(&command.text),
                         CellStyle {
                             foreground: Some(TerminalColor::BrightCyan),
+                            ui_foreground: Some(TerminalColor::BrightCyan),
                             ..CellStyle::default()
                         },
                     );
@@ -340,6 +341,7 @@ pub(super) fn style_interaction_lines(
         | Interaction::Config(..)
         | Interaction::Models(..)
         | Interaction::Skills(..)
+        | Interaction::Themes(_)
         | Interaction::Workspace(..)
         | Interaction::Resume(_, _) => {
             for (index, line) in lines.iter_mut().enumerate() {
@@ -411,6 +413,7 @@ pub(super) fn style_shell_lines(
                 end,
                 CellStyle {
                     foreground: Some(TerminalColor::BrightCyan),
+                    ui_foreground: Some(TerminalColor::BrightCyan),
                     ..CellStyle::default()
                 },
             );
@@ -502,21 +505,23 @@ pub(super) fn palette_style(
     Some(style)
 }
 
-pub(super) fn render_markdown(text: &str) -> String {
-    render_markdown_at_width(text, None)
-}
-
-pub(super) fn render_markdown_at_width(text: &str, width: Option<usize>) -> String {
-    let text =
-        super::markdown_references::resolve(text, 0, &|| Ok(())).expect("uncancelled Markdown");
-    let text = markdown_preprocessor::preprocess_markdown(&text);
+fn markdown_skin(inline_code: Option<TerminalColor>) -> termimad::MadSkin {
     let mut skin = termimad::MadSkin::default();
     skin.inline_code.object_style.background_color = None;
     skin.code_block.compound_style.object_style.background_color = None;
-    let mut formatted = match width {
-        Some(width) => skin.text(&text, Some(width.max(1))),
-        None => skin.term_text(&text),
-    };
+    if let Some(TerminalColor::Rgb(r, g, b)) = inline_code {
+        skin.inline_code.object_style.foreground_color =
+            Some(termimad::crossterm::style::Color::Rgb { r, g, b });
+    }
+    skin
+}
+
+pub(super) fn render_markdown(text: &str, inline_code: Option<TerminalColor>) -> String {
+    let text =
+        super::markdown_references::resolve(text, 0, &|| Ok(())).expect("uncancelled Markdown");
+    let text = markdown_preprocessor::preprocess_markdown(&text);
+    let skin = markdown_skin(inline_code);
+    let mut formatted = skin.term_text(&text);
     constrain_wrapped_code_spacing(&mut formatted);
     let mut rendered = formatted.to_string();
     if !rendered.ends_with('\n') {
@@ -532,6 +537,7 @@ pub(super) fn markdown_lines_with_groups(
     text: &str,
     visible_from: usize,
     width: usize,
+    inline_code: Option<TerminalColor>,
     check: &impl Fn() -> io::Result<()>,
 ) -> io::Result<(
     Vec<RenderLine>,
@@ -543,9 +549,7 @@ pub(super) fn markdown_lines_with_groups(
     let resolved = super::markdown_references::resolve(text, visible_from, check)?;
     let source = markdown_preprocessor::preprocess_markdown(&resolved);
     check()?;
-    let mut skin = termimad::MadSkin::default();
-    skin.inline_code.object_style.background_color = None;
-    skin.code_block.compound_style.object_style.background_color = None;
+    let skin = markdown_skin(inline_code);
     let mut formatted = skin.text(&source, Some(width.max(1)));
     constrain_wrapped_code_spacing(&mut formatted);
     check()?;

@@ -270,8 +270,9 @@ fn run_application(args: Vec<String>, workspace: Workspace, init: ConfigInit) ->
         };
         let previous = app.workspace.clone();
         let path = app.config_path.clone();
+        let terminal = app.terminal.take();
         drop(app);
-        app = match open_target(*next, interactive && args.is_empty()) {
+        app = match open_target(*next) {
             Ok(_) if !args.is_empty() => return Ok(0),
             Err(error) if !args.is_empty() => return Err(error),
             Ok(app) => app,
@@ -284,6 +285,10 @@ fn run_application(args: Vec<String>, workspace: Workspace, init: ConfigInit) ->
                 fallback
             }
         };
+        if let Some(controller) = terminal {
+            controller.clear()?;
+            app.terminal = Some(controller);
+        }
     }
 }
 
@@ -319,12 +324,9 @@ fn run_command(app: &mut Application, args: &[String]) -> io::Result<i32> {
     Ok(app.last_command_status)
 }
 
-fn open_target(target: (Workspace, ConfigInit), interactive: bool) -> io::Result<Application> {
+fn open_target(target: (Workspace, ConfigInit)) -> io::Result<Application> {
     let mut app = Application::new(target.0, target.1)?;
     app.ensure_shell_session()?;
-    if interactive {
-        app.terminal = Some(super::terminal::TerminalController::enter()?);
-    }
     crate::workspace::Catalog::user()?.activate(&app.workspace)?;
     Ok(app)
 }
@@ -370,6 +372,11 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
     while interaction_needs_input(&app.interaction) {
         match &app.interaction {
             Interaction::ChatGptLogin(_) => unreachable!("remote login requires a terminal"),
+            Interaction::Themes(_) => {
+                app.append_text("Themes require an interactive terminal.\n");
+                app.return_to_command_editor();
+                app.finish_pending_command_log();
+            }
             Interaction::Workspace(picker, _) => {
                 println!("{}", picker.title);
                 for (index, item) in picker.items.iter().enumerate() {

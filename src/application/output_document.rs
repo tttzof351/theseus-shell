@@ -17,6 +17,7 @@ enum Source {
 
 #[derive(Debug, Clone)]
 struct Block {
+    appearance: crate::agent::config::themes::Appearance,
     identity: u64,
     groups: Vec<usize>,
     origins: Option<Vec<LineOrigins>>,
@@ -105,8 +106,13 @@ impl Block {
                             .filter(keep)
                             .map(char::len_utf8)
                             .sum();
-                        let (lines, groups, origins) =
-                            markdown_lines_with_groups(&safe, visible_offset, width, check)?;
+                        let (lines, groups, origins) = markdown_lines_with_groups(
+                            &safe,
+                            visible_offset,
+                            width,
+                            self.appearance.ui.inline_code,
+                            check,
+                        )?;
                         self.groups = groups;
                         self.origins = Some(origins);
                         lines
@@ -120,6 +126,7 @@ impl Block {
             if self.kind == BlockKind::Notice {
                 for line in &mut lines {
                     super::ansi::style_notice(line);
+                    self.appearance.ui.style(line);
                 }
             }
             let reasoning = self.kind == BlockKind::Reasoning;
@@ -137,6 +144,11 @@ impl Block {
                     _ => TerminalColor::Black,
                 })
                 .or_else(|| reasoning.then_some(TerminalColor::BrightBlack));
+            let foreground = if reasoning {
+                self.appearance.ui.muted.or(foreground)
+            } else {
+                self.appearance.terminal[0].or(foreground)
+            };
             if reasoning || background.is_some() {
                 for line in &mut lines {
                     line.styles.line_background = background;
@@ -165,6 +177,7 @@ struct OperationState {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct OutputDocument {
+    pub(super) appearance: crate::agent::config::themes::Appearance,
     blocks: Vec<Block>,
     next_identity: u64,
     operations: HashMap<OperationId, OperationState>,
@@ -232,6 +245,7 @@ impl OutputDocument {
         self.version += 1;
         self.next_identity += 1;
         self.blocks.push(Block {
+            appearance: self.appearance,
             identity: self.next_identity,
             groups: Vec::new(),
             origins: None,
@@ -334,6 +348,7 @@ impl OutputDocument {
     ) {
         self.next_identity += 1;
         self.blocks.push(Block {
+            appearance: self.appearance,
             identity: self.next_identity,
             groups: Vec::new(),
             origins: None,

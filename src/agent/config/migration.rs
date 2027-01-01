@@ -49,6 +49,7 @@ struct SectionUpdates {
     add_tool_output_lines: bool,
     add_message_backgrounds: bool,
     add_message_palette: bool,
+    add_theme_fields: bool,
     add_palette: bool,
     add_auto_compact: bool,
     add_history_settings: bool,
@@ -65,6 +66,7 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
         && !updates.add_tool_output_lines
         && !updates.add_message_backgrounds
         && !updates.add_message_palette
+        && !updates.add_theme_fields
         && !updates.add_palette
         && !updates.add_auto_compact
         && !updates.add_history_settings
@@ -188,6 +190,21 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
                 super::config_input(super::MessagePalette::default().to_json(&colors)),
             );
     }
+    if updates.add_theme_fields {
+        let shell = object
+            .object_value("shell_settings")
+            .ok_or_else(|| invalid("Expected shell_settings object"))?;
+        for key in super::themes::FIELDS {
+            if shell.get(key).is_none() {
+                let value = if key == "ui_colors" {
+                    serde_json::json!({})
+                } else {
+                    serde_json::Value::Null
+                };
+                shell.append(key, super::config_input(value));
+            }
+        }
+    }
     if updates.add_tool_output_lines {
         object
             .object_value("shell_settings")
@@ -299,6 +316,12 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
         }
     }
     let shell = root.get_object("shell_settings");
+    if let Some(styles) = shell.and_then(|s| s.get_object("shell_highlight")) {
+        unique_keys(styles, "shell_settings.shell_highlight")?;
+    }
+    if let Some(ui) = shell.and_then(|s| s.get_object("ui_colors")) {
+        unique_keys(ui, "shell_settings.ui_colors")?;
+    }
     if let Some(palette) = shell.and_then(|s| s.get_object("message_palette")) {
         unique_keys(palette, "shell_settings.message_palette")?;
     }
@@ -357,6 +380,8 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
         add_history_settings: root.get("history_settings").is_none(),
         add_shell_history,
         add_message_backgrounds: shell.is_none_or(|s| s.get("message_backgrounds").is_none()),
+        add_theme_fields: shell
+            .is_none_or(|s| super::themes::FIELDS.iter().any(|key| s.get(key).is_none())),
         add_message_palette: shell.is_none_or(|s| s.get("message_palette").is_none()),
         add_tool_output_lines: shell.is_none_or(|s| s.get("tool_output_lines").is_none()),
         legacy_limit,
@@ -594,6 +619,37 @@ mod tests {
     impl Drop for File {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn theme_migration_keeps_user_colors_and_is_idempotent() {
+        let mut old: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let shell = old["shell_settings"].as_object_mut().unwrap();
+        shell.remove("background");
+        shell.remove("cursor");
+        shell.remove("ui_colors");
+        shell.insert("foreground".into(), "#palette:blue".into());
+        let text = format!("// keep me\n{old}");
+        let migrated = normalize(&text).unwrap();
+        let root: Value =
+            jsonc_parser::parse_to_serde_value(&migrated, &super::jsonc_parse_options()).unwrap();
+        let settings = &root["shell_settings"];
+        assert!(settings.get("background").unwrap().is_null());
+        assert!(settings.get("cursor").unwrap().is_null());
+        assert_eq!(settings["foreground"], "#palette:blue");
+        assert_eq!(old["palette"], root["palette"]);
+        assert!(migrated.contains("// keep me"));
+        assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+        for bad in ["blue", "#invalid", "#palette:missing"] {
+            old["shell_settings"]["background"] = bad.into();
+            assert!(
+                AgentConfig::from_jsonc(&old.to_string())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("shell_settings.background")
+            );
         }
     }
 
@@ -1140,6 +1196,10 @@ mod tests {
             let parsed =
                 jsonc_parser::parse_to_serde_value::<Value>(&migrated, &jsonc_parse_options())
                     .unwrap();
+            value["shell_settings"]["background"] = Value::Null;
+            value["shell_settings"]["foreground"] = Value::Null;
+            value["shell_settings"]["cursor"] = Value::Null;
+            value["shell_settings"]["ui_colors"] = serde_json::json!({});
             value["shell_settings"]["prompt"]["show_route"] = true.into();
             value["shell_settings"]["prompt"]["show_workspace"] = true.into();
             value["shell_settings"]["tool_output_lines"] = Value::Null;

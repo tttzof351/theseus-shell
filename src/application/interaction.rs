@@ -98,7 +98,7 @@ impl Application {
         if let Some(active) = &self.active_operation
             && !matches!(
                 self.interaction,
-                Interaction::History(_) | Interaction::Workspace(..)
+                Interaction::History(_) | Interaction::Workspace(..) | Interaction::Themes(_)
             )
         {
             if let Event::Key(key) = &event {
@@ -131,6 +131,7 @@ impl Application {
                                             | SlashCommand::Mcp
                                             | SlashCommand::History
                                             | SlashCommand::Workspace
+                                            | SlashCommand::Themes
                                     )))
                         {
                             self.document.split_for_command(active.id);
@@ -204,6 +205,13 @@ impl Application {
                     }
                     None
                 }
+                Interaction::Themes(menu) => {
+                    if let Event::Paste(text) = &event {
+                        menu.paste(text)?;
+                        return Ok(true);
+                    }
+                    None
+                }
                 Interaction::Workspace(picker, _) | Interaction::Models(picker, _)
                     if picker.searchable =>
                 {
@@ -233,6 +241,7 @@ impl Application {
                 let outcome = editor.handle_event(event);
                 self.finish_editor_outcome(outcome)
             }
+            Interaction::Themes(_) => self.theme_key(*key),
             Interaction::History(_) => self.history_key(*key),
             Interaction::Config(picker, _) => {
                 let outcome = picker.handle_key(*key);

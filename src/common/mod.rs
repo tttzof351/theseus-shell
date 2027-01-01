@@ -7,6 +7,7 @@ pub(crate) mod persist;
 pub(crate) mod progress;
 pub(crate) mod shell_history;
 pub mod system_tools;
+pub(crate) mod terminal_colors;
 pub(crate) mod terminal_input;
 #[doc(hidden)]
 pub mod terminal_output;

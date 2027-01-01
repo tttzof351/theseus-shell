@@ -7,6 +7,7 @@ use crate::terminal_renderer::TerminalColor;
 mod jsonc;
 mod migration;
 mod palette;
+pub(crate) mod themes;
 use migration::normalize;
 mod key_provider;
 pub(crate) mod model_catalog;
@@ -100,6 +101,7 @@ pub struct ImageInputSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSettings {
+    pub appearance: themes::Appearance,
     pub autosuggestions: bool,
     pub save_command_output: bool,
     pub message_backgrounds: bool,
@@ -382,6 +384,7 @@ impl AgentConfig {
 impl Default for ShellSettings {
     fn default() -> Self {
         Self {
+            appearance: Default::default(),
             autosuggestions: true,
             save_command_output: true,
             message_backgrounds: true,

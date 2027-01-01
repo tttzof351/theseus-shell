@@ -218,8 +218,13 @@ fn image_input_settings_jsonc(settings: &ImageInputSettings) -> String {
 }
 
 fn shell_settings_jsonc(settings: &ShellSettings, colors: &Palette) -> String {
+    let appearance = settings.appearance.to_json(colors);
     format!(
-        "{{\n    \"autosuggestions\": {},\n    \"save_command_output\": {},\n    \"tool_output_lines\": {},\n    \"message_backgrounds\": {},\n    \"message_palette\": {},\n    \"prompt\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
+        "{{\n    \"background\": {},\n    \"foreground\": {},\n    \"cursor\": {},\n    \"ui_colors\": {},\n    \"autosuggestions\": {},\n    \"save_command_output\": {},\n    \"tool_output_lines\": {},\n    \"message_backgrounds\": {},\n    \"message_palette\": {},\n    \"prompt\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
+        appearance["background"],
+        appearance["foreground"],
+        appearance["cursor"],
+        pretty_json_indented(&appearance["ui_colors"], "    "),
         settings.autosuggestions,
         settings.save_command_output,
         json!(settings.tool_output_lines),
@@ -294,7 +299,7 @@ impl MessagePalette {
     }
 }
 
-fn shell_highlight_palette_json(
+pub(super) fn shell_highlight_palette_json(
     palette: &BTreeMap<String, Option<ShellHighlightStyle>>,
     colors: &Palette,
 ) -> Value {
@@ -485,7 +490,7 @@ fn read_image_input_settings(settings: &Map<String, Value>) -> io::Result<ImageI
     Ok(image_input)
 }
 
-fn read_shell_settings(
+pub(super) fn read_shell_settings(
     object: &Map<String, Value>,
     colors: &mut Palette,
 ) -> io::Result<ShellSettings> {
@@ -542,6 +547,7 @@ fn read_shell_settings(
         })?
         .unwrap_or_default();
     Ok(ShellSettings {
+        appearance: super::themes::Appearance::read(settings, colors)?,
         prompt,
         save_command_output: read_optional_bool_field(settings, "save_command_output")?
             .unwrap_or(true),

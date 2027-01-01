@@ -370,6 +370,83 @@ This setting only affects display. Commands you run yourself, the result sent
 to the model, log files and [shell history](#agent-access-to-shell-history)
 keep their own settings.
 
+## Themes
+
+Run `/themes` in the interactive shell. Type part of a name to filter the
+list, then use ↑ and ↓ to preview it. The sample shows a command, a diff and
+an agent reply. It never executes the command. Press Enter to apply or
+Esc / Ctrl+C to cancel. **Current** closes the picker without saving.
+**System** restores the original terminal colors and the standard Theseus
+styles. Previewing a theme also updates visible Theseus prompts, slash
+commands and help accents. When the terminal applies a new foreground or
+background, Theseus redraws the visible screen without waiting for another
+key. Terminals that support synchronized output can display the new colors
+and text together. Colors printed by external programs and lines
+already in terminal scrollback keep their original styling.
+
+| Light themes | Dark themes |
+| --- | --- |
+| Light · white | Dark · graphite |
+| Paper · warm ivory | Ocean · deep blue |
+| Mist · cool gray | Ember · warm charcoal |
+| Porcelain · soft lilac | Ink · high contrast |
+
+Theseus saves concrete colors and [palette references](#color-palette) in
+the active workspace config or the file selected with `--config`. You can
+edit any of them afterwards. For example, to keep Dark and change only its
+background, replace `shell_settings.background` with `"#18202A"`. Theseus
+reads that value on the next launch and shows **Current — Custom**.
+No theme name is required.
+
+Choosing a preset updates shared palette entries, shell syntax colors,
+message colors, UI accents and terminal colors. Other references to the same
+palette entries also change. Theseus asks before replacing custom colors
+or applying a preview over colors changed by another session. It keeps
+comments, custom palette names outside the preset, syntax attributes,
+disabled highlights and message fills, and the `message_backgrounds` switch.
+
+New and upgraded configs start with the following fields in `shell_settings`.
+Migration adds only missing fields and leaves existing colors intact.
+
+```jsonc
+{
+  "background": null,
+  "foreground": null,
+  "cursor": null,
+  "ui_colors": {}
+}
+```
+
+Each terminal color accepts `null` to keep the original color, a fixed
+`#RRGGBB` or a reference such as `#palette:canvas` that resolves to RGB.
+You can set just the background. Once the terminal accepts the theme colors,
+Theseus explicitly applies `foreground` to all uncolored text, including bold
+labels and headings. Syntax highlighting and other explicit text colors take
+precedence. With `foreground` set to `null`, the terminal chooses the default
+text color.
+
+The optional `ui_colors` fields `user`, `directory`, `success`, `error`, `muted`
+and `inline_code` accept the same formats. Omitted UI colors use the standard
+styles.
+
+Theseus queries the terminal before changing its text, background or cursor
+(OSC 10, 11 and 12). If a terminal or multiplexer does not reply, the picker
+warns that support is limited. When both text and background are requested,
+Theseus needs both replies to change either one. You can still save the
+preset. The terminal keeps its own ANSI palette for external programs.
+A nonempty `NO_COLOR`, `TERM=dumb`, redirected input or output, and one-shot
+commands such as `theseus -p` disable terminal color changes.
+
+On normal exit Theseus restores the colors it read at startup or before
+the first preview. After a forced termination such as `kill -9`, open a
+fresh tab or run the following in a terminal that supports OSC resets.
+This resets the three colors to emulator defaults, which may differ from
+a parent shell’s custom colors.
+
+```sh
+printf '\033]110\007\033]111\007\033]112\007'
+```
+
 ## Color palette
 
 Define colors in the top-level `palette` object. Use `#palette:name` in
@@ -419,16 +496,17 @@ It keeps unmatched colors, styles, comments and `null` values.
 
 All 20 default colors use fixed RGB values so the same palette works across
 truecolor terminals. The 16 ANSI shades match Ghostty’s Apple System Colors
-Light theme. Theseus leaves an existing `palette` object unchanged.
+Light theme. Migration leaves an existing `palette` object unchanged.
 
 ## Message backgrounds
 
 Interactive sessions use full-width backgrounds for agent messages. Your
 input and shell commands keep the terminal background. Omitted message colors
-use the default fills shown above. Theseus chooses contrasting text for RGB
-backgrounds. Explicit ANSI colors and syntax highlighting take precedence.
+use the default fills shown above. For RGB backgrounds, Theseus uses the
+configured foreground or chooses a contrasting color when it is unset.
+Explicit ANSI colors and syntax highlighting take precedence.
 
-Set `message_backgrounds` to `false` to disable all fills without losing your
+Set `message_backgrounds` to `false` to disable message fills without losing your
 palette. A nonempty `NO_COLOR` or `TERM=dumb` also disables them. These
 backgrounds do not affect `theseus -p`.
 

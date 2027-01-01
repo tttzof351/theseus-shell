@@ -47,7 +47,48 @@ const preview = {
 };
 const noPreview = { normalExcludes: suggestionChars, normalOnce: [previousOutput] };
 
+const themeAccents = (user, directory, command = user, border = directory) => [
+  ['tester theseus-shell> /themes', user], ['theseus-shell> /themes', directory],
+  ['/themes', command], ['╰─', border],
+];
+const darkUi = themeAccents(0x94E2D5, 0xF5C2E7);
+
 export const scenarios = {
+  themes: {
+    groups: {
+      screenContains: ['── Light themes ─', '── Dark themes ─'],
+      foregrounds: [['Themes', null], ['Search:', null]],
+    },
+    pending: { foregrounds: [['Themes', null], ['Search:', null]] },
+    preview: {
+      screenContains: ['120 minutes'],
+      foregrounds: [...darkUi, ['Themes', 0xE2E5F2], ['Search:', 0xE2E5F2]],
+      screenExcludes: ['Light themes', 'Dark themes'],
+      backgrounds: [['cargo test --locked', 0x403029], ['+ timeout = 120', 0x233249], ['120 minutes', 0x203732]],
+      historyExcludes: ['120 minutes'],
+    },
+    ember: {
+      foregrounds: [...themeAccents(0xFFC57A, 0xE7AB9A), ['Themes', 0xF0E5D4], ['Search:', 0xF0E5D4]],
+      backgrounds: [['cargo test --locked', 0x483121]],
+    },
+    cancelled: {
+      foregrounds: themeAccents('ansi:6', 'ansi:5', 'ansi:14', 'ansi:208'),
+      screenExcludes: ['120 minutes'],
+    },
+    saved: { foregrounds: darkUi, normalExcludes: ['120 minutes', 'rgb:aaaa'], cursorAfter: 'tester theseus-shell> ' },
+    'ink-help': {
+      bold: ['/exit', 'Inline autosuggestions from history', 'Ctrl+G'],
+      foregrounds: [
+        ['/exit', 0xF9FAFB], ['exit from shell', 0xF9FAFB],
+        ['Inline autosuggestions from history', 0xF9FAFB], ['Ctrl+G', 0xF9FAFB],
+        ['switch route', 0xF9FAFB], ['~/.theseus/logs', 0x70E6FF],
+      ],
+    },
+    system: {
+      foregrounds: [['Themes', null], ['Search:', null]],
+      bold: ['Themes'],
+    },
+  },
   'local-commands-stream': {
     final: {
       normalOnce: ['START_STREAM', '> /status', 'llm calls', '> /mcp', 'No MCP servers configured.', '> /help', 'END_STREAM', 'DONE_SECOND'],

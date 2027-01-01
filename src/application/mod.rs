@@ -46,6 +46,7 @@ mod startup;
 mod state;
 mod terminal;
 mod terminal_motion;
+mod themes;
 mod workspaces;
 
 const SHELL_PROMPT: &str = "user> ";
@@ -58,6 +59,7 @@ enum Interaction {
     Models(PickerState, model_catalog::ModelCatalogSource),
     Skills(PickerState, Vec<crate::agent::skills::Skill>),
     Resume(PickerState, Vec<ResumeSession>),
+    Themes(Box<themes::ThemePicker>),
     Workspace(PickerState, workspaces::Step),
 }
 
@@ -150,6 +152,7 @@ impl Application {
             init.config.history_settings,
         );
         let mut prompt = prompt::Prompt::new(working_dir.as_deref());
+        prompt.ui = init.config.shell_settings.appearance.ui;
         prompt.set_workspace(
             &workspace.name,
             working_dir.as_deref(),

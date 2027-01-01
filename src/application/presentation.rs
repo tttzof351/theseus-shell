@@ -63,6 +63,10 @@ impl Application {
             {
                 super::ansi::style_notice(&mut line);
             }
+            let ui = self.config.shell_settings.appearance.ui;
+            if let Some(color) = ui.user {
+                line.styles.map(|style| style.foreground = Some(color));
+            }
             self.screen_cache.push_render_line(&line);
         }
         let base = self.screen_cache.lines.len();
@@ -80,6 +84,7 @@ impl Application {
             Interaction::Skills(picker, _) => {
                 picker.render_lines(terminal_size.height.saturating_sub(5), terminal_size.width)
             }
+            Interaction::Themes(menu) => menu.render(terminal_size, &self.config.shell_settings),
             Interaction::History(browser) => browser.render(terminal_size),
             Interaction::Config(picker, _)
             | Interaction::Models(picker, _)
@@ -100,7 +105,13 @@ impl Application {
             line.styles.append(
                 char_len(suffix),
                 crate::terminal_renderer::CellStyle {
-                    foreground: Some(crate::terminal_renderer::TerminalColor::BrightBlack),
+                    foreground: self
+                        .config
+                        .shell_settings
+                        .appearance
+                        .ui
+                        .muted
+                        .or(Some(crate::terminal_renderer::TerminalColor::BrightBlack)),
                     ..Default::default()
                 },
             );
@@ -110,7 +121,24 @@ impl Application {
                 .height
                 .saturating_sub(active_lines.len() + 1)
                 .min(self.config.shell_settings.completion.max_visible_items);
+            let first = active_lines.len();
             editor.append_completions(&mut active_lines, terminal_size.width, rows);
+            for line in &mut active_lines[first..] {
+                self.config.shell_settings.appearance.ui.style(line);
+            }
+        }
+        let ui = match &self.interaction {
+            Interaction::Themes(menu) => menu.settings(&self.config.shell_settings).appearance.ui,
+            _ => self.config.shell_settings.appearance.ui,
+        };
+        if matches!(self.interaction, Interaction::Themes(_)) && !super::colors_enabled() {
+            for line in &mut active_lines {
+                line.styles.map(|s| s.foreground = None);
+            }
+        } else if !matches!(self.interaction, Interaction::Editor(_)) {
+            for line in &mut active_lines {
+                ui.style(line);
+            }
         }
         for line in &active_lines {
             self.screen_cache.push_render_line(line);
@@ -123,6 +151,7 @@ impl Application {
             char_offset: cursor.char_offset,
         };
         self.screen_cache.cursor_visible = cursor_visible;
+        self.screen_cache.ui = ui;
         self.screen_cache.dirty_from = dirty_from;
         &self.screen_cache
     }
@@ -255,12 +284,19 @@ impl Application {
     }
 
     pub(super) fn append_text(&mut self, text: &str) {
-        self.document.append_lines(ansi_render_lines(text));
+        let mut lines = ansi_render_lines(text);
+        for line in &mut lines {
+            self.config.shell_settings.appearance.ui.style(line);
+        }
+        self.document.append_lines(lines);
     }
 
     pub(super) fn append_markdown(&mut self, text: &str) {
         self.document
-            .append_lines(ansi_render_lines(&render_markdown(text)));
+            .append_lines(ansi_render_lines(&render_markdown(
+                text,
+                self.config.shell_settings.appearance.ui.inline_code,
+            )));
     }
 
     pub(super) fn take_physical_invalidation(&mut self) -> bool {

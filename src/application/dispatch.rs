@@ -137,6 +137,7 @@ impl Application {
                 self.append_text(&format!("Workspace: {}\n", self.workspace.name));
                 self.append_markdown(&self.agent.status_text());
             }
+            SlashCommand::Themes => self.open_themes(),
             SlashCommand::Workspace => self.workspace_command(input),
             SlashCommand::Mcp => {
                 let text = self.agent.cached_mcp_status();
@@ -205,6 +206,10 @@ impl Application {
                     self.last_shell_command = None;
                 }
                 self.local_command(command, trimmed);
+            }
+            Some(SlashCommand::Themes) => {
+                self.open_themes();
+                return Ok(());
             }
             Some(SlashCommand::Workspace) => {
                 self.workspace_command(trimmed);

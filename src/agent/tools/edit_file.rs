@@ -59,7 +59,8 @@ impl AgentTool for EditFileTool {
                 .ok()?;
         let old = arguments.get("oldString")?.as_str()?;
         let new = arguments.get("newString")?.as_str()?;
-        let mut diff = unified_edit_preview(&fs::read_to_string(path).ok()?, old, new)?;
+        let mut diff =
+            unified_edit_preview(&fs::read_to_string(path).ok()?, old, new, context.ui_colors)?;
         if diff.is_empty() {
             return None;
         }

@@ -47,6 +47,7 @@ pub(crate) struct PublicationUnit {
 
 #[derive(Default)]
 pub(crate) struct ManagedRenderer {
+    pub(crate) foreground: Option<TerminalColor>,
     // One-shot terminal metadata. Never part of a cached row or publication.
     prompt_mark: Option<(PromptMark, usize)>,
     ghostty_redraw: bool,
@@ -114,6 +115,11 @@ impl InputRow {
 }
 
 impl ManagedRenderer {
+    /// Repaint in place without losing the scrollback publication cursor.
+    pub(crate) fn invalidate_viewport(&mut self) {
+        self.previous = None;
+    }
+
     pub(crate) fn enable_ghostty_redraw(&mut self) {
         self.ghostty_redraw = true;
     }
@@ -265,7 +271,7 @@ impl ManagedRenderer {
             .chain(footer_frame.rows.into_iter().take(footer_height))
             .collect::<Vec<_>>();
         rows.resize_with(size.height, || PhysicalRow::empty(size.width));
-        let next = PhysicalTerminal {
+        let mut next = PhysicalTerminal {
             size,
             rows,
             cursor: PhysicalCursor {
@@ -288,6 +294,9 @@ impl ManagedRenderer {
         });
         let inputs = self.restored_inputs(top, footer_top, footer_start);
         let tail = wrapped_tail(&footer_layout.logical_lines[footer.cursor.line]);
+        for row in &mut next.rows {
+            screen.ui.apply(row, self.foreground);
+        }
         apply_diff(
             output,
             &diff_with_prompt(self.previous.as_ref(), &next, prompt, &inputs, tail),
@@ -391,7 +400,9 @@ impl ManagedRenderer {
                 );
                 clear_viewport(output)?;
                 for row in 0..tail.row_count() {
-                    publish_row(output, &tail.row(row))?;
+                    let mut row = tail.row(row);
+                    screen.ui.apply(&mut row, self.foreground);
+                    publish_row(output, &row)?;
                 }
                 output.flush()?;
             }
@@ -434,11 +445,9 @@ impl ManagedRenderer {
                         .heights
                         .line_containing_row(absolute)
                         .expect("publication row");
-                    publish_row_at_width(
-                        output,
-                        &self.layout.logical_lines[line].row(row),
-                        size.width,
-                    )?;
+                    let mut row = self.layout.logical_lines[line].row(row);
+                    screen.ui.apply(&mut row, self.foreground);
+                    publish_row_at_width(output, &row, size.width)?;
                 }
                 output.flush()?;
                 native_end = end;
@@ -591,7 +600,7 @@ impl ManagedRenderer {
                         .heights
                         .line_containing_row(start + partial.cursor)
                         .expect("publication row");
-                    if let Some(next) =
+                    if let Some(mut next) =
                         partial.row(&self.layout.logical_lines[line], row, line - first, unit)
                     {
                         if !wrote {
@@ -603,6 +612,7 @@ impl ManagedRenderer {
                         } else {
                             None
                         };
+                        screen.ui.apply(&mut next.row, self.foreground);
                         publish_semantic_row(output, &next.row, input)?;
                         partial.commit(&next);
                         budget -= 1;
@@ -699,6 +709,11 @@ impl ManagedRenderer {
         } else {
             Vec::new()
         };
+        // Resolve only the visible rows, leaving the cached layout and the
+        // previous frame intact so color-only changes produce an in-place diff.
+        for row in &mut next.rows {
+            screen.ui.apply(row, self.foreground);
+        }
         let diff = diff_with_prompt(self.previous.as_ref(), &next, prompt, &inputs, tail);
         apply_diff(output, &diff)?;
         output.flush()?;
@@ -1516,6 +1531,56 @@ mod tests {
         }
         parser.screen_mut().set_scrollback(0);
         result
+    }
+
+    #[test]
+    fn theme_updates_cached_accents_without_recoloring_matching_external_ansi() {
+        let mut renderer = ManagedRenderer::default();
+        let mut parser = vt100::Parser::new(4, 30, 100);
+        let color = TerminalColor::Rgb(10, 20, 30);
+        let external = CellStyle {
+            foreground: Some(color),
+            ..Default::default()
+        };
+        let accent = CellStyle {
+            ui_foreground: Some(TerminalColor::Cyan),
+            ..external
+        };
+        let mut frame = screen(vec![
+            RenderLine::styled("UI", vec![accent; 2]),
+            RenderLine::styled("log", vec![external; 3]),
+            RenderLine::plain(""),
+        ]);
+        renderer.foreground = Some(TerminalColor::Rgb(240, 240, 240));
+        for (user, expected) in [
+            (Some(color), vt100::Color::Rgb(10, 20, 30)),
+            (
+                Some(TerminalColor::Rgb(90, 80, 70)),
+                vt100::Color::Rgb(90, 80, 70),
+            ),
+            (None, vt100::Color::Idx(6)),
+        ] {
+            frame.ui.user = user;
+            let mut bytes = Vec::new();
+            renderer
+                .render(
+                    &mut bytes,
+                    &frame,
+                    &publication(2),
+                    2,
+                    false,
+                    TerminalSize::new(30, 4),
+                )
+                .unwrap();
+            frame.dirty_from = 2;
+            parser.process(&bytes);
+            assert_eq!(parser.screen().cell(0, 0).unwrap().fgcolor(), expected);
+            assert_eq!(
+                parser.screen().cell(1, 0).unwrap().fgcolor(),
+                vt100::Color::Rgb(10, 20, 30)
+            );
+            assert!(history(&mut parser).is_empty());
+        }
     }
 
     #[test]

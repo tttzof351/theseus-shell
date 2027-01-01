@@ -9,6 +9,7 @@ use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
 use std::{io, path::Path};
 
 pub(super) enum ConfigPatch {
+    Theme(serde_json::Value),
     OpenRouterModel(String),
     ProviderModel(KeyProvider, String),
     LiteLlm(LiteLlmConnection, String),
@@ -32,9 +33,14 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
         .object_value()
         .ok_or_else(|| invalid_config("config root must be an object"))?;
 
+    if let ConfigPatch::Theme(fields) = patch {
+        patch_colors(&object, &fields)?;
+        return Ok(root.to_string());
+    }
     let settings = config_object_field(&object, "llm_request_settings", "llm_request_settings")?;
     let router = config_object_field(&settings, "openrouter", "llm_request_settings.openrouter")?;
     match patch {
+        ConfigPatch::Theme(_) => unreachable!(),
         ConfigPatch::LiteLlm(connection, model) => {
             let plan = provider_section(&settings, KeyProvider::LiteLlm)?;
             set_or_insert_config_string(&plan, "base_url", connection.base_url, &["api_key"]);
@@ -108,6 +114,37 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
     }
 
     Ok(root.to_string())
+}
+
+fn patch_colors(object: &CstObject, fields: &serde_json::Value) -> io::Result<()> {
+    for (key, value) in fields.as_object().expect("theme sections are objects") {
+        if value.is_object() {
+            let child = object
+                .object_value_or_create(key)
+                .ok_or_else(|| invalid_config(format!("{key} must be an object")))?;
+            patch_colors(&child, value)?;
+        } else if let Some(field) = object.get(key) {
+            // The patch changes color tags in place. Preserve array comments.
+            if let Some(array) = field.value().and_then(|v| v.as_array()) {
+                let elements = array.elements();
+                let values = value
+                    .as_array()
+                    .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+                if elements.len() == values.len() && values.iter().all(|s| s.is_string()) {
+                    for (node, tag) in elements.into_iter().zip(values) {
+                        if let Some(lit) = node.as_string_lit() {
+                            lit.set_raw_value(tag.to_string());
+                        }
+                    }
+                    continue;
+                }
+            }
+            field.set_value(config_input(value.clone()));
+        } else {
+            object.append(key, config_input(value.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn provider_section(settings: &CstObject, provider: KeyProvider) -> io::Result<CstObject> {

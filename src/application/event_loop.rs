@@ -9,6 +9,7 @@ use super::{
 use crate::terminal_renderer::managed::{ExternalPublication, ManagedRenderer, PromptMark};
 use crate::terminal_renderer::{RenderLine, TerminalSize, VirtualCursor, VirtualScreen};
 use crossterm::{
+    SynchronizedUpdate,
     event::{Event, KeyCode, KeyModifiers},
     terminal::size,
 };
@@ -136,6 +137,9 @@ pub(super) fn run_interactive_application(
                 }
                 TerminalAction::EditDraft => app.edit_draft_now()?,
             };
+            if integration {
+                app.sync_colors(&mut stdout, true)?;
+            }
             let (width, height) = crossterm::terminal::size()?;
             let size = TerminalSize::new(width, height);
             app.prepare_document(size.width)?;
@@ -155,6 +159,22 @@ pub(super) fn run_interactive_application(
                 },
             )?;
             dirty = true;
+        }
+        // A probe reply may be the only input since the last frame. Send
+        // queries immediately, but keep palette changes with their repaint.
+        let mut colors = Vec::new();
+        let mut repaint = false;
+        if integration {
+            let update = app.sync_colors(&mut colors, false)?;
+            renderer.foreground = update.foreground;
+            dirty |= app.set_theme_limited(update.limited);
+            repaint = update.repaint;
+            if repaint {
+                renderer.invalidate_viewport();
+            } else if !colors.is_empty() {
+                stdout.write_all(&colors)?;
+                stdout.flush()?;
+            }
         }
         dirty |= app
             .prompt
@@ -185,7 +205,8 @@ pub(super) fn run_interactive_application(
         let status = app.operation_status_line();
         let status_changed = status != last_status;
         dirty |= last_size != Some(terminal_size);
-        if (next_prompt.is_some() && (dirty || pending_input.is_some()))
+        if repaint
+            || (next_prompt.is_some() && (dirty || pending_input.is_some()))
             || frame_due(
                 last_frame.elapsed(),
                 dirty,
@@ -231,23 +252,34 @@ pub(super) fn run_interactive_application(
                     app.committed_lines() + usize::from(app.layout_feedback.is_some()),
                 );
             }
-            if pending_layout && renderer.needs_reflow(terminal_size.width) {
-                renderer.render_pending_resize(
-                    &mut stdout,
-                    app.screen(terminal_size),
-                    &publication,
-                    footer_start,
-                    terminal_size,
-                )?;
+            let screen = app.screen(terminal_size);
+            let mut draw = |out: &mut _| {
+                if pending_layout && renderer.needs_reflow(terminal_size.width) {
+                    renderer.render_pending_resize(
+                        out,
+                        screen,
+                        &publication,
+                        footer_start,
+                        terminal_size,
+                    )
+                } else {
+                    renderer.render(
+                        out,
+                        screen,
+                        &publication,
+                        footer_start,
+                        pin_footer,
+                        terminal_size,
+                    )
+                }
+            };
+            if repaint {
+                stdout.sync_update(|out| {
+                    out.write_all(&colors)?;
+                    draw(out)
+                })??;
             } else {
-                renderer.render(
-                    &mut stdout,
-                    app.screen(terminal_size),
-                    &publication,
-                    footer_start,
-                    pin_footer,
-                    terminal_size,
-                )?;
+                draw(&mut stdout)?;
             }
             last_frame = Instant::now();
             last_size = Some(terminal_size);

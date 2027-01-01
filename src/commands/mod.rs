@@ -6,6 +6,7 @@ pub enum SlashCommand {
     Compact,
     Config,
     Workspace,
+    Themes,
     Exit,
     Help,
     History,
@@ -63,6 +64,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         name: "/workspace",
         description: "switch or manage workspaces",
         allows_trailing_input: true,
+    },
+    SlashCommandSpec {
+        command: SlashCommand::Themes,
+        name: "/themes",
+        description: "preview and apply colors",
+        allows_trailing_input: false,
     },
     SlashCommandSpec {
         command: SlashCommand::Config,

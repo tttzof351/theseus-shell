@@ -16,6 +16,7 @@ impl Application {
             #[cfg(unix)]
             shell_session: self.shell_session.clone(),
             background: self.background.clone(),
+            ui_colors: self.config.shell_settings.appearance.ui,
             shell_prompt: self.prompt.ansi(),
             shell_highlight: self.config.shell_settings.shell_highlight.clone(),
             env_vars: self.shell_env.clone(),
@@ -50,6 +51,7 @@ impl Application {
         let settings = &self.config.shell_settings;
         let palette = (active.ran_agent && settings.message_backgrounds && super::colors_enabled())
             .then_some(settings.message_palette);
+        self.document.appearance = settings.appearance;
         self.document.start_operation(active.id, palette);
         self.active_operation = Some(active);
         Ok(())
