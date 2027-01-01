@@ -78,6 +78,8 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: version
+    permissions:
+      contents: read
     if: needs.version.outputs.should_release == 'true'
     strategy:
       fail-fast: false
@@ -108,6 +110,14 @@ jobs:
 
       - name: Install Rust
         run: rustup toolchain install "${{ needs.version.outputs.rust_version }}" --profile minimal --target "${{ matrix.target }}"
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: ${{ needs.version.outputs.rust_version }}
+        with:
+          key: release-${{ matrix.target }}
+          cache-bin: false
 
       - name: Build
         run: cargo +"${{ needs.version.outputs.rust_version }}" build --locked --release --target "${{ matrix.target }}"

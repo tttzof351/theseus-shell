@@ -26,6 +26,12 @@ jobs:
           rust_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["rust-version"])')"
           rustup toolchain install "$rust_version" --profile minimal --component rustfmt --component clippy
           rustup default "$rust_version"
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: tests-${{ matrix.os }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
