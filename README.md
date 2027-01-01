@@ -1,6 +1,6 @@
 # Theseus-shell
 
-![Theseus Logo](assets/theseus-logo-l5.png)
+![Theseus Logo](assets/theseus-logo-l5.svg)
 
 **Theseus-shell** is a Rust shell wrapper with an embedded LLM agent.
 
