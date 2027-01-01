@@ -121,6 +121,16 @@ Parent PTY tests launch the ignored `fixture_child`. Avoid running it alone
 or using a blanket `cargo test -- --ignored`. See the [xterm.js guide](../tests/xterm/README.md)
 for replay, failure artifacts, coverage and known limits.
 
+#### macOS Terminal.app
+
+When changing terminal colors or shell shutdown, run the [Terminal.app
+smoke test](DEVS.md) from a logged-in macOS desktop. The guide covers
+Automation permissions, expected output and failure messages.
+
+```sh
+cargo test --locked --test terminal_app -- --ignored --nocapture
+```
+
 ## Focused tests
 
 ```sh

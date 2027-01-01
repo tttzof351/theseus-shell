@@ -1,5 +1,38 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn exit_drains_zsh_shutdown_output_and_reaps_the_shell() -> io::Result<()> {
+    let shell = Path::new("/bin/zsh");
+    if !shell.exists() {
+        return Ok(());
+    }
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir(&cwd)?;
+    fs::write(
+        home.join(".zshrc"),
+        r#"print -r -- $$ > "$HOME/pid"
+TRAPHUP() {
+    repeat 128 print -r -- ${(l:1024::x:)}
+    print done > "$HOME/finished"
+    builtin exit 0
+}
+"#,
+    )?;
+    let mut app = ApplicationPty::start_with_shell(home, &cwd, Some(shell))?;
+    let pid: i32 = fs::read_to_string(app.home.join("pid"))?
+        .trim()
+        .parse()
+        .unwrap();
+    app.write("/exit\r")?;
+    app.wait_for_exit()?;
+    assert!(app.home.join("finished").exists(), "blocked zsh exit hook");
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "zsh still exists");
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    Ok(())
+}
+
 #[test]
 fn interactive_shell_reports_startup_and_changed_directories_to_the_terminal() -> io::Result<()> {
     let home = temp_home()?;

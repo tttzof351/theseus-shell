@@ -112,6 +112,13 @@ impl PersistentShellSession {
             command.env(key, value);
         }
 
+        // Terminal.app's system shell scripts otherwise save the nested
+        // shell over the login shell's session and run history hooks on HUP.
+        #[cfg(target_os = "macos")]
+        if command.get_env("TERM_PROGRAM") == Some("Apple_Terminal".as_ref()) {
+            command.env("SHELL_SESSION_DID_INIT", "1");
+        }
+
         if let Some(working_dir) = config.working_dir {
             command.cwd(working_dir);
         }
@@ -506,10 +513,13 @@ impl Drop for PersistentShellSession {
             // command resizes the PTY before writing user input.
             handle.close();
         }
-        // Disconnect first: either producer may be blocked on a full queue.
+        // Disconnect first to unblock both producers. The reader keeps
+        // draining the PTY while the shell runs its shutdown hooks.
         self.event_rx = mpsc::channel().1;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         if let Some(reader_thread) = self.reader_thread.take() {
             let _ = reader_thread.join();
         }
@@ -581,6 +591,9 @@ fn spawn_reader_thread(
                         .send(ShellEvent::Chunk(Ok(buffer[..n].to_vec())))
                         .is_err()
                     {
+                        // A closing slave can wait for the master to consume
+                        // its last writes. Discard them without queuing output.
+                        let _ = io::copy(&mut reader, &mut io::sink());
                         break;
                     }
                 }
@@ -1311,6 +1324,32 @@ mod tests {
             }
         }
         shells
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_terminal_leaves_session_files_to_the_login_shell() {
+        let home = TempTestDir::new();
+        let shell = "/bin/zsh";
+        let mut env_vars = clean_home_env_vars(shell, Some(&home));
+        env_vars.extend([
+            ("TERM_PROGRAM".into(), "Apple_Terminal".into()),
+            ("TERM_SESSION_ID".into(), "theseus-test".into()),
+            ("SHELL_SESSION_DID_INIT".into(), "0".into()),
+        ]);
+        let mut session = PersistentShellSession::start(PersistentShellConfig {
+            shell: shell.into(),
+            env_vars,
+            working_dir: None,
+        })
+        .unwrap();
+        assert_success(
+            &mut session,
+            r#"printf %s "$TERM_SESSION_ID""#,
+            "theseus-test",
+        );
+        drop(session);
+        assert!(!home.path().join(".zsh_sessions").exists());
     }
 
     #[cfg(unix)]

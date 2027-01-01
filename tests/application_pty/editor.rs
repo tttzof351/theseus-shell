@@ -113,6 +113,7 @@ fn ctrl_l_clears_virtual_transcript_and_preserves_current_input() -> io::Result<
         "Ctrl+L lost the current editor input:\n{screen}"
     );
 
+    shell.write("\x03")?;
     shell.exit()
 }
 
@@ -357,8 +358,13 @@ fn themes_preview_cancel_save_and_restore_terminal_colors() -> io::Result<()> {
         find_bytes(&b[system.len()..], b"\x1b]11;#07090B").is_some() && settled_prompt_is_visible(b)
     })?;
     app.write("/exit\r")?;
-    app.wait_until(|b| find_bytes(&b[restored.len()..], b"\x1b]11;rgb:aaaa/bbbb/cccc").is_some())?;
-    Ok(())
+    app.wait_until(|b| {
+        let tail = &b[restored.len()..];
+        find_bytes(tail, b"\x1b]10;rgb:0000/1111/2222\x1b\\").is_some()
+            && find_bytes(tail, b"\x1b]11;rgb:aaaa/bbbb/cccc\x1b\\").is_some()
+            && find_bytes(tail, b"\x1b]12;rgb:01/02/03\x1b\\").is_some()
+    })?;
+    app.wait_for_exit()
 }
 
 #[test]

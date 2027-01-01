@@ -15,7 +15,7 @@ use std::{
 
 pub(crate) const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-const EXIT_TIMEOUT: Duration = Duration::from_millis(500);
+const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) const SIZE: PtySize = PtySize {
     rows: 24,
@@ -124,6 +124,7 @@ impl ApplicationPty {
         }
         command.cwd(cwd);
         command.env("HOME", &home);
+        command.env("ZDOTDIR", &home);
         command.env("USER", "tester");
         command.env("TERM", term);
         command.env_remove("TERM_PROGRAM");
@@ -231,14 +232,23 @@ impl ApplicationPty {
 
     pub(crate) fn exit(mut self) -> io::Result<()> {
         self.write("/exit\r")?;
+        self.wait_for_exit()
+    }
+
+    pub(crate) fn wait_for_exit(&mut self) -> io::Result<()> {
         let start = Instant::now();
         loop {
             if self.child.try_wait()?.is_some() {
                 return Ok(());
             }
             if start.elapsed() > EXIT_TIMEOUT {
-                let _ = self.child.kill();
-                return Ok(());
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "theseus did not exit after /exit, last screen:\n{}",
+                        super::screen::screen_text(&self.transcript())
+                    ),
+                ));
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -247,7 +257,10 @@ impl ApplicationPty {
 
 impl Drop for ApplicationPty {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         if !self.keep_home {
             let _ = fs::remove_dir_all(&self.home);
         }

@@ -79,6 +79,9 @@ struct PendingSubmission {
 }
 
 struct Application {
+    // Fields drop in declaration order. Restore the outer terminal before
+    // waiting for workers or the nested shell. Workspace switches take it out.
+    terminal: Option<terminal::TerminalController>,
     document: output_document::OutputDocument,
     rendered_stable_lines: usize,
     publication: Vec<crate::terminal_renderer::managed::PublicationUnit>,
@@ -112,7 +115,6 @@ struct Application {
     last_output_streamed: bool,
     last_command_status: i32,
     pending_command_log: Option<String>,
-    terminal: Option<terminal::TerminalController>,
     plain: Option<plain::PlainFrontend>,
     pending_skills: Option<std::sync::mpsc::Receiver<Vec<crate::agent::skills::Skill>>>,
     pending_models: Option<std::sync::mpsc::Receiver<model_catalog::ModelCatalog>>,
