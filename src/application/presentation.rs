@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     common,
+    shell::command_routing::CommandRoute,
     terminal_renderer::{RenderLine, TerminalSize, VirtualCursor, VirtualScreen},
 };
 use std::io;
@@ -186,6 +187,10 @@ impl Application {
     }
 
     pub(super) fn commit_submission(&mut self, submission: &EditorSubmission) {
+        self.record_input(submission, true);
+    }
+
+    pub(super) fn record_input(&mut self, submission: &EditorSubmission, submitted: bool) {
         self.prompt_due = true;
         let mut committed: Vec<_> = submission
             .text
@@ -193,7 +198,8 @@ impl Application {
             .enumerate()
             .map(|(index, text)| self.prompt.line(submission.kind, index, text))
             .collect();
-        if let Some(hint) = self.submission_hint(submission.kind, &submission.text) {
+        let hint = self.submission_hint(submission.kind, &submission.text);
+        if let Some(hint) = hint {
             self.prompt.show_route(&mut committed[0], hint);
         }
         if matches!(submission.kind, EditorMode::Command | EditorMode::Shell) {
@@ -201,6 +207,24 @@ impl Application {
                 &mut committed,
                 &submission.text,
                 &self.config.shell_settings.shell_highlight,
+            );
+        }
+        let settings = &self.config.shell_settings;
+        let question = submission.kind == EditorMode::Ask
+            || (hint.is_some_and(|h| h.route == CommandRoute::Agent)
+                && submission.text.trim() != "/ask");
+        if submitted
+            && question
+            && settings.message_backgrounds
+            && super::colors_enabled()
+            && let Some(fill) = settings.message_palette.user
+        {
+            super::output_document::style_message(
+                &mut committed,
+                fill,
+                settings.appearance.terminal[0],
+                false,
+                false,
             );
         }
         self.document.append_lines(committed.clone());

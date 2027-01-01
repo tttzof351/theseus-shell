@@ -378,7 +378,7 @@ impl Application {
                     .as_ref()
                     .map(|submission| submission.kind);
                 if let Some(submission) = cancelled_submission {
-                    self.commit_submission(&submission);
+                    self.record_input(&submission, false);
                 }
                 match cancelled_kind {
                     Some(EditorMode::Command) => {

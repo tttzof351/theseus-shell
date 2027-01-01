@@ -236,7 +236,7 @@ fn reset_applies_history_limits_to_saved_and_future_output() -> io::Result<()> {
 #[test]
 fn ghostty_repaints_the_whole_preview_when_switching_from_paper_to_ember() -> io::Result<()> {
     let mut app = ApplicationPty::start_ghostty()?;
-    app.write("/themes\rpaper\r")?;
+    app.write("/themes\rpaper\r\r")?;
     app.wait_until(|b| find_bytes(b, b"\x1b]11;?").is_some())?;
     app.write("\x1b]10;rgb:0/0/0\x07\x1b]11;rgb:f/f/f\x07\x1b]12;rgb:0/0/0\x07")?;
     app.wait_until(|b| {
@@ -247,8 +247,8 @@ fn ghostty_repaints_the_whole_preview_when_switching_from_paper_to_ember() -> io
         let screen = screen_text(b);
         screen.contains("Current — Paper") && screen.contains("── Dark themes")
     })?;
-    // Current -> System -> Light -> Paper -> Mist -> Porcelain -> Dark -> Ocean -> Ember.
-    app.write(&"\x1b[B".repeat(8))?;
+    // Current, System, seven light presets, then Dark, Ocean and Ember.
+    app.write(&"\x1b[B".repeat(11))?;
     let preview = app.wait_until(|b| {
         let frame = &b[menu.len()..];
         find_bytes(frame, b"\x1b]11;#261F1D").is_some()
@@ -313,6 +313,15 @@ fn themes_preview_cancel_save_and_restore_terminal_colors() -> io::Result<()> {
             && screen.contains("120 minutes")
     })?;
     trace.checkpoint(ember.len(), "ember");
+    app.write("\x7f\x7f\x7f\x7f\x7fnebula")?;
+    let nebula = app.wait_until(|b| {
+        let screen = screen_text(b);
+        find_bytes(&b[ember.len()..], b"\x1b]11;#211731").is_some()
+            && screen.contains("Search: nebula")
+            && screen.contains("> Nebula")
+            && screen.contains("120 minutes")
+    })?;
+    trace.checkpoint(nebula.len(), "nebula");
     assert_eq!(fs::read(&path)?, original);
     app.write("\x03")?;
     let cancelled = app.wait_until(|b| {
@@ -324,8 +333,9 @@ fn themes_preview_cancel_save_and_restore_terminal_colors() -> io::Result<()> {
     app.write("/themes\rdark\r")?;
     let saved = app.wait_until(|b| {
         find_bytes(&b[offset..], b"\x1b]11;#1E1E2E").is_some()
-            && screen_text(b).matches("> /themes").count() == 2
-            && settled_prompt_is_visible(b)
+            && screen_text(b).contains("Message backgrounds · 2/2")
+            && screen_text(b).contains("> Dark")
+            && screen_text(b).contains("120 minutes")
     })?;
     assert!(find_bytes(&saved[offset..], b"\x1b]11;?").is_none());
     let config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
@@ -334,10 +344,65 @@ fn themes_preview_cancel_save_and_restore_terminal_colors() -> io::Result<()> {
     assert!(config["shell_settings"].get("theme").is_none());
     trace.checkpoint(saved.len(), "saved");
 
+    assert_eq!(
+        config["shell_settings"]["message_palette"]["user"],
+        "#352E49"
+    );
+    app.write("ocean")?;
+    let messages = app.wait_until(|b| {
+        let screen = screen_text(b);
+        screen.contains("Message backgrounds · 2/2")
+            && screen.contains("> Ocean")
+            && screen.contains("120 minutes")
+    })?;
+    trace.checkpoint(messages.len(), "messages");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&path)?)?,
+        config
+    );
+    app.write("\r")?;
+    let applied = app.wait_until(|b| b.len() > messages.len() && settled_prompt_is_visible(b))?;
+    assert!(find_bytes(&applied[saved.len()..], b"\x1b]11;").is_none());
+    let themed: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(themed["palette"], config["palette"]);
+    assert_eq!(
+        themed["shell_settings"]["message_palette"]["user"],
+        "#282F51"
+    );
+
+    app.write("/themes\r\r")?;
+    app.wait_until(|b| screen_text(b).contains("Current — Ocean"))?;
+    app.write("off")?;
+    let off = app.wait_until(|b| {
+        let screen = screen_text(b);
+        screen.contains("> Off") && screen.contains("120 minutes")
+    })?;
+    trace.checkpoint(off.len(), "off");
+    app.write("\x03")?;
+    app.wait_until(settled_prompt_is_visible)?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&path)?)?,
+        themed
+    );
     app.write("/themes\rink\r")?;
+    app.wait_until(|b| {
+        screen_text(b).contains("Message backgrounds · 2/2") && screen_text(b).contains("> Ink")
+    })?;
+    app.write("paper")?;
+    let mixed = app.wait_until(|b| {
+        screen_text(b).contains("> Paper") && screen_text(b).contains("120 minutes")
+    })?;
+    trace.checkpoint(mixed.len(), "mixed");
+    app.write("\x1b")?;
     let ink = app.wait_until(|b| {
         find_bytes(&b[saved.len()..], b"\x1b]11;#07090B").is_some() && settled_prompt_is_visible(b)
     })?;
+    let updated: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(
+        updated["shell_settings"]["message_palette"]["user"],
+        "#281D39"
+    );
+    assert_eq!(updated["shell_settings"]["message_backgrounds"], true);
     app.write("/help\r")?;
     let help = app.wait_until(|b| {
         b.len() > ink.len()
@@ -400,7 +465,7 @@ fn themes_confirm_concurrent_edits_and_avoid_overwriting_other_settings() -> io:
     app.write("\r")?;
     app.wait_until(|b| screen_text(b).contains("Colors changed on disk"))?;
     assert_eq!(fs::read(&path)?, bytes);
-    app.write("\r")?;
+    app.write("\r\r")?;
     app.wait_until(settled_prompt_is_visible)?;
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
     assert_eq!(saved["shell_settings"]["tool_output_lines"], 42);
@@ -417,7 +482,7 @@ fn themes_follow_workspace_without_reprobing_or_leaking_styles() -> io::Result<(
         .args(["--create-workspace", "work"])
         .output()?;
     assert!(created.status.success());
-    app.write("/themes\rink\r")?;
+    app.write("/themes\rink\r\r")?;
     app.wait_until(|b| find_bytes(b, b"\x1b]11;?").is_some())?;
     app.write("\x1b]10;rgb:0/1/2\x07\x1b]11;rgb:3/4/5\x07\x1b]12;rgb:6/7/8\x07")?;
     app.wait_until(|b| {
@@ -443,7 +508,7 @@ fn themes_manual_background_survives_restart_preview_and_system_reset() -> io::R
     let mut app = ApplicationPty::start()?;
     let home = app.home.clone();
     let path = home.join(".theseus/config.jsonc");
-    app.write("/themes\rdark\r")?;
+    app.write("/themes\rdark\r\r")?;
     app.wait_until(|b| find_bytes(b, b"\x1b]11;?").is_some() && settled_prompt_is_visible(b))?;
     app.keep_home();
     app.exit()?;
@@ -465,7 +530,7 @@ fn themes_manual_background_survives_restart_preview_and_system_reset() -> io::R
             && settled_prompt_is_visible(next)
     })?;
     assert_eq!(fs::read_to_string(&path)?, text);
-    app.write("/themes\rsystem\r\r")?;
+    app.write("/themes\rsystem\r\r\r")?;
     app.wait_until(|b| {
         find_bytes(b, b"\x1b]11;rgb:3/4/5").is_some() && settled_prompt_is_visible(b)
     })?;

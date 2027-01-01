@@ -742,7 +742,7 @@ mod tests {
             "keyword":["bold", "#palette:Accent"], "string":"#C678DD", "comment":"#palette:muted"
         });
         root["shell_settings"]["message_palette"] = serde_json::json!({
-            "tool_call":"#palette:Another", "tool_output":"blue", "llm_content":"#palette:muted", "llm_reasoning": "#AB12CD"
+            "user":"#palette:Another", "tool_call":"#palette:Another", "tool_output":"blue", "llm_content":"#palette:muted", "llm_reasoning": "#AB12CD"
         });
         let file = File::new(&root.to_string());
         let config = load(&file.0).unwrap();
@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(
             defaults,
             serde_json::json!({
-                "tool_call": "#palette:pale-orange", "tool_output": "#palette:pale-blue",
+                "user": null, "tool_call": "#palette:pale-orange", "tool_output": "#palette:pale-blue",
                 "llm_content": "#palette:pale-green", "llm_reasoning": "#palette:pale-green"
             })
         );
@@ -834,6 +834,7 @@ mod tests {
         let file = File::new(&value.to_string());
         let config = load(&file.0).unwrap();
         let palette = config.shell_settings.message_palette;
+        assert_eq!(palette.user, None);
         assert_eq!(palette.tool_call, None);
         assert_eq!(
             palette.tool_output,

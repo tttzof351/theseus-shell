@@ -114,6 +114,7 @@ pub struct ShellSettings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessagePalette {
+    pub user: Option<TerminalColor>,
     pub tool_call: Option<TerminalColor>,
     pub tool_output: Option<TerminalColor>,
     pub llm_content: Option<TerminalColor>,
@@ -123,6 +124,7 @@ pub struct MessagePalette {
 impl Default for MessagePalette {
     fn default() -> Self {
         Self {
+            user: None,
             tool_call: Some(palette::PALE_ORANGE),
             tool_output: Some(palette::PALE_BLUE),
             llm_content: Some(palette::PALE_GREEN),

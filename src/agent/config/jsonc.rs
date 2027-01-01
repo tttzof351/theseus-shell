@@ -250,6 +250,7 @@ impl MessagePalette {
             })
         };
         json!({
+            "user": encode("user", self.user),
             "tool_call": encode("tool_call", self.tool_call),
             "tool_output": encode("tool_output", self.tool_output),
             "llm_content": encode("llm_content", self.llm_content),
@@ -276,6 +277,7 @@ impl MessagePalette {
                 )
             };
             let color = match name.as_str() {
+                "user" => &mut palette.user,
                 "tool_call" => &mut palette.tool_call,
                 "tool_output" => &mut palette.tool_output,
                 "llm_content" => &mut palette.llm_content,

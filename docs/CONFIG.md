@@ -372,12 +372,24 @@ keep their own settings.
 
 ## Themes
 
-Run `/themes` in the interactive shell. Type part of a name to filter the
-list, then use ↑ and ↓ to preview it. The sample shows a command, a diff and
-an agent reply. It never executes the command. Press Enter to apply or
-Esc / Ctrl+C to cancel. **Current** closes the picker without saving.
-**System** restores the original terminal colors and the standard Theseus
-styles. Previewing a theme also updates visible Theseus prompts, slash
+Run `/themes` and use ↑ and ↓ or type part of a name to preview each
+option. The sample shows a question, reasoning, a tool call, its output
+and a reply. It never executes the command.
+
+1. **Terminal** — Enter saves the terminal colors, cursor, UI accents and
+   syntax highlighting together with matching message backgrounds. **System**
+   restores terminal defaults and pairs them with **Classic** backgrounds.
+   Choose **Current** to skip straight to backgrounds without changing anything.
+2. **Message backgrounds** — the saved palette is selected. Press Enter to
+   keep it or preview and apply another one. **Off** hides fills without
+   deleting their colors. **Classic** keeps questions on the terminal canvas
+   and uses the original light fills for tools and replies.
+
+Esc or Ctrl+C cancels only the current step. For example, select **Ink**,
+press Enter, then preview **Ocean**. Enter keeps the Ink terminal with
+Ocean message backgrounds. Esc keeps Ink for both.
+
+Previewing a theme also updates visible Theseus prompts, slash
 commands and help accents. When the terminal applies a new foreground or
 background, Theseus redraws the visible screen without waiting for another
 key. Terminals that support synchronized output can display the new colors
@@ -390,6 +402,9 @@ already in terminal scrollback keep their original styling.
 | Paper · warm ivory | Ocean · deep blue |
 | Mist · cool gray | Ember · warm charcoal |
 | Porcelain · soft lilac | Ink · high contrast |
+| Sage · pale eucalyptus | Forest · deep pine |
+| Blossom · rose quartz | Nebula · midnight violet |
+| Glacier · ice blue | Espresso · roasted coffee |
 
 Theseus saves concrete colors and [palette references](#color-palette) in
 the active workspace config or the file selected with `--config`. You can
@@ -398,12 +413,12 @@ background, replace `shell_settings.background` with `"#18202A"`. Theseus
 reads that value on the next launch and shows **Current — Custom**.
 No theme name is required.
 
-Choosing a preset updates shared palette entries, shell syntax colors,
-message colors, UI accents and terminal colors. Other references to the same
-palette entries also change. Theseus asks before replacing custom colors
+A terminal preset updates shared palette entries, which also affects
+other references to those entries. The second step changes only
+`shell_settings.message_backgrounds` and `shell_settings.message_palette`.
+Choosing a preset enables fills. Theseus asks before replacing custom colors
 or applying a preview over colors changed by another session. It keeps
-comments, custom palette names outside the preset, syntax attributes,
-disabled highlights and message fills, and the `message_backgrounds` switch.
+comments, unrelated palette names, syntax attributes and disabled highlights.
 
 New and upgraded configs start with the following fields in `shell_settings`.
 Migration adds only missing fields and leaves existing colors intact.
@@ -473,6 +488,7 @@ and a custom `accent` color.
     },
     "message_backgrounds": true,
     "message_palette": {
+      "user": null,
       "tool_call": "#palette:pale-orange",
       "tool_output": "#palette:pale-blue",
       "llm_content": "#palette:pale-green",
@@ -500,11 +516,15 @@ Light theme. Migration leaves an existing `palette` object unchanged.
 
 ## Message backgrounds
 
-Interactive sessions use full-width backgrounds for agent messages. Your
-input and shell commands keep the terminal background. Omitted message colors
-use the default fills shown above. For RGB backgrounds, Theseus uses the
-configured foreground or chooses a contrasting color when it is unset.
-Explicit ANSI colors and syntax highlighting take precedence.
+Interactive sessions can color the full width of submitted questions,
+tool calls, tool output, reasoning and replies. `message_palette.user`
+applies to questions sent to the agent, including follow-ups. It defaults
+to `null` in new and existing configs until you choose a colored preset.
+Drafts and commands you run yourself keep the terminal background.
+
+When mixing light and dark presets, Theseus picks a contrasting text color
+if its RGB text would be hard to read on the fill. External programs keep
+their explicit ANSI colors.
 
 Set `message_backgrounds` to `false` to disable message fills without losing your
 palette. A nonempty `NO_COLOR` or `TERM=dumb` also disables them. These

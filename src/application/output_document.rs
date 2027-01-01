@@ -43,8 +43,7 @@ fn message_background(kind: BlockKind, palette: MessagePalette) -> Option<Termin
     }
 }
 
-fn message_foreground([r, g, b]: [u8; 3], reasoning: bool) -> TerminalColor {
-    // Compare the contrast of white and the default dark text using sRGB luminance.
+fn luminance(r: u8, g: u8, b: u8) -> f64 {
     let linear = |value: u8| {
         let c = f64::from(value) / 255.0;
         if c <= 0.04045 {
@@ -53,15 +52,59 @@ fn message_foreground([r, g, b]: [u8; 3], reasoning: bool) -> TerminalColor {
             ((c + 0.055) / 1.055).powf(2.4)
         }
     };
-    let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-    if reasoning && luminance > 0.7 {
-        return TerminalColor::BrightBlack;
-    }
-    // #202A34 has a relative luminance of about 0.022.
-    if (luminance + 0.05).powi(2) < 1.05 * (0.022 + 0.05) {
-        TerminalColor::Rgb(255, 255, 255)
-    } else {
-        TerminalColor::Rgb(32, 42, 52)
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+// A light terminal and dark message fills (or vice versa) can make
+// otherwise readable text disappear. Check runs, not individual cells.
+pub(super) fn style_message(
+    lines: &mut [RenderLine],
+    background: TerminalColor,
+    text: Option<TerminalColor>,
+    reasoning: bool,
+    external: bool,
+) {
+    use TerminalColor::*;
+    let lightness = match background {
+        Rgb(r, g, b) => Some(luminance(r, g, b)),
+        _ => None,
+    };
+    let readable = |color: TerminalColor| match (lightness, color) {
+        (Some(bg), Rgb(r, g, b)) => {
+            let fg = luminance(r, g, b);
+            (fg.max(bg) + 0.05) >= 4.5 * (fg.min(bg) + 0.05)
+        }
+        _ => true,
+    };
+    let fallback = match lightness {
+        Some(bg) if reasoning && bg > 0.7 => BrightBlack,
+        Some(_) if readable(Rgb(32, 42, 52)) => Rgb(32, 42, 52),
+        Some(_) if readable(Rgb(255, 255, 255)) => Rgb(255, 255, 255),
+        Some(_) => Rgb(0, 0, 0),
+        None => match background {
+            Black | Blue | Red | Magenta | BrightBlack => BrightWhite,
+            _ => Black,
+        },
+    };
+    let foreground = text.filter(|c| readable(*c)).unwrap_or(fallback);
+    for line in lines {
+        line.styles.line_background = Some(background);
+        for span in [&mut line.prefix_styles, &mut line.styles] {
+            span.map(|style| {
+                if style.background.is_some() {
+                    return;
+                }
+                style.background = Some(background);
+                // Preserve explicit colors supplied by external programs.
+                if !external && style.foreground.is_some_and(|c| !readable(c)) {
+                    style.foreground = None;
+                }
+                style.foreground.get_or_insert(foreground);
+                // A prompt on a fixed fill must keep its contrasting accents
+                // when the terminal theme is subsequently previewed.
+                style.ui_foreground = None;
+            });
+        }
     }
 }
 
@@ -130,33 +173,29 @@ impl Block {
                 }
             }
             let reasoning = self.kind == BlockKind::Reasoning;
-            let background = self.background;
-            let foreground = self
-                .background
-                .map(|color| match color {
-                    TerminalColor::Rgb(r, g, b) => message_foreground([r, g, b], reasoning),
-                    // ANSI shades are theme-dependent. Use a contrasting terminal color.
-                    TerminalColor::Black
-                    | TerminalColor::Blue
-                    | TerminalColor::Red
-                    | TerminalColor::Magenta
-                    | TerminalColor::BrightBlack => TerminalColor::BrightWhite,
-                    _ => TerminalColor::Black,
-                })
-                .or_else(|| reasoning.then_some(TerminalColor::BrightBlack));
             let foreground = if reasoning {
-                self.appearance.ui.muted.or(foreground)
+                self.appearance.ui.muted
             } else {
-                self.appearance.terminal[0].or(foreground)
+                self.appearance.terminal[0]
             };
-            if reasoning || background.is_some() {
+            if let Some(background) = self.background {
+                style_message(
+                    &mut lines,
+                    background,
+                    foreground,
+                    reasoning,
+                    self.kind == BlockKind::ToolOutput,
+                );
+            }
+            if reasoning {
                 for line in &mut lines {
-                    line.styles.line_background = background;
                     line.styles.map(|style| {
-                        style.italic |= reasoning;
+                        style.italic = true;
                         if style.background.is_none() {
-                            style.background = background;
-                            style.foreground = style.foreground.or(foreground);
+                            style.foreground = style
+                                .foreground
+                                .or(foreground)
+                                .or(Some(TerminalColor::BrightBlack));
                         }
                     });
                 }

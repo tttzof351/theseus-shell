@@ -40,14 +40,81 @@ fn matches_patch(base: &Value, patch: &Value) -> bool {
     }
 }
 
-fn current(base: &Value) -> &'static str {
-    PRESETS
-        .iter()
-        .find(|p| matches_patch(base, &themes::changes(base, p)))
-        .map_or("Custom", |p| p.name)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Terminal,
+    Messages,
+}
+
+impl Section {
+    fn patch(self, base: &Value, id: &str) -> Value {
+        if self == Self::Messages && id == "Off" {
+            return serde_json::json!({"shell_settings":{"message_backgrounds":false}});
+        }
+        let preset = PRESETS.iter().find(|p| p.name == id).expect("known theme");
+        match self {
+            Self::Terminal => themes::changes(base, preset),
+            Self::Messages => themes::message_changes(base, preset),
+        }
+    }
+
+    fn current(self, base: &Value) -> &'static str {
+        if self == Self::Messages && base["shell_settings"]["message_backgrounds"] == false {
+            return "Off";
+        }
+        PRESETS
+            .iter()
+            .find(|p| match self {
+                Self::Terminal => matches_patch(base, &themes::terminal_changes(base, p)),
+                Self::Messages => matches_patch(base, &themes::message_changes(base, p)),
+            })
+            .map_or("Custom", |p| p.name)
+    }
+
+    fn picker(self, base: &Value) -> PickerState {
+        let current = self.current(base);
+        let title = match self {
+            Self::Terminal => "Themes · Terminal · 1/2",
+            Self::Messages => "Message backgrounds · 2/2",
+        };
+        let mut items = vec![PickerItem {
+            id: "Current".into(),
+            label: "Current".into(),
+            detail: match (self, current) {
+                (Self::Messages, "System") => "Classic",
+                _ => current,
+            }
+            .into(),
+        }];
+        if self == Self::Messages {
+            items.push(PickerItem {
+                id: "Off".into(),
+                label: "Off".into(),
+                detail: "Keep saved colors".into(),
+            });
+        }
+        for p in PRESETS {
+            let (label, detail) = match (self, p.name) {
+                (Self::Messages, "System") => ("Classic", "Uncolored questions"),
+                _ => (p.name, p.detail),
+            };
+            items.push(PickerItem {
+                id: p.name.into(),
+                label: label.into(),
+                detail: detail.into(),
+            });
+        }
+        let picker = PickerState::new(title, items, true);
+        if self == Self::Messages {
+            picker.with_selected_id(Some(current))
+        } else {
+            picker
+        }
+    }
 }
 
 pub(super) struct ThemePicker {
+    section: Section,
     picker: PickerState,
     base: Value,
     preview: Option<ShellSettings>,
@@ -81,18 +148,10 @@ fn group_heading(name: &str, width: usize, ui: UiColors) -> RenderLine {
 impl ThemePicker {
     fn new(config: &AgentConfig) -> Self {
         let base = themes::snapshot(config);
-        let mut items = vec![PickerItem {
-            id: "Current".into(),
-            label: "Current".into(),
-            detail: current(&base).into(),
-        }];
-        items.extend(PRESETS.iter().map(|p| PickerItem {
-            id: p.name.into(),
-            label: p.name.into(),
-            detail: p.detail.into(),
-        }));
+        let section = Section::Terminal;
         Self {
-            picker: PickerState::new("Themes", items, true),
+            section,
+            picker: section.picker(&base),
             base,
             preview: None,
             before_search: 0,
@@ -100,6 +159,15 @@ impl ThemePicker {
             limited: false,
         }
     }
+    fn choose_backgrounds(&mut self, config: &AgentConfig) {
+        self.base = themes::snapshot(config);
+        self.section = Section::Messages;
+        self.picker = self.section.picker(&self.base);
+        self.preview = None;
+        self.confirm = None;
+        self.before_search = self.picker.selected;
+    }
+
     fn refresh(&mut self) -> io::Result<()> {
         self.confirm = None;
         if self.picker.query.is_empty() {
@@ -113,10 +181,9 @@ impl ThemePicker {
             });
         }
         let selected = self.picker.selected_item().map(|i| i.id.as_str());
-        self.preview = PRESETS
-            .iter()
-            .find(|p| Some(p.name) == selected)
-            .map(|p| themes::preview(&self.base, &themes::changes(&self.base, p)))
+        self.preview = selected
+            .filter(|id| *id != "Current")
+            .map(|id| themes::preview(&self.base, &self.section.patch(&self.base, id)))
             .transpose()?;
         Ok(())
     }
@@ -131,22 +198,33 @@ impl ThemePicker {
         self.preview.as_ref().unwrap_or(original)
     }
     fn save(&mut self, path: &std::path::Path, id: &str) -> io::Result<Option<AgentConfig>> {
-        let preset = PRESETS
-            .iter()
-            .find(|p| p.name == id)
-            .expect("known picker item");
-        let patch = themes::changes(&self.base, preset);
-        let previous = self.picker.items[0].detail.as_str();
-        if self.confirm.is_none()
-            && (previous == "Custom"
-                || (previous == "System"
-                    && ["canvas", "text", "code", "caret"]
-                        .iter()
-                        .any(|k| self.base["palette"].get(k).is_some())
-                    && id != "System"))
-        {
-            self.confirm = Some("Replace custom terminal, UI, syntax and shared palette colors?");
-            return Ok(None);
+        let patch = self.section.patch(&self.base, id);
+        if self.confirm.is_none() && id != "Off" && !matches_patch(&self.base, &patch) {
+            let current = Section::Terminal.current(&self.base);
+            let custom_terminal = self.section == Section::Terminal
+                && (current == "Custom"
+                    || (current == "System"
+                        && id != "System"
+                        && ["canvas", "text", "code", "caret"]
+                            .iter()
+                            .any(|k| self.base["palette"].get(k).is_some())));
+            let custom_messages = !PRESETS.iter().any(|p| {
+                let palette = themes::message_changes(&self.base, p);
+                let existing = &self.base["shell_settings"]["message_palette"];
+                let mut expected = palette["shell_settings"]["message_palette"].clone();
+                // Previous versions omitted the user fill from every preset.
+                if existing["user"].is_null() {
+                    expected["user"] = Value::Null;
+                }
+                matches_patch(existing, &expected)
+            });
+            if custom_terminal || custom_messages {
+                self.confirm = Some(match self.section {
+                    Section::Terminal => "Replace custom colors and message backgrounds?",
+                    Section::Messages => "Replace custom message backgrounds?",
+                });
+                return Ok(None);
+            }
         }
         let update = ConfigUpdate::start(path)?;
         let text = update.read_settings()?;
@@ -154,7 +232,7 @@ impl ThemePicker {
         let snapshot = themes::snapshot(&latest);
         if snapshot != self.base {
             self.base = snapshot;
-            self.picker.items[0].detail = current(&self.base).into();
+            self.picker.items[0].detail = self.section.current(&self.base).into();
             self.refresh()?;
             self.confirm = Some("Colors changed on disk. Replace them with this preview?");
             return Ok(None);
@@ -171,21 +249,48 @@ impl ThemePicker {
         size: TerminalSize,
         original: &ShellSettings,
     ) -> (Vec<RenderLine>, VirtualCursor, bool) {
-        let rows = size.height.saturating_sub(12).max(1);
+        // Reserve space for the example, section labels and the invoking prompt.
+        let rows = size.height.saturating_sub(14).max(1);
         let (mut lines, _, _) = self.picker.render_lines(rows, size.width);
         lines.pop();
         let settings = self.settings(original);
         let width = size.width.saturating_sub(1);
         let plain = |s: &str| RenderLine::plain(truncate_for_width(s, width));
         let ui = settings.appearance.ui;
-        if self.picker.query.is_empty() && rows >= self.picker.items.len() {
-            lines.insert(8, group_heading("Dark", width, ui));
-            lines.insert(4, group_heading("Light", width, ui));
+        if self.picker.query.is_empty() {
+            let visible = self.picker.visible_range(rows);
+            if visible.len() < self.picker.items.len() {
+                let current = if visible.start > 0 {
+                    format!(" · Current — {}", self.picker.items[0].detail)
+                } else {
+                    String::new()
+                };
+                lines[0] = plain(&format!(
+                    "{} ({}/{}){current}",
+                    self.picker.title,
+                    self.picker.selected + 1,
+                    self.picker.items.len()
+                ));
+            }
+            // Light and Dark lead their groups. Anchor the heading to the first
+            // visible member even when the start of the group is above the viewport.
+            let items = &self.picker.items;
+            let mut end = items.len();
+            for label in ["Dark", "Light"] {
+                let Some(start) = items.iter().position(|p| p.id == label) else {
+                    continue;
+                };
+                let first = visible.start.max(start);
+                if first < end.min(visible.end) {
+                    lines.insert(2 + first - visible.start, group_heading(label, width, ui));
+                }
+                end = start;
+            }
         }
         let [fg, bg, _] = settings.appearance.terminal;
         let palette = settings.message_palette;
         let enabled = super::colors_enabled();
-        let colored = original.message_backgrounds && enabled;
+        let colored = settings.message_backgrounds && enabled;
         let mut sample = Vec::new();
         let mut prompt = plain("alex mail> Run the tests");
         for (start, end, color) in [
@@ -203,7 +308,13 @@ impl ThemePicker {
                 },
             );
         }
-        sample.push((prompt, None));
+        sample.push((prompt, palette.user));
+        let mut reasoning = plain("Checking the timeout…");
+        reasoning.styles.map(|style| {
+            style.italic = true;
+            style.foreground = ui.muted.or(Some(TerminalColor::BrightBlack));
+        });
+        sample.push((reasoning, palette.llm_reasoning));
         let mut command = plain("cargo test --locked");
         ansi::style_shell_lines(
             std::slice::from_mut(&mut command),
@@ -212,7 +323,6 @@ impl ThemePicker {
         );
         sample.push((command, palette.tool_call));
         for (text, c) in [
-            ("error: timeout too short", TerminalColor::Red),
             ("- timeout = 60", TerminalColor::Red),
             ("+ timeout = 120", TerminalColor::Green),
         ] {
@@ -243,6 +353,8 @@ impl ThemePicker {
         let room = size.height.saturating_sub(lines.len() + 2);
         if room < sample.len() {
             // Keep the response visible when there is only space for part of the demo.
+            // Drop reasoning before the tool preview on short screens.
+            sample.remove(1);
             let last = sample.pop().unwrap();
             sample.truncate(room.saturating_sub(1));
             sample.push(last);
@@ -252,18 +364,30 @@ impl ThemePicker {
                 lines.push(RenderLine::plain(line.text));
                 continue;
             }
-            let fill = tint.filter(|_| colored).or(bg);
-            line.styles.line_background = fill;
             line.styles.map(|style| {
-                style.background = fill;
                 style.foreground = style.foreground.map(|c| ui.color(c)).or(fg);
             });
+            if let Some(fill) = tint.filter(|_| colored) {
+                super::output_document::style_message(
+                    std::slice::from_mut(&mut line),
+                    fill,
+                    fg,
+                    false,
+                    false,
+                );
+            } else {
+                line.styles.line_background = bg;
+                line.styles.map(|style| style.background = bg);
+            }
             lines.push(line);
         }
         lines.push(plain(if self.confirm.is_some() {
             "Enter: confirm · Esc/Ctrl+C: cancel"
         } else {
-            "↑/↓ Preview · Enter Apply · Esc/Ctrl+C Cancel"
+            match self.section {
+                Section::Terminal => "↑/↓ Preview · Enter Apply & continue · Esc Cancel",
+                Section::Messages => "↑/↓ Preview · Enter Apply · Esc Keep current",
+            }
         }));
         picker::frame(lines)
     }
@@ -317,16 +441,29 @@ impl Application {
             }
             PickerOutcome::Unchanged => return Ok(false),
             PickerOutcome::Cancel => {}
-            PickerOutcome::Submit(id) if id == "Current" => {}
+            PickerOutcome::Submit(id) if id == "Current" => {
+                if menu.section == Section::Terminal {
+                    menu.choose_backgrounds(&self.config);
+                    return Ok(true);
+                }
+            }
             PickerOutcome::Submit(id) => match menu.save(&self.config_path, &id) {
                 Ok(None) => return Ok(true),
                 Ok(Some(config)) => {
                     self.config.palette = config.palette;
                     let shell = &mut self.config.shell_settings;
                     shell.appearance = config.shell_settings.appearance;
+                    shell.message_backgrounds = config.shell_settings.message_backgrounds;
                     shell.message_palette = config.shell_settings.message_palette;
                     shell.shell_highlight = config.shell_settings.shell_highlight;
+                    let first_step = menu.section == Section::Terminal;
+                    if first_step {
+                        menu.choose_backgrounds(&self.config);
+                    }
                     self.refresh_prompt();
+                    if first_step {
+                        return Ok(true);
+                    }
                 }
                 Err(e) => self.append_text(&format!("Cannot save theme: {e}\n")),
             },
@@ -353,7 +490,7 @@ mod tests {
         let mut menu = ThemePicker::new(&config);
         for cols in [80, 24, 12] {
             let (lines, _, _) = menu.render(TerminalSize::new(cols, 24), &config.shell_settings);
-            for (index, label) in [(4, "Light"), (9, "Dark")] {
+            for (index, label) in [(4, "Light"), (12, "Dark")] {
                 let line = &lines[index];
                 assert!(line.text.starts_with(&format!("── {label}")));
                 assert!(line.text.chars().count() < usize::from(cols));
@@ -368,11 +505,47 @@ mod tests {
     }
 
     #[test]
+    fn theme_scroll_keeps_groups_selection_and_preview_on_both_steps() {
+        let config = AgentConfig::default_empty();
+        let mut menu = ThemePicker::new(&config);
+        for section in [Section::Terminal, Section::Messages] {
+            if section == Section::Messages {
+                menu.choose_backgrounds(&config);
+            }
+            for height in [16, 24, 40] {
+                for index in 0..menu.picker.items.len() {
+                    menu.picker.selected = index;
+                    menu.refresh().unwrap();
+                    let (lines, _, _) =
+                        menu.render(TerminalSize::new(80, height), &config.shell_settings);
+                    let selected = &menu.picker.items[index].label;
+                    let row = lines
+                        .iter()
+                        .position(|l| l.text.starts_with(&format!("> {selected} —")))
+                        .unwrap();
+                    let heading = lines[..row].iter().rev().find(|l| l.text.starts_with("──"));
+                    match selected.as_str() {
+                        "Sage" | "Blossom" | "Glacier" => {
+                            assert!(heading.unwrap().text.contains("Light themes"))
+                        }
+                        "Forest" | "Nebula" | "Espresso" => {
+                            assert!(heading.unwrap().text.contains("Dark themes"))
+                        }
+                        _ => {}
+                    }
+                    assert!(lines.len() < usize::from(height));
+                    assert!(lines.iter().any(|l| l.text.contains("120 minutes")));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn themes_preview_matches_saved_config_across_all_transitions() {
         let mut names = HashSet::new();
         let config = AgentConfig::default_empty();
         let initial = themes::snapshot(&config);
-        assert_eq!(current(&initial), "System");
+        assert_eq!(Section::Terminal.current(&initial), "System");
         for preset in PRESETS {
             assert!(names.insert(preset.name));
             let patch = themes::changes(&initial, preset);
@@ -392,7 +565,7 @@ mod tests {
                 preview.message_palette
             );
             assert_eq!(saved.shell_settings.tool_output_lines, Some(5));
-            assert_eq!(current(&snapshot), preset.name);
+            assert_eq!(Section::Terminal.current(&snapshot), preset.name);
             assert_eq!(
                 themes::snapshot(&AgentConfig::from_jsonc(&saved.to_jsonc()).unwrap()),
                 snapshot
@@ -403,6 +576,51 @@ mod tests {
                 let direct = themes::preview(&initial, &themes::changes(&initial, next)).unwrap();
                 assert_eq!(from_preset, direct, "{} to {}", preset.name, next.name);
             }
+        }
+    }
+
+    #[test]
+    fn theme_pairs_preselect_their_backgrounds_and_allow_independent_overrides() {
+        let config = AgentConfig::default_empty();
+        let base = themes::snapshot(&config);
+        for theme in PRESETS {
+            let text = patch_config_jsonc_text(
+                &config.to_jsonc(),
+                ConfigPatch::Theme(themes::changes(&base, theme)),
+            )
+            .unwrap();
+            let saved = AgentConfig::from_jsonc(&text).unwrap();
+            let mut menu = ThemePicker::new(&config);
+            menu.paste("light").unwrap();
+            menu.choose_backgrounds(&saved);
+            assert!(menu.picker.query.is_empty());
+            assert_eq!(menu.picker.selected_item().unwrap().id, theme.name);
+            assert_eq!(menu.settings(&saved.shell_settings), &saved.shell_settings);
+            for fills in PRESETS {
+                let patch = menu.section.patch(&menu.base, fills.name);
+                let preview = themes::preview(&menu.base, &patch).unwrap();
+                let updated = patch_config_jsonc_text(&text, ConfigPatch::Theme(patch)).unwrap();
+                let applied = AgentConfig::from_jsonc(&updated).unwrap();
+                assert_eq!(applied.palette, saved.palette);
+                assert_eq!(
+                    applied.shell_settings.appearance,
+                    saved.shell_settings.appearance
+                );
+                assert_eq!(
+                    applied.shell_settings.shell_highlight,
+                    saved.shell_settings.shell_highlight
+                );
+                assert_eq!(
+                    applied.shell_settings.message_palette,
+                    preview.message_palette
+                );
+                let snapshot = themes::snapshot(&applied);
+                assert_eq!(Section::Terminal.current(&snapshot), theme.name);
+                assert_eq!(Section::Messages.current(&snapshot), fills.name);
+            }
+            let off = themes::preview(&menu.base, &menu.section.patch(&menu.base, "Off")).unwrap();
+            assert!(!off.message_backgrounds);
+            assert_eq!(off.message_palette, saved.shell_settings.message_palette);
         }
     }
 
@@ -425,8 +643,8 @@ mod tests {
                 r##""ui_colors": {"future": "#123456"}"##,
             );
         let base = themes::snapshot(&AgentConfig::from_jsonc(&text).unwrap());
-        assert_eq!(current(&base), "Custom");
-        let patch = themes::changes(&base, &PRESETS[1]);
+        assert_eq!(Section::Terminal.current(&base), "Custom");
+        let patch = themes::terminal_changes(&base, &PRESETS[1]);
         let patched = patch_config_jsonc_text(&text, ConfigPatch::Theme(patch)).unwrap();
         assert!(patched.contains("/* keep */"));
         assert!(patched.contains("\"future\"") && patched.contains("\"accent\""));

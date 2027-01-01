@@ -174,6 +174,16 @@ impl PickerState {
         PickerOutcome::Changed
     }
 
+    /// The single-line picker and any group labels share the same scroll position.
+    pub(super) fn visible_range(&self, capacity: usize) -> std::ops::Range<usize> {
+        let rows = capacity.max(1).min(self.filtered.len());
+        let top = self
+            .selected
+            .saturating_sub(rows / 2)
+            .min(self.filtered.len() - rows);
+        top..top + rows
+    }
+
     pub(super) fn render_lines(
         &mut self,
         viewport_rows: usize,
@@ -232,13 +242,9 @@ impl PickerState {
                 lines[0] = RenderLine::plain(truncate_for_width(&title, width));
             }
         } else {
-            let rows = capacity.min(self.filtered.len());
-            self.page_size = rows;
-            let top = self
-                .selected
-                .saturating_sub(rows / 2)
-                .min(self.filtered.len() - rows);
-            for position in top..top + rows {
+            let visible = self.visible_range(capacity);
+            self.page_size = visible.len();
+            for position in visible {
                 let item = &self.items[self.filtered[position]];
                 let marker = if position == self.selected {
                     "> "

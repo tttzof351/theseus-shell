@@ -103,8 +103,10 @@ impl Appearance {
 pub(crate) struct Preset {
     pub name: &'static str,
     pub detail: &'static str,
-    // Canvas, text, call, output, answer, accent, directory, error, success, code.
-    colors: Option<[u32; 10]>,
+    // Canvas, text, accent, directory, error, success, code.
+    colors: Option<[u32; 7]>,
+    // User question, tool call, tool output, agent response.
+    messages: Option<[u32; 4]>,
 }
 
 pub(crate) const PRESETS: &[Preset] = &[
@@ -112,90 +114,135 @@ pub(crate) const PRESETS: &[Preset] = &[
         name: "System",
         detail: "Terminal defaults",
         colors: None,
+        messages: None,
     },
     Preset {
         name: "Light",
         detail: "White",
         colors: Some([
-            0xFFFFFF, 0x202A34, 0xFFF0DF, 0xEAF3FF, 0xEAF8EE, 0x006789, 0x862CAC, 0xA6273D,
-            0x14643A, 0x485C73,
+            0xFFFFFF, 0x202A34, 0x006789, 0x862CAC, 0xA6273D, 0x14643A, 0x485C73,
         ]),
+        messages: Some([0xF2EBFF, 0xFFF0DF, 0xEAF3FF, 0xEAF8EE]),
     },
     Preset {
         name: "Paper",
         detail: "Warm ivory",
         colors: Some([
-            0xFAF3E5, 0x382E26, 0xF7E0C3, 0xEAE6DB, 0xE3EDDA, 0x176256, 0x864124, 0x9B2634,
-            0x285C32, 0x615240,
+            0xFAF3E5, 0x382E26, 0x176256, 0x864124, 0x9B2634, 0x285C32, 0x615240,
         ]),
+        messages: Some([0xF1E3E7, 0xF7E0C3, 0xEAE6DB, 0xE3EDDA]),
     },
     Preset {
         name: "Mist",
         detail: "Cool gray",
         colors: Some([
-            0xE9EFF5, 0x1D3045, 0xF3E3D5, 0xD8E4F5, 0xD5EBE6, 0x07596B, 0x574194, 0x9F2438,
-            0x135B43, 0x40566B,
+            0xE9EFF5, 0x1D3045, 0x07596B, 0x574194, 0x9F2438, 0x135B43, 0x40566B,
         ]),
+        messages: Some([0xE6DEF2, 0xF3E3D5, 0xD8E4F5, 0xD5EBE6]),
     },
     Preset {
         name: "Porcelain",
         detail: "Soft lilac",
         colors: Some([
-            0xFCF8FF, 0x30233C, 0xFAE5EB, 0xEAE2FA, 0xE0F2EF, 0x673192, 0x943263, 0x9A1C43,
-            0x145C51, 0x644A71,
+            0xFCF8FF, 0x30233C, 0x673192, 0x943263, 0x9A1C43, 0x145C51, 0x644A71,
         ]),
+        messages: Some([0xF4EBDA, 0xFAE5EB, 0xEAE2FA, 0xE0F2EF]),
+    },
+    Preset {
+        name: "Sage",
+        detail: "Pale eucalyptus",
+        colors: Some([
+            0xEEF5E9, 0x20342E, 0x006053, 0x774321, 0x9B263F, 0x245A25, 0x455D52,
+        ]),
+        messages: Some([0xE0ECCF, 0xF7E5CB, 0xD9EBEE, 0xD1EADB]),
+    },
+    Preset {
+        name: "Blossom",
+        detail: "Rose quartz",
+        colors: Some([
+            0xFFF2F4, 0x3E2531, 0x972752, 0x593C8B, 0xA11F25, 0x116043, 0x69485C,
+        ]),
+        messages: Some([0xFADCE8, 0xFFE5D6, 0xEBE1F7, 0xE2EFEB]),
+    },
+    Preset {
+        name: "Glacier",
+        detail: "Ice blue",
+        colors: Some([
+            0xEDF9FF, 0x102F46, 0x005591, 0x00635F, 0xA42340, 0x14613A, 0x365771,
+        ]),
+        messages: Some([0xDBE8FF, 0xF3E6FC, 0xD0EAF6, 0xD1F2F0]),
     },
     Preset {
         name: "Dark",
         detail: "Graphite",
         colors: Some([
-            0x1E1E2E, 0xE2E5F2, 0x403029, 0x233249, 0x203732, 0x94E2D5, 0xF5C2E7, 0xFF96AA,
-            0xA6E3A1, 0xB1B8D1,
+            0x1E1E2E, 0xE2E5F2, 0x94E2D5, 0xF5C2E7, 0xFF96AA, 0xA6E3A1, 0xB1B8D1,
         ]),
+        messages: Some([0x352E49, 0x403029, 0x233249, 0x203732]),
     },
     Preset {
         name: "Ocean",
         detail: "Deep blue",
         colors: Some([
-            0x091F34, 0xD6EDFA, 0x353441, 0x103552, 0x0C3B41, 0x5DE4DB, 0xACC3FF, 0xFF97A6,
-            0x84E5BE, 0xA5C3DB,
+            0x091F34, 0xD6EDFA, 0x5DE4DB, 0xACC3FF, 0xFF97A6, 0x84E5BE, 0xA5C3DB,
         ]),
+        messages: Some([0x282F51, 0x353441, 0x103552, 0x0C3B41]),
     },
     Preset {
         name: "Ember",
         detail: "Warm charcoal",
         colors: Some([
-            0x261F1D, 0xF0E5D4, 0x483121, 0x30313A, 0x2D382A, 0xFFC57A, 0xE7AB9A, 0xFF9186,
-            0xBCE694, 0xC8B8A6,
+            0x261F1D, 0xF0E5D4, 0xFFC57A, 0xE7AB9A, 0xFF9186, 0xBCE694, 0xC8B8A6,
         ]),
+        messages: Some([0x422C35, 0x483121, 0x30313A, 0x2D382A]),
     },
     Preset {
         name: "Ink",
         detail: "High contrast",
         colors: Some([
-            0x07090B, 0xF9FAFB, 0x36260E, 0x122740, 0x0D3123, 0x70E6FF, 0xFBDC6A, 0xFF94AD,
-            0x81FFC1, 0xC8CCD2,
+            0x07090B, 0xF9FAFB, 0x70E6FF, 0xFBDC6A, 0xFF94AD, 0x81FFC1, 0xC8CCD2,
         ]),
+        messages: Some([0x281D39, 0x36260E, 0x122740, 0x0D3123]),
+    },
+    Preset {
+        name: "Forest",
+        detail: "Deep pine",
+        colors: Some([
+            0x10241E, 0xDEF3E4, 0x8DE5BD, 0xF2D383, 0xFF9F96, 0xADE58B, 0xA6C9BD,
+        ]),
+        messages: Some([0x264433, 0x3D3720, 0x183C41, 0x174336]),
+    },
+    Preset {
+        name: "Nebula",
+        detail: "Midnight violet",
+        colors: Some([
+            0x211731, 0xF1E7FF, 0xD9A4FF, 0x83DDF9, 0xFFA5BF, 0x84E5BF, 0xC9B3E6,
+        ]),
+        messages: Some([0x42274F, 0x49253D, 0x282D55, 0x2C2248]),
+    },
+    Preset {
+        name: "Espresso",
+        detail: "Roasted coffee",
+        colors: Some([
+            0x251914, 0xF8E8D6, 0xF5BF83, 0xEDAED5, 0xFF9D93, 0xBBDD8D, 0xCFBAA7,
+        ]),
+        messages: Some([0x482932, 0x462F1C, 0x323037, 0x333721]),
     },
 ];
 
 impl Preset {
     pub fn patch(&self) -> Value {
         let mut palette = Palette::default().to_json();
-        let mut shell = json!({"background":null,"foreground":null,"cursor":null,"ui_colors":{},
-            "message_palette":super::MessagePalette::default().to_json(&Palette::default())});
+        let mut shell = json!({"background":null,"foreground":null,"cursor":null,"ui_colors":{}});
         for key in UI_FIELDS {
             shell["ui_colors"][key] = Value::Null;
         }
-        if let Some([bg, fg, call, out, answer, user, dir, red, green, code]) = self.colors {
+        if let Some([bg, fg, user, dir, red, green, code]) = self.colors {
             for (name, rgb) in [
                 ("canvas", bg),
                 ("text", fg),
                 ("caret", fg),
                 ("code", code),
-                ("pale-orange", call),
-                ("pale-blue", out),
-                ("pale-green", answer),
                 ("cyan", user),
                 ("bright-cyan", user),
                 ("magenta", dir),
@@ -228,7 +275,14 @@ impl Preset {
             }
         }
         // Keep unrelated, possibly user-defined palette names untouched.
-        for name in ["white", "bright-white", "black"] {
+        for name in [
+            "white",
+            "bright-white",
+            "black",
+            "pale-orange",
+            "pale-blue",
+            "pale-green",
+        ] {
             palette.as_object_mut().unwrap().remove(name);
         }
         json!({"palette":palette,"shell_settings":shell})
@@ -241,6 +295,7 @@ pub(crate) fn snapshot(config: &AgentConfig) -> Value {
     let settings = &config.shell_settings;
     let colors = &config.palette;
     let mut shell = settings.appearance.to_json(colors);
+    shell["message_backgrounds"] = json!(settings.message_backgrounds);
     shell["message_palette"] = settings.message_palette.to_json(colors);
     shell["shell_highlight"] =
         jsonc::shell_highlight_palette_json(&settings.shell_highlight, colors);
@@ -249,17 +304,8 @@ pub(crate) fn snapshot(config: &AgentConfig) -> Value {
 }
 
 // Replace color tags only. Keep attributes, disabled tokens and user-only styles.
-pub(crate) fn changes(base: &Value, preset: &Preset) -> Value {
+pub(crate) fn terminal_changes(base: &Value, preset: &Preset) -> Value {
     let mut patch = preset.patch();
-    // A disabled role stays disabled when changing the surrounding colors.
-    for (key, value) in base["shell_settings"]["message_palette"]
-        .as_object()
-        .unwrap()
-    {
-        if value.is_null() {
-            patch["shell_settings"]["message_palette"][key] = Value::Null;
-        }
-    }
     let defaults = jsonc::shell_highlight_palette_json(
         &ShellSettings::default().shell_highlight,
         &Palette::default(),
@@ -295,6 +341,40 @@ pub(crate) fn changes(base: &Value, preset: &Preset) -> Value {
     }
     patch["shell_settings"]["shell_highlight"] = highlights;
     patch
+}
+
+// A theme applies both layers together. A later message-only change
+// cannot affect the terminal, even when a palette name is shared.
+pub(crate) fn changes(base: &Value, preset: &Preset) -> Value {
+    let mut patch = terminal_changes(base, preset);
+    let mut updated = base.clone();
+    merge(&mut updated, &patch);
+    merge(&mut patch, &message_changes(&updated, preset));
+    patch
+}
+
+pub(crate) fn message_changes(base: &Value, preset: &Preset) -> Value {
+    let palette = match preset.messages {
+        Some([user, call, output, answer]) => {
+            let color = |rgb: u32| {
+                let [_, r, g, b] = rgb.to_be_bytes();
+                Some(TerminalColor::Rgb(r, g, b))
+            };
+            super::MessagePalette {
+                user: color(user),
+                tool_call: color(call),
+                tool_output: color(output),
+                llm_content: color(answer),
+                llm_reasoning: color(answer),
+            }
+        }
+        None => super::MessagePalette::default(),
+    };
+    let colors = Palette::read(base.as_object().unwrap()).expect("validated theme snapshot");
+    json!({"shell_settings":{
+        "message_backgrounds":true,
+        "message_palette":palette.to_json(&colors)
+    }})
 }
 
 fn merge(base: &mut Value, patch: &Value) {
@@ -336,12 +416,12 @@ mod tests {
             0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) + 0.05
         }
         for preset in PRESETS {
-            let Some([bg, text, call, out, content, user, dir, red, green, code]) = preset.colors
-            else {
+            let Some([bg, text, user, dir, red, green, code]) = preset.colors else {
                 continue;
             };
+            let [question, call, out, content] = preset.messages.unwrap();
             for foreground in [text, user, dir, red, green, code] {
-                for background in [bg, call, out, content] {
+                for background in [bg, question, call, out, content] {
                     let (a, b) = (luminance(foreground), luminance(background));
                     assert!(
                         a.max(b) / a.min(b) >= 4.5,

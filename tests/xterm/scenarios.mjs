@@ -62,7 +62,7 @@ export const scenarios = {
     pending: { foregrounds: [['Themes', null], ['Search:', null]] },
     preview: {
       screenContains: ['120 minutes'],
-      foregrounds: [...darkUi, ['Themes', 0xE2E5F2], ['Search:', 0xE2E5F2]],
+      foregrounds: [...darkUi, ['Themes', 0xE2E5F2], ['Search:', 0xE2E5F2], ['cargo test --locked', 0xE2E5F2]],
       screenExcludes: ['Light themes', 'Dark themes'],
       backgrounds: [['cargo test --locked', 0x403029], ['+ timeout = 120', 0x233249], ['120 minutes', 0x203732]],
       historyExcludes: ['120 minutes'],
@@ -71,11 +71,37 @@ export const scenarios = {
       foregrounds: [...themeAccents(0xFFC57A, 0xE7AB9A), ['Themes', 0xF0E5D4], ['Search:', 0xF0E5D4]],
       backgrounds: [['cargo test --locked', 0x483121]],
     },
+    nebula: {
+      foregrounds: [...themeAccents(0xD9A4FF, 0x83DDF9), ['Themes', 0xF1E7FF]],
+      backgrounds: [
+        ['Run the tests', 0x42274F], ['cargo test --locked', 0x49253D],
+        ['+ timeout = 120', 0x282D55], ['120 minutes', 0x2C2248],
+      ],
+    },
     cancelled: {
       foregrounds: themeAccents('ansi:6', 'ansi:5', 'ansi:14', 'ansi:208'),
       screenExcludes: ['120 minutes'],
     },
-    saved: { foregrounds: darkUi, normalExcludes: ['120 minutes', 'rgb:aaaa'], cursorAfter: 'tester theseus-shell> ' },
+    saved: {
+      screenContains: ['Message backgrounds · 2/2', '> Dark'],
+      backgrounds: [['Run the tests', 0x352E49], ['cargo test --locked', 0x403029], ['120 minutes', 0x203732]],
+      normalExcludes: ['rgb:aaaa'],
+    },
+    messages: {
+      screenContains: ['Message backgrounds · 2/2', '> Ocean'],
+      foregrounds: [['Message backgrounds', 0xE2E5F2], ['cargo test --locked', 0xE2E5F2]],
+      backgrounds: [
+        ['Run the tests', 0x282F51], ['Checking the timeout', 0x0C3B41], ['cargo test --locked', 0x353441],
+        ['+ timeout = 120', 0x103552], ['120 minutes', 0x0C3B41],
+      ],
+    },
+    off: {
+      backgrounds: [['Run the tests', 0x1E1E2E], ['cargo test --locked', 0x1E1E2E], ['120 minutes', 0x1E1E2E]],
+    },
+    mixed: {
+      foregrounds: [['Message backgrounds', 0xF9FAFB], ['cargo test --locked', 0x202A34]],
+      backgrounds: [['Run the tests', 0xF1E3E7], ['cargo test --locked', 0xF7E0C3], ['120 minutes', 0xE3EDDA]],
+    },
     'ink-help': {
       bold: ['/exit', 'Inline autosuggestions from history', 'Ctrl+G'],
       foregrounds: [
@@ -448,7 +474,7 @@ export const scenarios = {
   'edit-preview': {
     final: {
       backgrounds: [
-        ['edit_file notes.txt', 0xffddcc], ['-before', 0xdeeffa], ['+after', 0xdeeffa],
+        ['/ask edit notes', 0xf2ebff], ['edit_file notes.txt', 0xffddcc], ['-before', 0xdeeffa], ['+after', 0xdeeffa],
         ['EDIT_REASONING', 0x302140], ['EDIT_COMPLETE', 0x162032],
       ],
       normalOnce: ['edit_file notes.txt', '-before', '+after', 'EDIT_COMPLETE'],
