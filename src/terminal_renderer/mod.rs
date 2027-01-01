@@ -808,7 +808,7 @@ pub fn diff_physical_terminal(
     previous: Option<&PhysicalTerminal>,
     next: &PhysicalTerminal,
 ) -> DiffPhysicalTerminal {
-    diff_with_prompt(previous, next, None, &[])
+    diff_with_prompt(previous, next, None, &[], 0)
 }
 
 fn diff_with_prompt(
@@ -816,13 +816,19 @@ fn diff_with_prompt(
     next: &PhysicalTerminal,
     prompt: Option<PromptRow>,
     restored: &[(usize, managed::InputRow)],
+    wrapped_tail: usize,
 ) -> DiffPhysicalTerminal {
+    let wrapped_tail = wrapped_tail.min(
+        next.size
+            .height
+            .saturating_sub(next.cursor.position.row + 1),
+    );
     let mut content_operations = if previous.is_none_or(|previous| previous.size != next.size) {
-        redraw_rows(next, prompt, restored)
-    } else if prompt.is_some() {
+        redraw_rows(next, prompt, restored, wrapped_tail)
+    } else if prompt.is_some() || wrapped_tail > 0 {
         // Managed frames already account for scrolling before diffing.
         debug_assert_eq!(next.viewport_top, 0);
-        changed_rows(previous.unwrap(), next, prompt)
+        changed_rows(previous.unwrap(), next, prompt, wrapped_tail)
     } else {
         let previous = previous.expect("checked above");
         scrolling_row_operations(previous, next)
@@ -874,7 +880,7 @@ pub fn scrolling_row_operations(
 }
 
 pub fn full_redraw_operations(next: &PhysicalTerminal) -> Vec<PhysicalOperation> {
-    redraw_rows(next, None, &[])
+    redraw_rows(next, None, &[], 0)
 }
 
 type PromptRow = (usize, usize, managed::PromptMark);
@@ -883,6 +889,7 @@ fn redraw_rows(
     next: &PhysicalTerminal,
     prompt: Option<PromptRow>,
     restored: &[(usize, managed::InputRow)],
+    wrapped_tail: usize,
 ) -> Vec<PhysicalOperation> {
     let mut inputs = restored.iter().peekable();
     let mut operations = vec![PhysicalOperation::ClearAll];
@@ -896,10 +903,17 @@ fn redraw_rows(
         let Some(end) = row_content_end(row) else {
             continue;
         };
-        operations.push(PhysicalOperation::MoveCursor(PhysicalPosition {
-            row: row_index,
-            column: 0,
-        }));
+        // Let the terminal soft-wrap the rest of the cursor line. An
+        // explicit move makes each continuation a separate line that xterm
+        // reflows into scrollback before we can repaint on resize.
+        if row_index <= next.cursor.position.row
+            || row_index > next.cursor.position.row + wrapped_tail
+        {
+            operations.push(PhysicalOperation::MoveCursor(PhysicalPosition {
+                row: row_index,
+                column: 0,
+            }));
+        }
         let text = if let Some((_, input)) = input {
             let mut text = input.paint(row, end);
             // OSC 133 I ends on LF. Never scroll at the bottom margin.
@@ -927,17 +941,29 @@ pub fn changed_row_operations(
     previous: &PhysicalTerminal,
     next: &PhysicalTerminal,
 ) -> Vec<PhysicalOperation> {
-    changed_rows(previous, next, None)
+    changed_rows(previous, next, None, 0)
 }
 
 fn changed_rows(
     previous: &PhysicalTerminal,
     next: &PhysicalTerminal,
     prompt: Option<PromptRow>,
+    wrapped_tail: usize,
 ) -> Vec<PhysicalOperation> {
     let mut operations = Vec::new();
 
+    let cursor = next.cursor.position.row;
+    let wrapped = cursor..cursor + wrapped_tail + 1;
     for row_index in 0..next.size.height {
+        if wrapped_tail > 0 && wrapped.contains(&row_index) {
+            if row_index == cursor
+                && (prompt.is_some()
+                    || previous.rows[wrapped.clone()] != next.rows[wrapped.clone()])
+            {
+                write_wrapped_line(&mut operations, previous, next, wrapped.clone(), prompt);
+            }
+            continue;
+        }
         if let Some((_, prefix, mark)) = prompt.filter(|p| p.0 == row_index) {
             write_prompt_row(
                 &mut operations,
@@ -975,6 +1001,50 @@ fn changed_rows(
     }
 
     operations
+}
+
+// Incremental updates must preserve the same soft wraps as a full redraw.
+// Clear any old suffix first, then write through the row boundaries without
+// moving the cursor. Leave an unchanged prompt (and its OSC marks) intact.
+fn write_wrapped_line(
+    ops: &mut Vec<PhysicalOperation>,
+    previous: &PhysicalTerminal,
+    next: &PhysicalTerminal,
+    rows: std::ops::Range<usize>,
+    prompt: Option<PromptRow>,
+) {
+    use PhysicalOperation::*;
+    let first = rows.start;
+    for row in (first + 1..rows.end).rev() {
+        ops.push(MoveCursor(PhysicalPosition { row, column: 0 }));
+        ops.push(ClearToEndOfLine);
+    }
+    let row = &next.rows[first];
+    if let Some((_, prefix, mark)) = prompt.filter(|p| p.0 == first) {
+        write_prompt_row(ops, first, row, prefix, mark);
+    } else {
+        let start = changed_cell_span(&previous.rows[first], row)
+            .map_or(next.cursor.position.column, |(start, _)| {
+                start.min(next.cursor.position.column)
+            });
+        ops.push(MoveCursor(PhysicalPosition {
+            row: first,
+            column: start,
+        }));
+        ops.push(ClearToEndOfLine);
+        ops.push(Write(row_terminal_text(
+            row,
+            start,
+            row_content_end(row).unwrap_or(start).max(start),
+        )));
+    }
+    for row in &next.rows[first + 1..rows.end] {
+        ops.push(Write(row_terminal_text(
+            row,
+            0,
+            row_content_end(row).unwrap_or(0),
+        )));
+    }
 }
 
 // The idle prompt can replace an identical busy draft. Mark it exactly once,

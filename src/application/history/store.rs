@@ -1,5 +1,5 @@
 //! One row per launch. A multiline draft is edited in place until submitted.
-use super::{HistoryEntry, HistoryKind, HistoryMode, load_history};
+use super::{HistoryEntry, HistoryKind, load_history};
 use crate::common::persist::{self, file_id};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{io, path::Path, time::Instant};
@@ -220,6 +220,7 @@ impl Store {
     }
 
     pub fn record(&mut self, entry: &HistoryEntry, cwd: Option<&Path>) -> rusqlite::Result<()> {
+        let cwd = cwd.and_then(history_directory);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -234,7 +235,7 @@ impl Store {
                 entry.text,
                 name(entry.kind),
                 name(entry.mode),
-                cwd.and_then(Path::to_str),
+                cwd,
                 (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
             ],
         )?;
@@ -305,46 +306,61 @@ impl Store {
 
     // Ctrl+R gets its own newest-first snapshot, independent of the arrow-key limit.
     pub fn search_entries(&self) -> rusqlite::Result<Vec<HistoryEntry>> {
+        self.recent_entries(-1) // SQLite treats a negative LIMIT as unlimited.
+    }
+
+    fn recent_entries(&self, limit: i64) -> rusqlite::Result<Vec<HistoryEntry>> {
         let mut statement = self.db.prepare_cached(
             "SELECT command,kind,mode FROM history WHERE owner_pid IS NULL
-             GROUP BY command,kind,mode ORDER BY MAX(id) DESC",
+             GROUP BY command,kind,mode ORDER BY MAX(id) DESC LIMIT ?1",
         )?;
-        statement.query_map([], history_entry)?.collect()
+        statement.query_map([limit], history_entry)?.collect()
     }
 
     pub fn snapshot(&self, cwd: Option<&Path>) -> rusqlite::Result<Snapshot> {
-        let mut statement = self.db.prepare_cached(
-            "SELECT command,kind,mode,MAX(id), MAX(CASE WHEN draft=0 AND cwd=?1 THEN 1 ELSE 0 END),
-                    SUM(1-draft)
-             FROM history WHERE owner_pid IS NULL
-             GROUP BY command,kind,mode ORDER BY MAX(id) DESC LIMIT ?2",
-        )?;
-        let mut rows = statement.query(params![cwd.and_then(Path::to_str), RECALL_LIMIT])?;
-        let mut entries = Vec::new();
-        let mut ranked = Vec::new();
-        while let Some(row) = rows.next()? {
-            let entry = history_entry(row)?;
-            if entry.kind == HistoryKind::Shell
-                && entry.mode == HistoryMode::SingleLine
-                && !entry.text.contains(char::is_control)
-                && row.get::<_, i64>(5)? > 0
-            {
-                ranked.push((
-                    row.get::<_, bool>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(3)?,
-                    entry.text.clone(),
-                ));
-            }
-            entries.push(entry);
-        }
+        let mut entries = self.recent_entries(RECALL_LIMIT as i64)?;
         entries.reverse();
-        ranked.sort_unstable_by(|a, b| b.cmp(a));
+        let suggestions = self.local_suggestions(cwd)?;
         Ok(Snapshot {
             entries,
-            suggestions: ranked.into_iter().map(|(_, _, _, text)| text).collect(),
+            suggestions,
         })
     }
+
+    fn local_suggestions(&self, cwd: Option<&Path>) -> rusqlite::Result<Vec<String>> {
+        let Some(path) = cwd else {
+            return Ok(Vec::new());
+        };
+        let Some(cwd) = history_directory(path) else {
+            return Ok(Vec::new());
+        };
+        // Apply the directory filter before both ranking and the recall limit.
+        let mut statement = self.db.prepare_cached(
+            "SELECT command FROM (
+                SELECT command, COUNT(*) AS uses, MAX(id) AS latest FROM history
+                WHERE cwd IN (?1, ?2) AND kind='shell' AND mode='single_line'
+                  AND draft=0 AND owner_pid IS NULL
+                GROUP BY command ORDER BY latest DESC LIMIT ?3
+             ) ORDER BY uses DESC, latest DESC",
+        )?;
+        let mut suggestions = statement
+            .query_map(params![cwd, path.to_str(), RECALL_LIMIT], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        suggestions.retain(|command| !command.contains(char::is_control));
+        Ok(suggestions)
+    }
+}
+
+// getcwd at startup and the shell's logical pwd after cd may name the same
+// directory differently. Also match the original spelling on older records.
+fn history_directory(path: &Path) -> Option<String> {
+    path.canonicalize()
+        .as_deref()
+        .unwrap_or(path)
+        .to_str()
+        .map(str::to_owned)
 }
 
 // Fetch on the completion worker. Release the read lock before testing
@@ -383,6 +399,7 @@ fn parse<T: serde::de::DeserializeOwned>(row: &rusqlite::Row<'_>, i: usize) -> r
 
 #[cfg(test)]
 mod tests {
+    use super::super::HistoryMode;
     use super::*;
     use std::{fs, path::PathBuf, sync::Barrier};
 
@@ -488,7 +505,7 @@ mod tests {
                             }
                         ]
                     );
-                    assert_eq!(snapshot.suggestions, ["pwd"]);
+                    assert!(snapshot.suggestions.is_empty());
                 });
             }
         });
@@ -538,7 +555,10 @@ mod tests {
                         .query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))
                         .unwrap();
                     assert_eq!(count, 2);
-                    assert_eq!(store.snapshot(None).unwrap().suggestions, ["pwd"]);
+                    assert_eq!(
+                        store.snapshot(Some(Path::new("/tmp"))).unwrap().suggestions,
+                        ["pwd"]
+                    );
                 });
             }
         });
@@ -639,32 +659,84 @@ mod tests {
     }
 
     #[test]
-    fn independent_sessions_record_results_and_rank_local_then_frequent_then_recent() {
+    fn independent_sessions_rank_suggestions_by_local_frequency_and_recency() {
         let fixture = Fixture::new();
         let mut a = fixture.open();
         let mut b = fixture.open();
         let local = Some(Path::new("/tmp/工作"));
-        a.record(&shell("echo local"), local).unwrap();
-        b.record(&shell("echo frequent"), None).unwrap();
+        let other = Some(Path::new("/tmp/工作/subdir"));
+        a.record(&shell("echo frequent"), local).unwrap();
+        b.record(&shell("echo frequent"), local).unwrap();
         a.finish(Some(17)).unwrap();
         b.finish(Some(0)).unwrap();
-        b.record(&shell("echo frequent"), None).unwrap();
+        b.record(&shell("echo old"), local).unwrap();
         b.finish(Some(1)).unwrap();
-        b.record(&shell("echo old"), None).unwrap();
-        b.record(&shell("echo new"), None).unwrap();
+        b.record(&shell("echo new"), local).unwrap();
+        // More frequent and more recent elsewhere must not affect either tie-break.
+        for _ in 0..3 {
+            b.record(&shell("echo old"), other).unwrap();
+        }
+        b.record(&shell("echo elsewhere"), other).unwrap();
+        b.record(&shell("echo unknown"), None).unwrap();
         let snapshot = a.snapshot(local).unwrap();
         assert_eq!(
             snapshot.suggestions,
-            ["echo local", "echo frequent", "echo new", "echo old"]
+            ["echo frequent", "echo new", "echo old"]
         );
-        assert_eq!(snapshot.entries.len(), 4);
-        assert_eq!(a.snapshot(None).unwrap().suggestions[0], "echo frequent");
+        assert_eq!(snapshot.entries.len(), 5);
+        assert_eq!(
+            a.snapshot(other).unwrap().suggestions,
+            ["echo old", "echo elsewhere"]
+        );
+        assert!(a.snapshot(None).unwrap().suggestions.is_empty());
         let (sessions, codes, duration):(i64,String,i64)=a.db.query_row(
             "SELECT count(DISTINCT session_id), group_concat(exit_code ORDER BY id), count(duration_ms)
              FROM history WHERE started_ms > 0",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(sessions, 2);
         assert_eq!(codes, "17,0,1");
         assert_eq!(duration, 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn suggestions_share_history_across_symlink_and_physical_directory() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let project = fixture.0.join("project");
+        let alias = fixture.0.join("alias");
+        fs::create_dir(&project).unwrap();
+        std::os::unix::fs::symlink(&project, &alias).unwrap();
+        store.record(&shell("make test"), Some(&alias)).unwrap();
+        assert_eq!(
+            store.snapshot(Some(&project)).unwrap().suggestions,
+            ["make test"]
+        );
+        store.record(&shell("make build"), Some(&project)).unwrap();
+        assert_eq!(
+            store.snapshot(Some(&alias)).unwrap().suggestions,
+            ["make build", "make test"]
+        );
+    }
+
+    #[test]
+    fn suggestions_apply_the_recall_limit_within_the_directory() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let local = Some(Path::new("/project"));
+        store.record(&shell("make build"), local).unwrap();
+        store
+            .db
+            .execute(
+                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?1)
+             INSERT INTO history(command,kind,mode,cwd)
+             SELECT 'echo '||n,'shell','single_line','/other' FROM seq",
+                [RECALL_LIMIT],
+            )
+            .unwrap();
+        let snapshot = store.snapshot(local).unwrap();
+        assert_eq!(snapshot.entries.len(), RECALL_LIMIT);
+        assert!(!snapshot.entries.contains(&shell("make build")));
+        assert_eq!(snapshot.suggestions, ["make build"]);
     }
 
     #[test]
@@ -682,14 +754,15 @@ mod tests {
         assert!(b.snapshot(None).unwrap().entries.is_empty());
         a.cancel().unwrap();
         assert_eq!(b.snapshot(None).unwrap().entries, [draft("edited")]);
-        b.record(&draft("other"), None).unwrap();
-        a.record(&shell("one\ntwo"), None).unwrap();
+        let local = Some(Path::new("/project"));
+        b.record(&draft("other"), local).unwrap();
+        a.record(&shell("one\ntwo"), local).unwrap();
         a.record(
             &HistoryEntry {
                 kind: HistoryKind::Agent,
                 ..shell("echo question")
             },
-            None,
+            local,
         )
         .unwrap();
         a.record(
@@ -697,10 +770,10 @@ mod tests {
                 kind: HistoryKind::Special,
                 ..shell("/config")
             },
-            None,
+            local,
         )
         .unwrap();
-        let snapshot = a.snapshot(None).unwrap();
+        let snapshot = a.snapshot(local).unwrap();
         assert_eq!(snapshot.entries.len(), 5);
         assert!(snapshot.suggestions.is_empty());
         assert_eq!(a.argument_commands().unwrap(), ["one\ntwo", "other"]);
@@ -719,7 +792,9 @@ mod tests {
         .unwrap();
         let mut history = super::super::History::open(Some(fixture.0.clone()), None);
         history.remember(shell("ls"));
+        history.suggestions.push("make test".into());
         assert!(!history.refresh(None));
+        assert!(history.suggestions.is_empty());
         assert_eq!(history.argument_commands(), ["pwd"]);
         assert_eq!(history.entries, [shell("pwd"), shell("ls")]);
     }

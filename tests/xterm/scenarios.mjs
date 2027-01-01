@@ -36,7 +36,31 @@ const afterSeq = [...running, ...restoredInput, 'D;0', 'A', 'B'];
 const afterEcho = [...afterSeq, 'C', ...restoredInput, ...restoredInput, 'D;0', 'A', 'B'];
 const afterResize = [...afterEcho, ...restoredInput, ...restoredInput, ...restoredInput];
 
+const previousOutput = Array.from({ length: 50 }, (_, i) => i + 1).join('\n');
+const draft = 'tester theseus-shell> echo RUN';
+const suffix = 'абвгдежз'.repeat(10);
+const suggestionChars = [...new Set(`Ж目录${suffix}終`)];
+const preview = {
+  size: [80, 24], cursorAfter: draft,
+  suggestion: `Ж目录${suffix.slice(0, 45)}\n${suffix.slice(45)}終`,
+  historyExcludes: suggestionChars, normalOnce: [previousOutput],
+};
+const noPreview = { normalExcludes: suggestionChars, normalOnce: [previousOutput] };
+
 export const scenarios = {
+  'inline-suggestion-resize': {
+    preview,
+    narrow: {
+      ...preview, size: [32, 24],
+      // Only one cell remains after Ж. 目 needs two cells on the next row.
+      suggestion: `Ж\n目录${suffix.slice(0, 28)}\n${suffix.slice(28, 60)}\n${suffix.slice(60)}終`,
+    },
+    wide: preview,
+    hidden: { ...noPreview, cursorAfter: draft },
+    restored: preview,
+    submitted: { ...noPreview, screenContains: [draft + '\nRUN\n'], cursorAfter: 'tester theseus-shell> ' },
+    scrolled: { ...noPreview, normalOnce: [previousOutput, draft + '\nRUN\n', 'seq 101 150\n101', '\n150\n'] },
+  },
   'osc133-selection': {
     returned: { normalOnce: [ten], promptOutput: [numbers], osc133: afterSeq, cursorAfter: 'tester theseus-shell> ' },
     next: { normalOnce: [ten, 'echo AFTER\nAFTER'], promptOutput: [numbers, 'AFTER'], osc133: afterEcho, cursorAfter: 'tester theseus-shell> ' },
@@ -164,6 +188,11 @@ export const scenarios = {
       screenContains: ['> echo SEARCH_ONE_EDIT\nSEARCH_ONE_EDIT'],
       normalExcludes: ['Command history', '[shell]', 'Enter: insert'],
     },
+  },
+  'inline-suggestion-cwd': {
+    empty: { cursorAfter: 'tester theseus-shell> echo BUILD_', suggestion: '' },
+    second: { cursorAfter: 'tester theseus-shell> echo BUILD_', suggestion: 'TWO' },
+    first: { cursorAfter: 'tester theseus-shell> echo BUILD_', suggestion: 'ONE' },
   },
   'inline-suggestion': {
     preview: {

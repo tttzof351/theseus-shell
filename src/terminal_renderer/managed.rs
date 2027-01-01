@@ -287,9 +287,10 @@ impl ManagedRenderer {
             )
         });
         let inputs = self.restored_inputs(top, footer_top, footer_start);
+        let tail = wrapped_tail(&footer_layout.logical_lines[footer.cursor.line]);
         apply_diff(
             output,
-            &diff_with_prompt(self.previous.as_ref(), &next, prompt, &inputs),
+            &diff_with_prompt(self.previous.as_ref(), &next, prompt, &inputs, tail),
         )?;
         output.flush()?;
         self.previous = Some(next);
@@ -496,7 +497,14 @@ impl ManagedRenderer {
         let mut next = self.layout.layout(screen, size);
         let absolute_cursor_row = next.cursor.position.row + next.viewport_top;
         let footer_row = self.layout.heights.prefix_sum(footer_start);
-        let pinned = pin_footer || self.view_top.is_some();
+        // A long inline suggestion can extend below the cursor. Reserve
+        // space for the visible continuation even at the bottom margin.
+        let tail = if screen.cursor.line >= footer_start {
+            wrapped_tail(&self.layout.logical_lines[screen.cursor.line])
+        } else {
+            0
+        };
+        let pinned = pin_footer || self.view_top.is_some() || tail > 0;
         let footer_height = if pinned {
             (self.layout.heights.total() - footer_row).min(size.height)
         } else {
@@ -691,13 +699,18 @@ impl ManagedRenderer {
         } else {
             Vec::new()
         };
-        let diff = diff_with_prompt(self.previous.as_ref(), &next, prompt, &inputs);
+        let diff = diff_with_prompt(self.previous.as_ref(), &next, prompt, &inputs, tail);
         apply_diff(output, &diff)?;
         output.flush()?;
         self.previous = Some(next);
         self.last_publication = publication.to_vec();
         Ok(())
     }
+}
+
+fn wrapped_tail(line: &CachedLogicalLayout) -> usize {
+    let cursor = line.cursor.expect("cursor line");
+    line.row_count() - cursor.row - 1
 }
 
 // A pending resize uses a separate layout for the footer. In either layout
@@ -747,9 +760,12 @@ fn publish_semantic_row(
     row: &PhysicalRow,
     input: Option<InputRow>,
 ) -> io::Result<()> {
+    // Publication starts on a cleared viewport. Padding empty cells with
+    // spaces would turn them into text that reflows on a narrower terminal.
+    let end = row_content_end(row).unwrap_or(0);
     let text = match input {
-        Some(input) => input.paint(row, row.cells.len()),
-        None => row_terminal_text(row, 0, row.cells.len()),
+        Some(input) => input.paint(row, end),
+        None => row_terminal_text(row, 0, end),
     };
     // A line feed at the bottom margin appends the top row to scrollback.
     // CSI S drops that row without saving it in xterm.js. Move explicitly
@@ -880,6 +896,33 @@ mod tests {
             assert_eq!(terminal.screen().scrollback(), 1);
             assert_eq!(terminal.screen().contents(), "PUBLISHED_01");
         }
+    }
+
+    #[test]
+    fn wrapped_editor_tail_is_clipped_to_the_viewport_and_never_scrolls() {
+        let mut renderer = ManagedRenderer::default();
+        let mut terminal = vt100::Parser::new(3, 10, 100);
+        let size = TerminalSize::new(10, 3);
+        for text in ["run", "run123456789012345678901234567890", "run"] {
+            let scene = VirtualScreen::with_line("u> ", text, 3);
+            let mut bytes = Vec::new();
+            renderer
+                .render(&mut bytes, &scene, &[], 0, false, size)
+                .unwrap();
+            terminal.process(&bytes);
+            let screen = terminal.screen();
+            assert_eq!(screen.cursor_position(), (0, 6));
+            if text == "run" {
+                assert_eq!(screen.contents(), "u> run");
+            } else {
+                assert_eq!(
+                    screen.rows(0, 10).collect::<Vec<_>>(),
+                    ["u> run1234", "5678901234", "5678901234"]
+                );
+                assert!(screen.row_wrapped(0) && screen.row_wrapped(1));
+            }
+        }
+        assert!(history(&mut terminal).is_empty());
     }
 
     #[test]

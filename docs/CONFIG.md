@@ -225,10 +225,11 @@ previews.
 
 ## Command history and inline suggestions
 
-In the main prompt, type the beginning of a previous shell command to see a
-gray suggestion. Theseus prefers commands used in this directory, then more
-frequent and more recent commands. Matching runs locally. Agent requests,
-multiline drafts and API key fields never supply suggestions.
+In the main prompt, type the beginning of a command to see a gray suggestion.
+Theseus matches only single-line shell commands you ran in the current directory.
+It favors commands you run more often there and breaks ties by recency.
+After `cd`, the suggestions follow the new directory. If nothing matches there,
+the prompt shows only what you typed.
 
 - **→** accepts the entire suffix. **Alt+→** accepts the next word.
 - **Esc** hides the suggestion until you edit the line. **Tab** uses completion.
@@ -249,10 +250,12 @@ case. In multiline `/ask` or `/shell`, only entries of that kind appear.
 
 Tabs share `~/.theseus/persist/persist.sqlite3`. **↑** starts browsing a fresh
 snapshot. **↓** past the newest entry restores your draft and cursor. Repeated
-commands appear once. The database keeps roughly 10,000 entries, and the editor
-uses the latest 1,000 distinct entries for arrow keys and inline suggestions. It stores input, working directory,
-session ID, timing and exit status when available. Command output stays out of
-this database. Secrets typed directly in commands can appear in history.
+commands appear once. The database keeps roughly 10,000 entries. Arrow keys
+browse the latest 1,000 distinct entries across all directories. Inline suggestions
+use the latest 1,000 distinct single-line shell commands in the current directory.
+The database stores input, working directory, session ID, timing and exit status
+when available. Command output stays out of this database. Secrets typed
+directly in commands can appear in history.
 
 Close tabs running an older version before upgrading. On the first shell
 launch, Theseus moves `history.sqlite3` and the OpenRouter, Z.ai and Fireworks

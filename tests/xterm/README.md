@@ -41,6 +41,11 @@ The traces cover the following scenarios.
 - Ctrl+R and `/history` search, cursor restoration, selection and insertion
 - inline history suggestions, gray suffix styling, cursor position, partial
   acceptance, dismissal and execution of accepted text only
+- directory-specific suggestions when switching between two projects with
+  the same directory name and returning to the first
+- long suggestions at the bottom of a full terminal across 80 → 32 → 80 columns,
+  including a wide character at the wrap boundary, no preview in scrollback
+  and a single copy of the preceding command's output
 - path completion through command execution, including escaped spaces, Cyrillic
   menu filtering and cursor placement after emoji and CJK characters
 - two agent subshell calls followed by a user command with the original shell state

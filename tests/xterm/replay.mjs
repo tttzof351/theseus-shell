@@ -62,14 +62,18 @@ function check(terminal, expected, name) {
     }
   }
   if (expected.suggestion !== undefined) {
-    const line = active.getLine(active.baseY + active.cursorY);
-    assert.equal(line.translateToString(true, active.cursorX), expected.suggestion, name);
-    let column = active.cursorX;
-    for (const char of expected.suggestion) {
-      const cell = line.getCell(column);
-      assert.equal(cell.getChars(), char, name);
-      assert.ok(cell.isFgPalette() && cell.getFgColor() === 8, name + ': expected gray suggestion');
-      column += cell.getWidth();
+    const rows = expected.suggestion.split('\n');
+    for (const [offset, text] of rows.entries()) {
+      const line = active.getLine(active.baseY + active.cursorY + offset);
+      let column = offset === 0 ? active.cursorX : 0;
+      assert.ok(line, name + ': missing suggestion row ' + offset);
+      assert.equal(line.translateToString(true, column), text, name + ': suggestion row ' + offset);
+      for (const char of text) {
+        const cell = line.getCell(column);
+        assert.equal(cell.getChars(), char, name);
+        assert.ok(cell.isFgPalette() && cell.getFgColor() === 8, name + ': expected gray suggestion');
+        column += cell.getWidth();
+      }
     }
   }
   for (const marker of expected.cyan ?? []) {

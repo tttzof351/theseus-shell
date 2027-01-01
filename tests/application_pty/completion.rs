@@ -62,6 +62,41 @@ fn shared_history_keeps_both_tabs_and_refreshes_on_first_up() -> io::Result<()> 
 }
 
 #[test]
+fn inline_suggestions_follow_cd_while_history_stays_global() -> io::Result<()> {
+    let home = temp_home()?;
+    // Identical prompt labels must not make two paths share suggestions.
+    let cwd = home.join("one/theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    fs::create_dir_all(home.join("two/theseus-shell"))?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    let trace = xterm::Trace::default();
+    app.write("echo BUILD_ONE")?;
+    run_completed(&mut app, "BUILD_ONE")?;
+    app.write("cd ~/two/theseus-shell\r")?;
+    app.wait_until(|b| draft(b, "") && screen_text(b).contains("> cd ~/two/theseus-shell"))?;
+    app.write("echo BUILD_")?;
+    let empty = app.wait_until(|b| draft(b, "echo BUILD_"))?;
+    trace.checkpoint(empty.len(), "empty");
+    app.write("\x12")?;
+    app.wait_until(|b| screen_text(b).contains("> [shell] echo BUILD_ONE"))?;
+    app.write("\x1b")?;
+    app.wait_until(|b| draft(b, "echo BUILD_"))?;
+    app.write("TWO")?;
+    run_completed(&mut app, "BUILD_TWO")?;
+    app.write("echo BUILD_")?;
+    let second = app.wait_until(|b| draft_with_cursor(b, "echo BUILD_TWO", "echo BUILD_"))?;
+    trace.checkpoint(second.len(), "second");
+    app.write("\x03cd ~/one/theseus-shell\r")?;
+    app.wait_until(|b| draft(b, "") && screen_text(b).contains("> cd ~/one/theseus-shell"))?;
+    app.write("echo BUILD_")?;
+    let first = app.wait_until(|b| draft_with_cursor(b, "echo BUILD_ONE", "echo BUILD_"))?;
+    trace.checkpoint(first.len(), "first");
+    trace.export("inline-suggestion-cwd", &first)?;
+    app.write("\x03")?;
+    app.exit()
+}
+
+#[test]
 fn inline_suggestion_only_executes_accepted_text() -> io::Result<()> {
     let home = temp_home()?;
     let cwd = home.join("theseus-shell");
@@ -97,6 +132,77 @@ fn inline_suggestion_only_executes_accepted_text() -> io::Result<()> {
     let done = run_completed(&mut app, "FIRST 目录 LAST")?;
     trace.checkpoint(done.len(), "done");
     trace.export("inline-suggestion", &done)?;
+    app.exit()
+}
+
+#[test]
+fn long_inline_suggestion_reflows_without_leaking_into_scrollback() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    // Seed a separate terminal so any suggested character in this terminal's
+    // scrollback is a leak, not the original command or its output.
+    let typed = "echo RUN";
+    let suffix = format!("Ж目录{}終", "абвгдежз".repeat(10));
+    let mut seed = ApplicationPty::start_with_home_and_cwd(home.clone(), &cwd)?;
+    seed.keep_home();
+    seed.write(&format!("{typed}{suffix}\r"))?;
+    seed.wait_until(|b| draft(b, "") && screen_text(b).contains('終'))?;
+    seed.exit()?;
+
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    let trace = xterm::Trace::default();
+    app.write("seq 1 50")?;
+    run_completed(&mut app, "50")?;
+    app.write(typed)?;
+    let prefix = format!("tester theseus-shell> {typed}");
+    let expected = format!("{prefix}{suffix}");
+    let mut resizes = Vec::new();
+    let preview = |bytes: &[u8], resizes: &[(usize, u16)], rows: usize| {
+        let mut parser = vt100::Parser::new(SIZE.rows, SIZE.cols, 0);
+        let mut start = 0;
+        for &(offset, cols) in resizes {
+            parser.process(&bytes[start..offset]);
+            parser.screen_mut().set_size(SIZE.rows, cols);
+            start = offset;
+        }
+        parser.process(&bytes[start..]);
+        let screen = parser.screen();
+        let (row, col) = screen.cursor_position();
+        !screen.hide_cursor()
+            && usize::from(col) == prefix.width()
+            && screen
+                .rows(0, screen.size().1)
+                .skip(row.into())
+                .take(rows)
+                .collect::<String>()
+                == expected
+    };
+    let mut frame = app.wait_until(|b| preview(b, &resizes, 2))?;
+    trace.checkpoint(frame.len(), "preview");
+    for (name, cols, rows) in [("narrow", 32, 4), ("wide", 80, 2)] {
+        let offset = frame.len();
+        trace.resize(offset, SIZE.rows, cols);
+        resizes.push((offset, cols));
+        app.master
+            .resize(PtySize { cols, ..SIZE })
+            .map_err(io::Error::other)?;
+        frame = app.wait_until(|b| b.len() > offset && preview(b, &resizes, rows))?;
+        trace.checkpoint(frame.len(), name);
+    }
+    app.write("\x1b")?;
+    let hidden = app.wait_until(|b| draft(b, typed) && !screen_text(b).contains('終'))?;
+    trace.checkpoint(hidden.len(), "hidden");
+    app.write("\x7fN")?;
+    let restored = app.wait_until(|b| preview(b, &resizes, 2))?;
+    trace.checkpoint(restored.len(), "restored");
+    let done = run_completed(&mut app, "RUN")?;
+    assert_eq!(history_entries(&app.home)?.last().unwrap()["text"], typed);
+    trace.checkpoint(done.len(), "submitted");
+    app.write("seq 101 150")?;
+    let scrolled = run_completed(&mut app, "150")?;
+    trace.checkpoint(scrolled.len(), "scrolled");
+    trace.export("inline-suggestion-resize", &scrolled)?;
     app.exit()
 }
 

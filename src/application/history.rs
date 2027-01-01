@@ -127,6 +127,8 @@ impl History {
             suggestions,
         }) = self.access(|store| store.snapshot(cwd))
         else {
+            // A failed refresh after cd must not reuse the previous directory's commands.
+            self.suggestions.clear();
             return false;
         };
         self.entries = entries;
