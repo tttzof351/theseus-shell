@@ -1,236 +1,170 @@
+//! Session ownership and incremental storage. Diagnostics and resumable
+//! conversations have separate retention budgets in the same database.
+mod legacy;
+mod retention;
+mod storage;
+
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{
-    env, fs,
-    io::{self, Write},
+    env, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    thread,
 };
-
-use serde::Serialize;
-use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoggingSettings {
+    pub enabled: bool,
+    pub max_events_size_mb: usize,
+    pub max_events_age_days: usize,
+    pub max_trajectories_size_mb: usize,
+    pub max_trajectories: usize,
+}
+
+impl Default for LoggingSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_events_size_mb: 100,
+            max_events_age_days: 14,
+            max_trajectories_size_mb: 500,
+            max_trajectories: 100,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AppLogger {
-    inner: Arc<LoggerInner>,
+    inner: Option<Arc<Session>>,
 }
 
 #[derive(Debug)]
-struct LoggerInner {
-    log_path: PathBuf,
-    trajectory_path: PathBuf,
-    lock: Mutex<()>,
+struct Session {
+    id: String,
+    settings: LoggingSettings,
+    db: Mutex<Connection>,
+    cleanup: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // The last clone, including agent and MCP workers, has been released.
+        let db = self.db.get_mut().unwrap_or_else(|e| e.into_inner());
+        let _ = db.execute("UPDATE sessions SET owner_pid=NULL WHERE id=?1", [&self.id]);
+        if let Some(cleanup) = self.cleanup.take() {
+            let _ = cleanup.join();
+        }
+    }
 }
 
 impl AppLogger {
     pub fn start_session() -> io::Result<Self> {
-        let logs_dir = default_logs_dir()?;
-        Self::start_session_in(&logs_dir, &session_timestamp())
+        Self::configured(LoggingSettings::default())
     }
 
-    fn start_session_in(logs_dir: &Path, timestamp: &str) -> io::Result<Self> {
-        fs::create_dir_all(logs_dir)?;
-        // Reserve the name atomically, including across Theseus processes.
-        // Reset/compact/model changes may start several sessions in one second.
-        for sequence in 0u64.. {
-            let name = if sequence == 0 {
-                timestamp.to_string()
-            } else {
-                format!("{timestamp}-{sequence:06}")
-            };
-            let log_path = logs_dir.join(format!("{name}_log.jsonl"));
-            let trajectory_path = logs_dir.join(format!("{name}_trajectory.json"));
-            if trajectory_path.try_exists()? {
-                continue;
-            }
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&log_path)
-            {
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-            let logger = Self {
-                inner: Arc::new(LoggerInner {
-                    log_path,
-                    trajectory_path,
-                    lock: Mutex::new(()),
-                }),
-            };
-            logger.event("info", "session_start", json!({}))?;
-            return Ok(logger);
+    pub(crate) fn configured(settings: LoggingSettings) -> io::Result<Self> {
+        Self::start_in(&default_logs_dir()?, settings)
+    }
+
+    pub(crate) fn start_in(dir: &Path, settings: LoggingSettings) -> io::Result<Self> {
+        if !settings.enabled {
+            return Ok(Self { inner: None });
         }
-        Err(io::Error::other("session name space exhausted"))
+        let db = storage::open(dir)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        db.execute(
+            "INSERT INTO sessions(id,started,owner_pid) VALUES (?1,?2,?3)",
+            params![id, stamp(), std::process::id()],
+        )
+        .map_err(io::Error::other)?;
+        let directory = dir.to_owned();
+        let cleanup = thread::Builder::new()
+            .name("log-retention".into())
+            .spawn(move || {
+                let _ = legacy::cleanup(&directory, legacy::other_session);
+                if let Err(error) = retention::run(&directory, settings) {
+                    eprintln!("Log cleanup failed: {error}");
+                }
+            })
+            .ok();
+        let logger = Self {
+            inner: Some(Arc::new(Session {
+                id,
+                settings,
+                db: Mutex::new(db),
+                cleanup,
+            })),
+        };
+        logger.event("info", "session_start", json!({}))?;
+        Ok(logger)
     }
 
-    pub fn log_path(&self) -> &Path {
-        &self.inner.log_path
+    pub(crate) fn next_session(&self) -> io::Result<Self> {
+        match &self.inner {
+            Some(s) => Self::configured(s.settings),
+            None => Ok(self.clone()),
+        }
     }
 
-    pub fn trajectory_path(&self) -> &Path {
-        &self.inner.trajectory_path
+    pub(crate) fn id(&self) -> Option<&str> {
+        self.inner.as_ref().map(|s| s.id.as_str())
     }
 
     pub fn event(&self, level: &str, event: &str, fields: Value) -> io::Result<()> {
-        let _guard = self.lock();
-        let entry = json!({
-            "timestamp": event_timestamp(),
-            "level": level,
-            "event": event,
-            "fields": fields,
-        });
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.inner.log_path)?;
-
-        serde_json::to_writer(&mut file, &entry).map_err(io::Error::other)?;
-        file.write_all(b"\n")
+        let Some(session) = &self.inner else {
+            return Ok(());
+        };
+        let entry = serde_json::to_string(&json!({
+            "timestamp": stamp(), "level": level, "event": event, "fields": fields,
+        }))?;
+        let db = session.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.execute(
+            "INSERT INTO events(session_id,created,entry,bytes) VALUES (?1,unixepoch(),?2,?3)",
+            params![session.id, entry, entry.len()],
+        )
+        .map_err(io::Error::other)?;
+        Ok(())
     }
 
-    pub fn write_trajectory<T: Serialize>(&self, messages: &T) -> io::Result<()> {
-        let _guard = self.lock();
-        let messages = serde_json::to_value(messages).map_err(io::Error::other)?;
-        let snapshot = json!({
-            "timestamp": event_timestamp(),
-            "messages": messages,
-        });
-        let mut file = fs::File::create(&self.inner.trajectory_path)?;
-        serde_json::to_writer_pretty(&mut file, &snapshot).map_err(io::Error::other)?;
-        file.write_all(b"\n")
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.inner
-            .lock
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
+    // A zero offset replaces the snapshot atomically (resume/reset). Normal
+    // tool turns only serialize and insert the newly appended messages.
+    pub(crate) fn append<T: Serialize>(
+        &self,
+        offset: usize,
+        messages: &[T],
+        question: Option<&str>,
+    ) -> io::Result<()> {
+        let Some(session) = &self.inner else {
+            return Ok(());
+        };
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let rows = messages
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut db = session.db.lock().unwrap_or_else(|e| e.into_inner());
+        storage::append(&mut db, &session.id, offset, &rows, question).map_err(io::Error::other)
     }
 }
 
 pub fn default_logs_dir() -> io::Result<PathBuf> {
-    home_dir()
-        .map(|home| home.join(".theseus").join("logs"))
+    env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".theseus/logs"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))
 }
 
-fn home_dir() -> Option<PathBuf> {
-    env::var_os("HOME").map(PathBuf::from)
-}
-
-fn session_timestamp() -> String {
-    let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}-{:02}-{:02}-{:02}",
-        now.year(),
-        now.month() as u8,
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second()
-    )
-}
-
-fn event_timestamp() -> String {
+fn stamp() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
-        .unwrap_or_else(|_| "unknown-time".to_string())
+        .expect("UTC timestamp")
 }
 
+pub(crate) use storage::{export, list, read_messages};
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn sessions_with_the_same_timestamp_reserve_distinct_files_and_preserve_old_trajectories() {
-        let temp = env::temp_dir().join(format!(
-            "theseus-log-reservation-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&temp).unwrap();
-        let timestamp = "2026-09-13-01-02-03";
-        let old = temp.join(format!("{timestamp}_trajectory.json"));
-        fs::write(&old, "existing trajectory without a log").unwrap();
-        let workers = (0..8)
-            .map(|index| {
-                let path = temp.clone();
-                std::thread::spawn(move || {
-                    let logger = AppLogger::start_session_in(&path, timestamp).unwrap();
-                    logger
-                        .write_trajectory(&json!([{"role":"user", "content":index}]))
-                        .unwrap();
-                    (
-                        logger.log_path().to_path_buf(),
-                        logger.trajectory_path().to_path_buf(),
-                        index,
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut paths = std::collections::HashSet::new();
-        for worker in workers {
-            let (log, trajectory, index) = worker.join().unwrap();
-            assert!(paths.insert(log.clone()));
-            let snapshot: Value =
-                serde_json::from_str(&fs::read_to_string(trajectory).unwrap()).unwrap();
-            assert_eq!(snapshot["messages"][0]["content"], index);
-            assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 1);
-        }
-        assert_eq!(
-            fs::read_to_string(old).unwrap(),
-            "existing trajectory without a log"
-        );
-        fs::remove_dir_all(temp).unwrap();
-    }
-
-    #[test]
-    fn session_timestamp_is_file_name_safe() {
-        let timestamp = session_timestamp();
-
-        assert!(!timestamp.contains(':'));
-        assert!(!timestamp.contains("UTC"));
-        assert_eq!(timestamp.len(), "2026-05-30-19-18-27".len());
-    }
-
-    #[test]
-    fn write_trajectory_preserves_image_data_urls_for_resume() {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let temp = env::temp_dir().join(format!("theseus-logging-test-{suffix}"));
-        fs::create_dir_all(&temp).unwrap();
-        let logger = AppLogger {
-            inner: Arc::new(LoggerInner {
-                log_path: temp.join("test_log.jsonl"),
-                trajectory_path: temp.join("test_trajectory.json"),
-                lock: Mutex::new(()),
-            }),
-        };
-        let messages = json!([
-            {
-                "role": "tool",
-                "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": "data:image/jpeg;base64,abc"
-                        }
-                    }
-                ]
-            }
-        ]);
-
-        logger.write_trajectory(&messages).unwrap();
-
-        let text = fs::read_to_string(logger.trajectory_path()).unwrap();
-        assert!(text.contains("data:image/jpeg;base64,abc"));
-        fs::remove_dir_all(temp).unwrap();
-    }
-}
+mod tests;

@@ -27,6 +27,7 @@ use std::{
 pub fn run() {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let result = match parse_cli(&args) {
+        Ok(Cli::ExportLogs) => crate::logging::export(io::stdout().lock()).map(|_| 0),
         Ok(Cli::Version) => {
             println!("theseus {}", commands::VERSION);
             Ok(0)
@@ -58,6 +59,7 @@ pub fn run() {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Cli {
+    ExportLogs,
     Shell(Vec<String>, Option<PathBuf>),
     Headless(String, Option<PathBuf>),
     Version,
@@ -89,6 +91,7 @@ fn parse_cli(mut args: &[String]) -> Result<Cli, String> {
                 args = tail;
             }
             _ if prompt.is_some() => return Err("unexpected argument after the prompt".into()),
+            "--export-logs" if args.len() == 1 && config.is_none() => return Ok(Cli::ExportLogs),
             "-v" | "--version" => return Ok(Cli::Version),
             "-h" | "--help" => return Ok(Cli::Help),
             "-p" | "--p" | "--prompt" => {
@@ -134,6 +137,7 @@ fn print_cli_help() {
         "Theseus shell wrapper (v{})\n\n\
          --config <path>           use an existing JSON or JSONC file\n\
          -p, --p, --prompt <text>  run the agent non-interactively\n\
+         --export-logs             export sessions as JSON to stdout\n\
          -v --version              print the version and exit\n\
          -h --help                 print this help and exit\n\n\
          Example: theseus --config ./ci.jsonc -p 'Review the diff'\n\n\
@@ -388,7 +392,7 @@ fn print_plain_transcript(lines: &[RenderLine], only_unprefixed: bool) -> io::Re
 fn run_headless(prompt: &str, init: ConfigInit) -> io::Result<i32> {
     common::cancellation::install_sigint_handler();
     cleanup_expired_tmp_files_async(init.config.agent_settings.tmp_files_ttl_min);
-    let logger = AppLogger::start_session()?;
+    let logger = AppLogger::configured(init.config.logging_settings)?;
     let worker = crate::agent::worker::AgentWorker::new(init.config, init.path, logger.clone())?;
     // Declared after worker: consumer drops (and cancels) before the worker joins.
     let mut active = worker.start(crate::agent::worker::Operation::Run {

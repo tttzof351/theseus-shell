@@ -17,9 +17,10 @@ const DEFAULT_MCP_TIMEOUT_SECONDS: usize = 60;
 impl AgentConfig {
     pub(super) fn to_jsonc(&self) -> String {
         format!(
-            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"shell_settings\": {},\n  \"skills\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
+            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"logging_settings\": {},\n  \"shell_settings\": {},\n  \"skills\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
             llm_request_settings_jsonc(&self.llm_request_settings),
             agent_settings_jsonc(&self.agent_settings),
+            pretty_json_indented(&json!(self.logging_settings), "  "),
             shell_settings_jsonc(&self.shell_settings),
             pretty_json_indented(&json!(self.skills), "  "),
             pretty_json_indented(&json!(self.web_search), "  "),
@@ -44,6 +45,17 @@ impl AgentConfig {
         })?;
 
         Ok(Self {
+            logging_settings: object
+                .get("logging_settings")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|err| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("logging_settings: {err}"),
+                    )
+                })?
+                .unwrap_or_default(),
             agent_settings: read_agent_settings(object)?,
             shell_settings: read_shell_settings(object)?,
             llm_request_settings: read_llm_request_settings(object)?,
@@ -135,7 +147,7 @@ fn llm_request_settings_jsonc(settings: &LlmRequestSettings) -> String {
 
 fn agent_settings_jsonc(settings: &AgentSettings) -> String {
     format!(
-        "{{\n    \"max_tool_output_bytes\": {},\n    \"max_tool_bash_bytes\": {},\n    \"max_turns\": {},\n    \"max_context_tokens\": {},\n    \"compact_token_overdraft\": {},\n    \"compact_recent_user_messages_max_bytes\": {},\n    \"compact_trim_retry_limit\": {},\n    \"max_resume_traj\": {},\n    \"tmp_files_ttl_min\": {},\n    \"system_prompt\": {},\n    \"compact_prompt\": {},\n    \"build_in_tools\": {},\n    \"image_input\": {}\n  }}",
+        "{{\n    \"max_tool_output_bytes\": {},\n    \"max_tool_bash_bytes\": {},\n    \"max_turns\": {},\n    \"max_context_tokens\": {},\n    \"compact_token_overdraft\": {},\n    \"compact_recent_user_messages_max_bytes\": {},\n    \"compact_trim_retry_limit\": {},\n    \"tmp_files_ttl_min\": {},\n    \"system_prompt\": {},\n    \"compact_prompt\": {},\n    \"build_in_tools\": {},\n    \"image_input\": {}\n  }}",
         settings.max_tool_output_bytes,
         settings.max_tool_bash_bytes,
         settings.max_turns,
@@ -143,7 +155,6 @@ fn agent_settings_jsonc(settings: &AgentSettings) -> String {
         settings.compact_token_overdraft,
         settings.compact_recent_user_messages_max_bytes,
         settings.compact_trim_retry_limit,
-        settings.max_resume_traj,
         settings.tmp_files_ttl_min,
         pretty_json_indented(&json!(settings.system_prompt), "      "),
         pretty_json_indented(&json!(settings.compact_prompt), "      "),
@@ -319,7 +330,6 @@ fn read_agent_settings(object: &Map<String, Value>) -> io::Result<AgentSettings>
         compact_token_overdraft,
         compact_recent_user_messages_max_bytes,
         compact_trim_retry_limit,
-        max_resume_traj: read_usize_field(settings, "max_resume_traj")?,
         tmp_files_ttl_min,
         build_in_tools,
         image_input: read_image_input_settings(settings)?,

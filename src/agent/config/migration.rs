@@ -36,8 +36,59 @@ const ROUTER: &[&str] = &[
 ];
 const PLAN: &[&str] = &["chatgpt_account", "chatgpt_model"];
 
-/// A borrowed result means the file already uses the provider sections.
 pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
+    let (normalized, _) = normalize_sections(text)?;
+    Ok(normalized)
+}
+
+// Only the old provider migration owns the .pre-providers.bak snapshot.
+fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
+    let providers = normalize_providers(text)?;
+    let upgraded_providers = matches!(providers, Cow::Owned(_));
+    if !providers.contains("max_resume_traj") && !providers.contains("\\u") {
+        return Ok((providers, upgraded_providers));
+    }
+    let root = jsonc_parser::cst::CstRootNode::parse(&providers, &jsonc_parse_options())
+        .map_err(|e| invalid(e.to_string()))?;
+    let object = root
+        .object_value()
+        .ok_or_else(|| invalid("Expected config object"))?;
+    let Some(old) = object
+        .object_value("agent_settings")
+        .and_then(|s| s.get("max_resume_traj"))
+    else {
+        return Ok((providers, upgraded_providers));
+    };
+    let limit = old
+        .value()
+        .and_then(|v| v.to_string().parse::<usize>().ok())
+        .ok_or_else(|| invalid("max_resume_traj must be an unsigned integer"))?;
+    if let Some(prop) = object.get("logging_settings") {
+        let section = prop
+            .object_value()
+            .ok_or_else(|| invalid("logging_settings must be an object"))?;
+        if section.get("max_trajectories").is_none() {
+            section.append(
+                "max_trajectories",
+                super::config_input(serde_json::json!(limit)),
+            );
+        }
+    } else {
+        let settings = crate::logging::LoggingSettings {
+            max_trajectories: limit,
+            ..Default::default()
+        };
+        object.insert(
+            1,
+            "logging_settings",
+            super::config_input(serde_json::json!(settings)),
+        );
+    }
+    old.remove();
+    Ok((Cow::Owned(root.to_string()), upgraded_providers))
+}
+
+fn normalize_providers(text: &str) -> io::Result<Cow<'_, str>> {
     let parsed = parse_to_ast(
         text,
         &CollectOptions {
@@ -53,6 +104,11 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
         .and_then(|v| v.as_object())
         .ok_or_else(|| invalid("config root must be an object"))?;
     unique_keys(root, "config")?;
+    for key in ["agent_settings", "logging_settings"] {
+        if let Some(section) = root.get_object(key) {
+            unique_keys(section, key)?;
+        }
+    }
     if let Some(skills) = root.get_object("skills") {
         unique_keys(skills, "skills")?;
     }
@@ -186,11 +242,13 @@ fn migrate_locked(path: &Path) -> io::Result<AgentConfig> {
 }
 
 pub(super) fn prepare<'a>(update: &ConfigUpdate, latest: &'a str) -> io::Result<Cow<'a, str>> {
-    let normalized = normalize(latest)?;
+    let (normalized, upgraded_providers) = normalize_sections(latest)?;
     if let Cow::Owned(migrated) = &normalized {
         AgentConfig::parse_normalized(migrated)?;
-        let backup = update.path().with_added_extension("pre-providers.bak");
-        backup_original(&backup, latest)?;
+        if upgraded_providers {
+            let backup = update.path().with_added_extension("pre-providers.bak");
+            backup_original(&backup, latest)?;
+        }
     }
     Ok(normalized)
 }
@@ -318,9 +376,11 @@ mod tests {
             assert_eq!(migrated.matches(comment).count(), 1);
         }
         assert!(migrated.contains(r#""extension": [1,2]"#));
+        assert_eq!(init.config.logging_settings.max_trajectories, 5);
+        assert!(!migrated.contains("max_resume_traj"));
         assert_eq!(
-            LEGACY.split_once("\"agent_settings\"").unwrap().1,
-            migrated.split_once("\"agent_settings\"").unwrap().1
+            LEGACY.split_once("\"skills\"").unwrap().1,
+            migrated.split_once("\"skills\"").unwrap().1
         );
         assert_eq!(fs::read_to_string(file.backup()).unwrap(), LEGACY);
         assert_eq!(fs::metadata(file.backup()).unwrap().mode() & 0o777, 0o600);

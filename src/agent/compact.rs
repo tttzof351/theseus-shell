@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf};
+use std::io;
 
 use serde_json::json;
 
@@ -18,8 +18,7 @@ pub(crate) struct CompactResult {
     pub after_messages: usize,
     pub compact_trim_retries: usize,
     pub recent_user_messages: usize,
-    pub previous_log_path: Option<PathBuf>,
-    pub previous_trajectory_path: Option<PathBuf>,
+    pub previous_session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +60,11 @@ impl Agent {
         }
 
         let before_messages = self.trajectory.len();
-        let (previous_log_path, previous_trajectory_path) = self.logger_paths();
+        let previous_session = self
+            .logger
+            .as_ref()
+            .and_then(|logger| logger.id())
+            .map(str::to_owned);
         self.log_event(
             "info",
             "agent_compact_start",
@@ -73,8 +76,7 @@ impl Agent {
                 "compact_recent_user_messages_max_bytes": self.compact_recent_user_messages_max_bytes,
                 "compact_trim_retry_limit": self.compact_trim_retry_limit,
                 "compact_context_token_limit": self.compact_context_token_limit(),
-                "log_path": previous_log_path.as_deref(),
-                "trajectory_path": previous_trajectory_path.as_deref(),
+                "session_id": previous_session,
             }),
         );
 
@@ -107,21 +109,8 @@ impl Agent {
             after_messages,
             compact_trim_retries: summary_result.trim_retries,
             recent_user_messages,
-            previous_log_path,
-            previous_trajectory_path,
+            previous_session,
         }))
-    }
-
-    pub(crate) fn logger_paths(&self) -> (Option<PathBuf>, Option<PathBuf>) {
-        self.logger
-            .as_ref()
-            .map(|logger| {
-                (
-                    Some(logger.log_path().to_path_buf()),
-                    Some(logger.trajectory_path().to_path_buf()),
-                )
-            })
-            .unwrap_or((None, None))
     }
 
     fn request_compaction_summary(

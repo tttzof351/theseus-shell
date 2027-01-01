@@ -41,3 +41,30 @@ mod shell_tests;
 fn fixture_child() {
     fixture::run_fixture();
 }
+
+fn seed_trajectory(ui: &UiPty, question: &str, answer: &str) {
+    let logger = crate::logging::AppLogger::start_in(
+        &ui.directory.join(".theseus/logs"),
+        Default::default(),
+    )
+    .unwrap();
+    let messages = [
+        json!({"role":"system","content":"fixture system"}),
+        json!({"role":"user","content":question}),
+        json!({"role":"assistant","content":answer}),
+    ];
+    logger.append(0, &messages, Some(question)).unwrap();
+}
+
+fn logged_events(ui: &UiPty) -> Vec<Value> {
+    let db = rusqlite::Connection::open_with_flags(
+        ui.directory.join(".theseus/logs/logs.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut stmt = db.prepare("SELECT entry FROM events ORDER BY id").unwrap();
+    stmt.query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+        .collect()
+}

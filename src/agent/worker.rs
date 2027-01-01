@@ -36,7 +36,7 @@ pub(crate) enum Operation {
     },
     Compact,
     Mcp,
-    Resume(PathBuf),
+    Resume(String),
     ChatGpt {
         action: super::chatgpt::Action,
         reply: Sender<super::config::model_catalog::ModelCatalog>,
@@ -380,12 +380,9 @@ pub(crate) fn execute(
                 text
             })
         }
-        Operation::Resume(path) => {
-            let count = agent.resume_trajectory_from_path(&path, cancellation)?;
-            Ok(format!(
-                "Resumed session from {} ({count} messages).\n",
-                path.display()
-            ))
+        Operation::Resume(id) => {
+            let count = agent.resume_session(&id, cancellation)?;
+            Ok(format!("Resumed session from {id} ({count} messages).\n"))
         }
         Operation::Compact => match agent.compact_context_cancellable(cancellation)? {
             CompactOutcome::AlreadyMinimal => Ok("Agent context is already minimal.\n".into()),
@@ -393,16 +390,18 @@ pub(crate) fn execute(
                 Ok("LLM Authorization header is empty. Run /config first.\n".into())
             }
             CompactOutcome::Compacted(result) => {
-                let logger = AppLogger::start_session()?;
+                let logger = agent
+                    .logger
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("Missing logger"))?
+                    .next_session()?;
                 agent.set_logger(logger.clone());
                 agent.log_event(
                     "info",
                     "agent_compact_finish",
                     json!({
-                        "previous_log_path": result.previous_log_path,
-                        "previous_trajectory_path": result.previous_trajectory_path,
-                        "new_log_path": logger.log_path(),
-                        "new_trajectory_path": logger.trajectory_path(),
+                        "previous_session":result.previous_session,
+                        "new_session":logger.id(),
                         "messages_before": result.before_messages,
                         "messages_after": result.after_messages,
                         "compact_trim_retries": result.compact_trim_retries,
@@ -410,10 +409,8 @@ pub(crate) fn execute(
                     }),
                 );
                 Ok(format!(
-                    "Agent context compacted: {} -> {} messages. New trajectory: {}.\n",
-                    result.before_messages,
-                    result.after_messages,
-                    logger.trajectory_path().display()
+                    "Agent context compacted: {} -> {} messages.\n",
+                    result.before_messages, result.after_messages,
                 ))
             }
         },

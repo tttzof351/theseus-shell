@@ -137,3 +137,61 @@ fn plain_sse_broken_pipe_cancels_live_tool_output() -> io::Result<()> {
     fs::remove_dir_all(home)?;
     Ok(())
 }
+
+#[test]
+fn sqlite_cleanup_protects_live_process_and_reclaims_it_after_crash() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let exe = env!("CARGO_BIN_EXE_theseus");
+    let mut child = ProcessCommand::new(exe)
+        .env("HOME", &home)
+        .args(["-p", "LIVE_QUESTION"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    server.request()?;
+    let db = rusqlite::Connection::open(home.join(".theseus/logs/logs.sqlite3"))
+        .map_err(io::Error::other)?;
+    db.execute("UPDATE events SET created=1", [])
+        .map_err(io::Error::other)?;
+    let path = home.join(".theseus/config.jsonc");
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["logging_settings"] = json!({"max_events_size_mb":0,"max_trajectories":0});
+    fs::write(&path, serde_json::to_vec(&cfg)?)?;
+    let cleanup = || -> io::Result<()> {
+        let status = ProcessCommand::new(exe)
+            .env("HOME", &home)
+            .arg("/exit")
+            .output()?;
+        assert!(status.status.success(), "{status:?}");
+        Ok(())
+    };
+    let export = || -> io::Result<Vec<Value>> {
+        let output = ProcessCommand::new(exe)
+            .env("HOME", &home)
+            .arg("--export-logs")
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    cleanup()?;
+    let archived = export()?;
+    let alive = archived
+        .iter()
+        .find(|s| !s["messages"].as_array().unwrap().is_empty())
+        .unwrap();
+    assert_eq!(alive["events"][0]["event"], "session_start");
+    assert_eq!(
+        alive["messages"].as_array().unwrap().last().unwrap()["content"],
+        "LIVE_QUESTION"
+    );
+    child.kill()?;
+    child.wait()?;
+    cleanup()?;
+    assert!(
+        export()?
+            .iter()
+            .all(|s| s["id"] != alive["id"] && s["messages"] == json!([]))
+    );
+    drop(db);
+    fs::remove_dir_all(home)
+}

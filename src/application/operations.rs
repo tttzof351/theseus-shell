@@ -244,7 +244,7 @@ impl Application {
     pub(super) fn reset_agent(&mut self) -> io::Result<()> {
         let init = AgentConfig::load_or_create_at(self.config_path.clone())?;
         self.config = init.config;
-        self.logger = AppLogger::start_session()?;
+        self.logger = AppLogger::configured(self.config.logging_settings)?;
         self.apply_configuration("Agent context has been reset.\n".into())?;
         if self.terminal.is_some() {
             self.refresh_skill_preview();

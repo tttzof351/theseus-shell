@@ -144,20 +144,17 @@ impl Drop for CompactServer {
     }
 }
 
-fn trajectories(ui: &UiPty) -> std::collections::BTreeMap<PathBuf, String> {
-    fs::read_dir(ui.directory.join(".theseus/logs"))
+fn trajectories(ui: &UiPty) -> std::collections::BTreeMap<String, String> {
+    let dir = ui.directory.join(".theseus/logs");
+    crate::logging::list(&dir, 100)
         .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .ends_with("_trajectory.json")
-        })
-        .map(|path| {
-            let text = fs::read_to_string(&path).unwrap();
-            (path, text)
+        .into_iter()
+        .map(|(id, _, _)| {
+            let rows = crate::logging::read_messages(&dir, &id, |row| {
+                Ok(serde_json::from_slice::<Value>(row)?)
+            })
+            .unwrap();
+            (id, json!(rows).to_string())
         })
         .collect()
 }
@@ -182,17 +179,7 @@ fn compact_keeps_draft_and_old_context_on_cancel_or_error_and_commits_success_on
         config.save_at(&path).unwrap();
         ui.write("/reset\r");
         ui.wait(|screen| screen.contents().contains("Agent context has been reset"));
-        fs::write(
-            ui.directory
-                .join(".theseus/logs/9999-01-01-00-00-00_trajectory.json"),
-            serde_json::to_vec(&json!({"messages":[
-                {"role":"system","content":"fixture system"},
-                {"role":"user","content":"COMPACT_RESUME_QUESTION"},
-                {"role":"assistant","content":"OLD_ASSISTANT_CONTEXT"}
-            ]}))
-            .unwrap(),
-        )
-        .unwrap();
+        seed_trajectory(&ui, "COMPACT_RESUME_QUESTION", "OLD_ASSISTANT_CONTEXT");
         ui.write("/resume\r");
         ui.wait(|screen| screen.contents().contains("COMPACT_RESUME_QUESTION"));
         ui.write("\r");
@@ -233,7 +220,7 @@ fn compact_keeps_draft_and_old_context_on_cancel_or_error_and_commits_success_on
                 after.get(path),
                 Some(text),
                 "{outcome} overwrote a previous trajectory: {}",
-                path.display()
+                path
             );
         }
         if outcome == "success" {

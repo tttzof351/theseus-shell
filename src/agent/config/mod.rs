@@ -17,6 +17,7 @@ pub(crate) use store::{ConfigUpdate, default_config_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
+    pub logging_settings: crate::logging::LoggingSettings,
     pub agent_settings: AgentSettings,
     pub shell_settings: ShellSettings,
     pub llm_request_settings: LlmRequestSettings,
@@ -78,7 +79,6 @@ pub struct AgentSettings {
     pub compact_token_overdraft: usize,
     pub compact_recent_user_messages_max_bytes: usize,
     pub compact_trim_retry_limit: usize,
-    pub max_resume_traj: usize,
     pub tmp_files_ttl_min: usize,
     pub build_in_tools: Vec<String>,
     pub image_input: ImageInputSettings,
@@ -257,6 +257,7 @@ impl AgentConfig {
         header.insert("Content-Type".to_string(), "application/json".to_string());
 
         Self {
+            logging_settings: Default::default(),
             agent_settings: AgentSettings {
                 max_turns: models::DEFAULT_MAX_AGENT_TURNS,
                 max_tool_output_bytes: models::DEFAULT_MAX_TOOL_OUTPUT_BYTES,
@@ -266,7 +267,6 @@ impl AgentConfig {
                 compact_recent_user_messages_max_bytes:
                     models::DEFAULT_COMPACT_RECENT_USER_MESSAGES_MAX_BYTES,
                 compact_trim_retry_limit: models::DEFAULT_COMPACT_TRIM_RETRY_LIMIT,
-                max_resume_traj: models::DEFAULT_MAX_RESUME_TRAJ,
                 tmp_files_ttl_min: models::DEFAULT_TMP_FILES_TTL_MIN,
                 build_in_tools: super::tools::built_in_tool_names(),
                 image_input: ImageInputSettings::default(),
@@ -576,10 +576,7 @@ mod tests {
             init.config.agent_settings.compact_trim_retry_limit,
             models::DEFAULT_COMPACT_TRIM_RETRY_LIMIT
         );
-        assert_eq!(
-            init.config.agent_settings.max_resume_traj,
-            models::DEFAULT_MAX_RESUME_TRAJ
-        );
+        assert_eq!(init.config.logging_settings.max_trajectories, 100);
         assert_eq!(
             init.config.agent_settings.tmp_files_ttl_min,
             models::DEFAULT_TMP_FILES_TTL_MIN
@@ -672,7 +669,6 @@ mod tests {
                 "\"compact_token_overdraft\"",
                 "\"compact_recent_user_messages_max_bytes\"",
                 "\"compact_trim_retry_limit\"",
-                "\"max_resume_traj\"",
                 "\"tmp_files_ttl_min\"",
                 "\"system_prompt\"",
                 "\"compact_prompt\"",
@@ -800,7 +796,7 @@ mod tests {
             config.agent_settings.compact_trim_retry_limit,
             models::DEFAULT_COMPACT_TRIM_RETRY_LIMIT
         );
-        assert_eq!(config.agent_settings.max_resume_traj, 100);
+        assert_eq!(config.logging_settings.max_trajectories, 100);
         assert_eq!(config.agent_settings.tmp_files_ttl_min, 30);
         assert_eq!(config.agent_settings.build_in_tools, ["read_file", "bash"]);
         assert_eq!(
@@ -1364,6 +1360,10 @@ mod tests {
             env::temp_dir().join(format!("theseus-config-save-{}.jsonc", std::process::id()));
         let _ = fs::remove_file(&path);
         let config = AgentConfig {
+            logging_settings: crate::logging::LoggingSettings {
+                max_trajectories: 24,
+                ..Default::default()
+            },
             agent_settings: AgentSettings {
                 max_turns: 16,
                 max_tool_output_bytes: 8192,
@@ -1372,7 +1372,6 @@ mod tests {
                 compact_token_overdraft: 4096,
                 compact_recent_user_messages_max_bytes: 16 * 1024,
                 compact_trim_retry_limit: 4,
-                max_resume_traj: 24,
                 tmp_files_ttl_min: 60,
                 build_in_tools: vec!["read_file".to_string(), "edit_file".to_string()],
                 image_input: ImageInputSettings {

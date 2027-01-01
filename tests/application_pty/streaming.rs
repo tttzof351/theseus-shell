@@ -23,21 +23,18 @@ mod rendering;
 mod tools;
 
 fn log_events(home: &Path) -> io::Result<Vec<Value>> {
-    let mut events = Vec::new();
-    for file in fs::read_dir(home.join(".theseus/logs"))? {
-        let file = file?;
-        if file.file_name().to_string_lossy().ends_with("_log.jsonl") {
-            let text = fs::read_to_string(file.path())?;
-            // The final line may still be in the middle of the logger's write.
-            events.extend(
-                text.split_inclusive('\n')
-                    .filter(|line| line.ends_with('\n'))
-                    .map(serde_json::from_str)
-                    .collect::<Result<Vec<Value>, _>>()?,
-            );
-        }
-    }
-    Ok(events)
+    let db = rusqlite::Connection::open_with_flags(
+        home.join(".theseus/logs/logs.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(io::Error::other)?;
+    let mut stmt = db
+        .prepare("SELECT entry FROM events ORDER BY id")
+        .map_err(io::Error::other)?;
+    stmt.query_map([], |row| row.get::<_, String>(0))
+        .map_err(io::Error::other)?
+        .map(|row| Ok(serde_json::from_str(&row.map_err(io::Error::other)?)?))
+        .collect()
 }
 
 #[path = "streaming/skills.rs"]

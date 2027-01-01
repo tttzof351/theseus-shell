@@ -95,17 +95,7 @@ fn reset_acknowledges_new_status_and_does_not_auto_submit_the_following_draft() 
     ui.command("finish", "");
     ui.wait(|screen| !screen.contents().contains("Fixture waiting"));
     ui.resize(26, 90);
-    fs::write(
-        ui.directory
-            .join(".theseus/logs/9999-01-01-00-00-00_trajectory.json"),
-        serde_json::to_vec(&json!({"messages":[
-            {"role":"system","content":"fixture system"},
-            {"role":"user","content":"RESUMED_QUESTION"},
-            {"role":"assistant","content":"prior answer"}
-        ]}))
-        .unwrap(),
-    )
-    .unwrap();
+    seed_trajectory(&ui, "RESUMED_QUESTION", "prior answer");
     ui.write("/resume\r");
     ui.wait(|screen| screen.contents().contains("RESUMED_QUESTION"));
     ui.write("\r");
@@ -272,12 +262,7 @@ fn disconnected_output_closes_blocks_cancels_producer_and_waits_for_cleanup() {
         let history = ui.history().join("\n");
         assert_eq!(history.matches("CHANNEL_PREFIX").count(), 1);
         assert!(!history.contains("must not turn protocol failure into success"));
-        let logs = fs::read_dir(ui.directory.join(".theseus/logs"))
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
-            .map(|entry| fs::read_to_string(entry.path()).unwrap())
-            .collect::<String>();
+        let logs = json!(logged_events(&ui)).to_string();
         assert_eq!(logs.matches("backend_output_disconnected").count(), 1);
     }
 }
@@ -292,21 +277,16 @@ fn late_block_event_is_rejected_and_logged_without_its_payload() {
     let rendered = ui.history().join("\n");
     assert_eq!(rendered.matches("ACCEPTED_PREFIX").count(), 1);
     assert!(!rendered.contains("DO_NOT_LOG_OR_RENDER_PAYLOAD"));
-    let mut rejected = Vec::new();
-    for entry in fs::read_dir(ui.directory.join(".theseus/logs")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let text = fs::read_to_string(path).unwrap();
-        assert!(!text.contains("DO_NOT_LOG_OR_RENDER_PAYLOAD"));
-        for line in text.lines() {
-            let event: Value = serde_json::from_str(line).unwrap();
-            if event["event"] == "backend_event_rejected" {
-                rejected.push(event);
-            }
-        }
-    }
+    let events = logged_events(&ui);
+    assert!(
+        !json!(events)
+            .to_string()
+            .contains("DO_NOT_LOG_OR_RENDER_PAYLOAD")
+    );
+    let rejected = events
+        .iter()
+        .filter(|event| event["event"] == "backend_event_rejected")
+        .collect::<Vec<_>>();
     assert_eq!(rejected.len(), 1, "{rejected:?}");
     let fields = &rejected[0]["fields"];
     assert_eq!(fields["kind"], "text_appended");
@@ -528,12 +508,8 @@ fn chatgpt_remote_login_masks_paste_retries_and_cancels_without_history() {
             |row| row.get(0),
         )
         .unwrap();
-    let logs = fs::read_dir(config_dir.join("logs"))
-        .unwrap()
-        .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
-        .map(|entry| fs::read_to_string(entry.path()).unwrap())
-        .collect::<String>();
+    let logs = json!(logged_events(&ui)).to_string();
+    assert!(logs.contains("session_start"));
     for text in [&history, &commands, &logs] {
         assert!(!text.contains("SECRET_"));
         assert!(!text.contains("code_challenge="));

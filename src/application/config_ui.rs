@@ -635,7 +635,7 @@ impl Application {
             active_model(settings).unwrap_or_default()
         );
         if changed {
-            self.logger = AppLogger::start_session()?;
+            self.logger = AppLogger::configured(self.config.logging_settings)?;
             self.apply_configuration(confirmation)?;
         } else {
             self.append_text(&confirmation);

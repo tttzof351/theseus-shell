@@ -1,12 +1,14 @@
 use std::{
     collections::BTreeMap,
-    fs,
     io::{self, BufReader, Read},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Duration,
 };
+#[cfg(test)]
+use std::{fs, path::Path};
 
 use reqwest::Client;
+#[cfg(test)]
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -49,6 +51,7 @@ pub struct Agent {
     pub(super) compact_prompt: String,
     pub(super) client: Result<Client, String>,
     pub(super) trajectory: Vec<TrajectoryMessage>,
+    saved_messages: usize,
     pub(super) latest_request_usage: super::status::LatestRequestUsage,
     pub(super) logger: Option<AppLogger>,
     pub(super) output: Option<EventSink>,
@@ -169,6 +172,7 @@ impl Agent {
             compact_prompt,
             client: super::llm::llm_client(llm_connect_timeout, settings.provider),
             trajectory,
+            saved_messages: 0,
             latest_request_usage: super::status::LatestRequestUsage::default(),
             logger: None,
             output: None,
@@ -181,6 +185,7 @@ impl Agent {
 
     pub fn reset_context(&mut self) {
         self.skills.reset();
+        self.saved_messages = 0;
         self.trajectory = initial_trajectory(self.model_name(), self.system_prompt.clone());
         self.latest_request_usage.set(None);
     }
@@ -205,6 +210,19 @@ impl Agent {
             .saturating_add(self.compact_token_overdraft)
     }
 
+    pub(crate) fn resume_session(
+        &mut self,
+        id: &str,
+        cancellation: &CancellationEvent,
+    ) -> io::Result<usize> {
+        let messages =
+            crate::logging::read_messages(&crate::logging::default_logs_dir()?, id, |row| {
+                read_cancellable::<TrajectoryMessage>(row, cancellation)
+            })?;
+        self.install_snapshot(messages, id, cancellation)
+    }
+
+    #[cfg(test)]
     pub(crate) fn resume_trajectory_from_path(
         &mut self,
         path: &Path,
@@ -216,19 +234,40 @@ impl Agent {
         self.resume_trajectory_from_reader(fs::File::open(path)?, path, cancellation)
     }
 
+    #[cfg(test)]
     fn resume_trajectory_from_reader(
         &mut self,
         reader: impl Read,
         path: &Path,
         cancellation: &CancellationEvent,
     ) -> io::Result<usize> {
-        let messages = read_trajectory(reader, cancellation)?;
+        #[derive(Deserialize)]
+        struct TrajectorySnapshot {
+            messages: Vec<TrajectoryMessage>,
+        }
+        let snapshot: TrajectorySnapshot = read_cancellable(reader, cancellation)?;
+        self.install_snapshot(snapshot.messages, &path.display().to_string(), cancellation)
+    }
+
+    fn install_snapshot(
+        &mut self,
+        messages: Vec<TrajectoryMessage>,
+        source: &str,
+        cancellation: &CancellationEvent,
+    ) -> io::Result<usize> {
+        if messages.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "trajectory has no messages",
+            ));
+        }
         // Commit only a complete, validated snapshot. No file/log/context change
         // occurs during loading, including cancellation at the end of JSON.
         if cancellation.cancel_if_interrupted() {
             return Err(io::ErrorKind::Interrupted.into());
         }
         self.skills.reset();
+        self.saved_messages = 0;
         self.trajectory = messages;
         let latest = self.trajectory.iter().rev().find(|entry| {
             entry
@@ -241,7 +280,7 @@ impl Agent {
             "info",
             "agent_trajectory_resumed",
             serde_json::json!({
-                "path": path,
+                "session_id": source,
                 "messages": self.trajectory.len(),
             }),
         );
@@ -252,19 +291,39 @@ impl Agent {
     pub fn set_logger(&mut self, logger: AppLogger) {
         self.mcp.set_logger(logger.clone());
         self.logger = Some(logger);
+        self.saved_messages = 0;
         self.write_trajectory();
     }
 
     pub fn with_logger(mut self, logger: AppLogger) -> Self {
-        self.mcp.set_logger(logger.clone());
-        self.logger = Some(logger);
-        self.write_trajectory();
+        self.set_logger(logger);
         self
     }
 
-    pub(super) fn write_trajectory(&self) {
-        if let Some(logger) = &self.logger {
-            let _ = logger.write_trajectory(&self.trajectory);
+    pub(super) fn write_trajectory(&mut self) {
+        let Some(logger) = self.logger.as_ref().filter(|logger| logger.id().is_some()) else {
+            return;
+        };
+        let new = &self.trajectory[self.saved_messages..];
+        let question = new
+            .iter()
+            .rev()
+            .filter_map(TrajectoryMessage::message)
+            .filter(|message| message.role == "user")
+            .filter_map(ChatMessage::content_text)
+            .find(|text| {
+                !text.trim().is_empty() && !text.trim_start().starts_with("Last shell command:")
+            });
+        if self.saved_messages == 0 && question.is_none() {
+            return;
+        }
+        match logger.append(self.saved_messages, new, question.as_deref()) {
+            Ok(()) => self.saved_messages = self.trajectory.len(),
+            Err(error) => self.log_event(
+                "error",
+                "trajectory_write_failed",
+                serde_json::json!({"error":error.to_string()}),
+            ),
         }
     }
 
@@ -289,14 +348,10 @@ impl Agent {
     }
 }
 
-fn read_trajectory(
+fn read_cancellable<T: serde::de::DeserializeOwned>(
     reader: impl Read,
     cancellation: &CancellationEvent,
-) -> io::Result<Vec<TrajectoryMessage>> {
-    #[derive(Deserialize)]
-    struct TrajectorySnapshot {
-        messages: Vec<TrajectoryMessage>,
-    }
+) -> io::Result<T> {
     struct CancellableReader<'a, R> {
         inner: R,
         cancellation: &'a CancellationEvent,
@@ -320,18 +375,11 @@ fn read_trajectory(
             cancellation,
         },
     );
-    let snapshot = serde_json::from_reader::<_, TrajectorySnapshot>(reader);
+    let snapshot = serde_json::from_reader(reader);
     if cancellation.cancel_if_interrupted() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let snapshot = snapshot.map_err(io::Error::other)?;
-    if snapshot.messages.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "trajectory has no messages",
-        ));
-    }
-    Ok(snapshot.messages)
+    snapshot.map_err(io::Error::other)
 }
 
 pub(super) fn initial_trajectory(

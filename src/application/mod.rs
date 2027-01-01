@@ -116,7 +116,7 @@ struct Application {
 impl Application {
     fn new(init: crate::agent::ConfigInit) -> io::Result<Self> {
         cleanup_expired_tmp_files_async(init.config.agent_settings.tmp_files_ttl_min);
-        let logger = AppLogger::start_session()?;
+        let logger = AppLogger::configured(init.config.logging_settings)?;
         let agent = crate::agent::worker::AgentWorker::new(
             init.config.clone(),
             init.path.clone(),
