@@ -1,6 +1,7 @@
 //! Session ownership and incremental storage. Diagnostics and resumable
 //! conversations have separate retention budgets in the same database.
 mod legacy;
+mod query;
 mod retention;
 mod storage;
 
@@ -165,6 +166,7 @@ fn stamp() -> String {
         .expect("UTC timestamp")
 }
 
-pub(crate) use storage::{export, list, read_messages};
+pub(crate) use query::{Export, export, summaries};
+pub(crate) use storage::{list, read_messages};
 #[cfg(test)]
 mod tests;

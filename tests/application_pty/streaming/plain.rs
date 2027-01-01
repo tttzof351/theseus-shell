@@ -184,6 +184,23 @@ fn sqlite_cleanup_protects_live_process_and_reclaims_it_after_crash() -> io::Res
         alive["messages"].as_array().unwrap().last().unwrap()["content"],
         "LIVE_QUESTION"
     );
+    let query = |args: &[&str]| -> io::Result<Value> {
+        let output = ProcessCommand::new(exe)
+            .env("HOME", &home)
+            .args(args)
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let listed = query(&["--list-sessions", "--with-trajectory", "--json"])?;
+    assert_eq!(listed[0]["id"], alive["id"]);
+    assert_eq!(listed[0]["first_question"], "LIVE_QUESTION");
+    let short = &listed[0]["id"].as_str().unwrap()[..8];
+    assert_eq!(
+        query(&["--export-trajectory", short])?["messages"],
+        alive["messages"]
+    );
+    assert_eq!(query(&["--export-session", "latest"])?["id"], alive["id"]);
     child.kill()?;
     child.wait()?;
     cleanup()?;

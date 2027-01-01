@@ -84,9 +84,45 @@ without importing them once it detects no other running Theseus process.
 SQLite manages `-wal` and `-shm` alongside the database. Leave these files
 in place while using Theseus.
 
-Export a consistent JSON snapshot of all recorded sessions with
-`theseus --export-logs > sessions.json`. The export can contain commands,
-prompts, tool output and images. Review it before sharing.
+### List and export sessions
+
+```sh
+theseus --list-sessions
+theseus --list-sessions --with-trajectory --limit 10
+theseus --list-sessions --json
+```
+
+Sessions are listed newest first by start time (UTC). The table shows the
+session ID, message and log counts, and a preview of the first question.
+`--with-trajectory` excludes sessions without saved messages before applying
+`--limit`. Message counts include reminders and model configuration records.
+`--json` returns an array with full IDs, `started`, `updated`, `messages`,
+`logs` and `first_question` (up to 512 characters).
+
+Use an ID from the table, a unique UUID prefix or `latest`. The table shows
+eight characters unless that prefix matches multiple sessions, in which case
+it shows the full UUID. Prefixes are checked against all sessions, including
+those hidden by filters. `latest` always selects the most recently updated
+saved trajectory, even for log exports. Use an explicit ID for shell-only
+sessions or to select the same session across multiple commands.
+
+```sh
+theseus --export-trajectory latest > trajectory.json
+theseus --export-logs a8f31c02 > events.json
+theseus --export-session a8f31c02 > session.json
+theseus --export-logs > sessions.json
+```
+
+Each single-session export writes a JSON object with `id`, `started` and
+`timestamp` (last trajectory update). It includes `messages` for a trajectory,
+`events` for logs, or both for a full session. **Without an ID, `--export-logs`
+exports an array of all sessions with both fields.** Review exports before
+sharing them. They can contain commands, prompts, tool output and images.
+
+These commands read the shared database without starting a session or loading
+a config. Each export takes a consistent snapshot, including for active
+sessions. Missing or ambiguous IDs and requests for a missing trajectory
+return exit code 2 with a diagnostic on stderr.
 
 ## Shell context
 

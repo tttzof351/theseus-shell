@@ -1,4 +1,5 @@
 //! CLI dispatch and non-interactive application entry points.
+mod sessions;
 use super::{
     Application, Interaction,
     ansi::{ansi_render_lines, terminal_styled_text},
@@ -18,6 +19,7 @@ use crate::{
     logging::AppLogger,
     terminal_renderer::RenderLine,
 };
+use sessions::SessionCommand;
 use std::{
     env,
     io::{self, BufRead, IsTerminal, Write},
@@ -27,7 +29,7 @@ use std::{
 pub fn run() {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let result = match parse_cli(&args) {
-        Ok(Cli::ExportLogs) => crate::logging::export(io::stdout().lock()).map(|_| 0),
+        Ok(Cli::Sessions(command)) => command.run(io::stdout().lock()).map(|_| 0),
         Ok(Cli::Version) => {
             println!("theseus {}", commands::VERSION);
             Ok(0)
@@ -59,7 +61,7 @@ pub fn run() {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Cli {
-    ExportLogs,
+    Sessions(SessionCommand),
     Shell(Vec<String>, Option<PathBuf>),
     Headless(String, Option<PathBuf>),
     Version,
@@ -91,7 +93,12 @@ fn parse_cli(mut args: &[String]) -> Result<Cli, String> {
                 args = tail;
             }
             _ if prompt.is_some() => return Err("unexpected argument after the prompt".into()),
-            "--export-logs" if args.len() == 1 && config.is_none() => return Ok(Cli::ExportLogs),
+            "--list-sessions" | "--export-logs" | "--export-trajectory" | "--export-session" => {
+                if config.is_some() {
+                    return Err(format!("`{arg}` cannot be combined with --config"));
+                }
+                return SessionCommand::parse(arg, rest).map(Cli::Sessions);
+            }
             "-v" | "--version" => return Ok(Cli::Version),
             "-h" | "--help" => return Ok(Cli::Help),
             "-p" | "--p" | "--prompt" => {
@@ -133,16 +140,57 @@ fn load_config(path: Option<PathBuf>) -> io::Result<ConfigInit> {
 }
 
 fn print_cli_help() {
+    let color = io::stdout().is_terminal()
+        && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && env::var_os("TERM").is_none_or(|term| term != "dumb");
+    let (heading, flag, arg, reset) = if color {
+        ("\x1b[1;32m", "\x1b[1;36m", "\x1b[36m", "\x1b[0m")
+    } else {
+        ("", "", "", "")
+    };
+
     println!(
-        "Theseus shell wrapper (v{})\n\n\
-         --config <path>           use an existing JSON or JSONC file\n\
-         -p, --p, --prompt <text>  run the agent non-interactively\n\
-         --export-logs             export sessions as JSON to stdout\n\
-         -v --version              print the version and exit\n\
-         -h --help                 print this help and exit\n\n\
-         Example: theseus --config ./ci.jsonc -p 'Review the diff'\n\n\
-         Default config: ~/.theseus/config.jsonc\n\
-         Logs: ~/.theseus/logs",
+        "Theseus shell wrapper (v{})
+
+{heading}Usage{reset}
+  {flag}theseus{arg} [--config PATH]{reset}           Start an interactive shell
+  {flag}theseus{arg} [--config PATH] COMMAND{reset}   Run a shell command
+  {flag}theseus{arg} [--config PATH] {flag}-p{arg} TEXT{reset}   Ask the agent once and exit
+
+{heading}Options{reset}
+  {flag}--config{arg} PATH{reset}                     Use an existing JSON or JSONC file
+  {flag}-p, --p, --prompt{arg} TEXT{reset}            Run the agent non-interactively
+  {flag}-h, --help{reset}                        Show this help
+  {flag}-v, --version{reset}                     Show the version
+
+{heading}List sessions{reset}
+  {flag}--list-sessions{reset}                   List sessions, newest first
+  {flag}--with-trajectory{reset}                 Only include sessions with saved messages
+  {flag}--limit{arg} N{reset}                         Show up to N matching sessions
+  {flag}--json{reset}                            Print JSON with full session IDs
+
+{heading}Export JSON to stdout{reset}
+  {flag}--export-trajectory{arg} ID{reset}            Saved messages only
+  {flag}--export-logs{arg} ID{reset}                  Diagnostic events only
+  {flag}--export-session{arg} ID{reset}               Messages and events for one session
+  {flag}--export-logs{reset}                     Messages and events for all sessions
+
+  {arg}ID{reset} can be a full UUID, a unique prefix from the list, or {flag}latest{reset}.
+  {flag}latest{reset} selects the session with the most recently updated trajectory.
+
+{heading}Examples{reset}
+  {flag}theseus --config{reset} ./ci.jsonc {flag}-p{reset} 'Review the staged changes'
+  {flag}theseus --list-sessions --with-trajectory --limit{reset} 10
+  {flag}theseus --list-sessions --json{reset}
+
+  {flag}theseus --export-trajectory{reset} latest > trajectory.json
+  {flag}theseus --export-logs{reset} a8f31c02 > events.json
+  {flag}theseus --export-session{reset} a8f31c02 > session.json
+  {flag}theseus --export-logs{reset} > sessions.json
+
+{heading}Files{reset}
+  Default config                    {arg}~/.theseus/config.jsonc{reset}
+  Shared session database           {arg}~/.theseus/logs/logs.sqlite3{reset}",
         commands::VERSION
     );
 }
@@ -458,6 +506,17 @@ fn run_headless(prompt: &str, init: ConfigInit) -> io::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_flags_after_a_command_or_separator_are_shell_arguments() {
+        let command = ["printf", "--export-session", "latest"].map(String::from);
+        assert_eq!(parse_cli(&command), Ok(Cli::Shell(command.to_vec(), None)));
+        let escaped = ["--", "--list-sessions", "--json"].map(String::from);
+        assert_eq!(
+            parse_cli(&escaped),
+            Ok(Cli::Shell(escaped[1..].to_vec(), None))
+        );
+    }
 
     #[test]
     fn config_can_precede_or_follow_the_prompt() {

@@ -1,14 +1,8 @@
-use super::{default_logs_dir, stamp};
+use super::stamp;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
-use std::{
-    fs,
-    io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
-    time::Duration,
-};
+use std::{fs, io, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
 
-const FILE: &str = "logs.sqlite3";
+pub(super) const FILE: &str = "logs.sqlite3";
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY NOT NULL, started TEXT NOT NULL, owner_pid INTEGER,
@@ -142,67 +136,4 @@ pub(crate) fn read_messages<T>(
         ));
     }
     Ok(messages)
-}
-
-// Stream a consistent read snapshot, including sessions too large to fit in memory.
-pub(crate) fn export(mut out: impl Write) -> io::Result<()> {
-    let dir = default_logs_dir()?;
-    if !dir.join(FILE).try_exists()? {
-        return out.write_all(b"[]\n");
-    }
-    let mut db = connect(&dir, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(io::Error::other)?;
-    let tx = db.transaction().map_err(io::Error::other)?;
-    let mut sessions = tx
-        .prepare("SELECT id,started,updated FROM sessions ORDER BY rowid")
-        .map_err(io::Error::other)?;
-    let mut rows = sessions.query([]).map_err(io::Error::other)?;
-    out.write_all(b"[")?;
-    let mut first = true;
-    while let Some(row) = rows.next().map_err(io::Error::other)? {
-        if !first {
-            out.write_all(b",")?;
-        }
-        first = false;
-        let id: String = row.get(0).map_err(io::Error::other)?;
-        let started: String = row.get(1).map_err(io::Error::other)?;
-        let updated: Option<String> = row.get(2).map_err(io::Error::other)?;
-        write!(
-            out,
-            "{{\"id\":{},\"started\":{},\"timestamp\":{}",
-            serde_json::to_string(&id)?,
-            serde_json::to_string(&started)?,
-            serde_json::to_string(&updated)?
-        )?;
-        for (field, sql) in [
-            (
-                "events",
-                "SELECT entry FROM events WHERE session_id=?1 ORDER BY id",
-            ),
-            (
-                "messages",
-                "SELECT message FROM trajectories WHERE session_id=?1 ORDER BY position",
-            ),
-        ] {
-            write!(out, ",\"{field}\":[")?;
-            let mut stmt = tx.prepare_cached(sql).map_err(io::Error::other)?;
-            let mut values = stmt.query([&id]).map_err(io::Error::other)?;
-            let mut comma = false;
-            while let Some(value) = values.next().map_err(io::Error::other)? {
-                if comma {
-                    out.write_all(b",")?;
-                }
-                out.write_all(
-                    value
-                        .get_ref(0)
-                        .map_err(io::Error::other)?
-                        .as_bytes()
-                        .map_err(io::Error::other)?,
-                )?;
-                comma = true;
-            }
-            out.write_all(b"]")?;
-        }
-        out.write_all(b"}")?;
-    }
-    out.write_all(b"]\n")
 }
