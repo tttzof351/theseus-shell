@@ -28,20 +28,54 @@ impl PersistentShellSession {
         cancellation: &CancellationEvent,
         mut publish: impl FnMut(u8, &[u8]) -> io::Result<()>,
     ) -> io::Result<i32> {
+        let mut statuses = self.run_subshells(&[command], cancellation, |_, stream, bytes| {
+            publish(stream, bytes)
+        })?;
+        Ok(statuses.remove(0))
+    }
+
+    /// One foreground job owns the PTY. Each child has private pipes and a
+    /// separate shell environment, including aliases and unexported variables.
+    pub(crate) fn run_subshells(
+        &mut self,
+        commands: &[&str],
+        cancellation: &CancellationEvent,
+        mut publish: impl FnMut(usize, u8, &[u8]) -> io::Result<()>,
+    ) -> io::Result<Vec<i32>> {
         self.ensure_shell_is_running()?;
         self.resize_to_current_terminal()?;
         let job = JobDirectory::new()?;
-        fs::write(job.0.join("command"), command)?;
-        let mut pipes = [job.pipe("out")?, job.pipe("err")?];
         let dir = job.0.display();
-        // Job control gives the foreground subshell its own process group.
-        // Keep background children in that group and wait for them before
-        // handing the PTY back. Never signal the user's process group.
-        let group = format!(
-            "( export TERM=dumb PAGER=cat GIT_PAGER=cat LESS=FRX; \
-             . {dir}/command; __theseus_rc=$?; wait; exit \"$__theseus_rc\" ) \
-             </dev/null >{dir}/out 2>{dir}/err"
-        );
+        let mut pipes = Vec::new();
+        let mut script = String::new();
+        let mut waits = String::new();
+        for (i, command) in commands.iter().enumerate() {
+            fs::write(job.0.join(format!("command{i}")), command)?;
+            pipes.push(job.pipe(&format!("out{i}"))?);
+            pipes.push(job.pipe(&format!("err{i}"))?);
+            let child = format!(
+                "( export TERM=dumb PAGER=cat GIT_PAGER=cat LESS=FRX; \
+                 . {dir}/command{i}; __theseus_rc=$?; wait; exit \"$__theseus_rc\" ) \
+                 </dev/null >{dir}/out{i} 2>{dir}/err{i}"
+            );
+            if commands.len() == 1 {
+                script = child;
+            } else {
+                script.push_str(&format!("{child} & __theseus_pid_{i}=$!\n"));
+                waits.push_str(&format!(
+                    "__theseus_rc=0; wait \"$__theseus_pid_{i}\" || __theseus_rc=$?\n\
+                     command printf '%s' \"$__theseus_rc\" >{dir}/status{i}\n"
+                ));
+            }
+        }
+        let group = if commands.len() == 1 {
+            script
+        } else {
+            // Disable job control only inside the foreground group. Ctrl+C
+            // then stops every child, without touching the user's shell.
+            fs::write(job.0.join("batch"), format!("{script}{waits}"))?;
+            format!("( set +m; . {dir}/batch ) </dev/null")
+        };
         // A user can disable job control with "set +m". Restore that setting
         // before reporting the status, including on cancellation.
         let wrapper = format!(
@@ -87,7 +121,7 @@ impl PersistentShellSession {
                     Ok(n) => {
                         received = true;
                         if error.is_none()
-                            && let Err(err) = publish(index as u8, &buffer[..n])
+                            && let Err(err) = publish(index / 2, (index % 2) as u8, &buffer[..n])
                         {
                             error = Some(err);
                             cancellation.cancel();
@@ -112,7 +146,15 @@ impl PersistentShellSession {
                 if cancellation.cancel_if_interrupted() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                return Ok(code);
+                if commands.len() == 1 {
+                    return Ok(vec![code]);
+                }
+                return (0..commands.len())
+                    .map(|i| {
+                        let status = fs::read_to_string(job.0.join(format!("status{i}")))?;
+                        status.parse().map_err(io::Error::other)
+                    })
+                    .collect();
             }
 
             // Only protocol traffic and shell diagnostics go through the PTY.

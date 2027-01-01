@@ -961,3 +961,7 @@ fn fireworks_and_litellm_reject_redirects_and_hide_invalid_keys() {
         server.join().unwrap();
     }
 }
+
+#[cfg(unix)]
+#[path = "parallel_tests.rs"]
+mod parallel_tests;

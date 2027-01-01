@@ -40,7 +40,11 @@ impl AgentTool for BashTool {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": { "type": "string", "description": "Command to execute with the system shell." }
+                        "command": { "type": "string", "description": "Command to execute with the system shell." },
+                        "independent": {
+                            "type": "boolean", "default": false,
+                            "description": "Set true on each independent bash call to run them together. Only do this if order does not matter and there are no conflicting changes or dependencies. Omit when unsure."
+                        }
                     },
                     "required": ["command"],
                     "additionalProperties": false
@@ -51,28 +55,25 @@ impl AgentTool for BashTool {
 
     fn execute(&self, arguments: &Value, context: &AgentRunContext) -> io::Result<ToolOutput> {
         let command = string_arg(arguments, "command")?;
-        if let Some(output) = &context.output {
-            output.message(
-                crate::common::events::BlockKind::ToolPreview,
-                &format_bash_command_preview(command, context),
-            )?;
-        } else {
-            terminal_output::with_stdout(|stdout| {
-                write!(stdout, "{}", format_bash_command_preview(command, context))?;
-                stdout.flush()
-            })?;
-        }
-
-        let output = run_agent_shell_command(command, context)?;
-        let truncated = output.command_output.transcript_lossy();
-
-        Ok(ToolOutput::text(format!(
-            "status: {}\nCommand output log: {}\nOutput:\n{}",
-            output.command_output.status_code.unwrap_or(1),
-            output.log_path.display(),
-            truncated
-        )))
+        show_command(command, context)?;
+        run_agent_shell_command(command, context).map(BashCommandOutput::into_tool_output)
     }
+}
+
+fn show_command(command: &str, context: &AgentRunContext) -> io::Result<()> {
+    if let Some(output) = &context.output {
+        output.message(
+            crate::common::events::BlockKind::ToolPreview,
+            &format_bash_command_preview(command, context),
+        )?;
+    } else {
+        terminal_output::with_stdout(|stdout| {
+            write!(stdout, "{}", format_bash_command_preview(command, context))?;
+            stdout.flush()
+        })?;
+    }
+
+    Ok(())
 }
 
 fn format_bash_command_preview(command: &str, context: &AgentRunContext) -> String {
@@ -114,76 +115,190 @@ struct BashCommandOutput {
     log_path: PathBuf,
 }
 
+impl BashCommandOutput {
+    fn into_tool_output(self) -> ToolOutput {
+        ToolOutput::text(format!(
+            "status: {}\nCommand output log: {}\nOutput:\n{}",
+            self.command_output.status_code.unwrap_or(1),
+            self.log_path.display(),
+            self.command_output.transcript_lossy()
+        ))
+    }
+}
+
+struct BashJob<'a> {
+    command: &'a str,
+    execution: Option<crate::common::shell_history::Execution<'a>>,
+    log: Arc<Mutex<BashStreamLog>>,
+    output: Option<EventOutput>,
+}
+
+impl<'a> BashJob<'a> {
+    fn prepare(command: &'a str, context: &'a AgentRunContext, defer: bool) -> io::Result<Self> {
+        if context.cancellation.cancel_if_interrupted() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let (path, file) = create_bash_log_file(context)?;
+        let output = context
+            .output
+            .as_ref()
+            .filter(|_| context.tool_output_lines != Some(0))
+            .map(|sink| {
+                sink.start_block(crate::common::events::BlockKind::ToolOutput)
+                    .map(|block| (sink.clone(), block))
+            })
+            .transpose()?;
+        let log = Arc::new(Mutex::new(BashStreamLog {
+            capture: context.shell_history.as_ref().and_then(|h| h.capture()),
+            file,
+            path,
+            displayed: 0,
+            remaining_lines: context.tool_output_lines,
+            preview_finished: defer || context.tool_output_lines == Some(0),
+        }));
+        Ok(Self {
+            command,
+            log,
+            output,
+            execution: context.shell_history.as_ref().map(|h| h.start_bash()),
+        })
+    }
+
+    fn publish(&self, stream: u8, bytes: &[u8]) -> io::Result<()> {
+        self.log
+            .lock()
+            .map_err(|_| io::Error::other("tool spool poisoned"))?
+            .append(self.output.as_ref(), stream, bytes)
+    }
+
+    fn finish(
+        self,
+        status: io::Result<Option<i32>>,
+        context: &AgentRunContext,
+        defer: bool,
+    ) -> io::Result<BashCommandOutput> {
+        use crate::common::events::Outcome;
+        if let Some((output, block)) = self.output {
+            output.finish_block(block, Outcome::Completed)?;
+        }
+        let status_code = status?;
+        let mut log = self
+            .log
+            .lock()
+            .map_err(|_| io::Error::other("tool spool poisoned"))?;
+        if let Some(execution) = self.execution {
+            let saved = log.capture.take().map(|c| c.finish());
+            if let Err(error) = execution.finish(self.command, status_code, saved.as_ref())
+                && let Some(logger) = &context.logger
+            {
+                let _ = logger.event(
+                    "warn",
+                    "shell_history_write_failed",
+                    json!({"error":error.to_string()}),
+                );
+            }
+        }
+        let log_path = log.path.clone();
+        drop(log);
+        // Library callers without an event sink have no per-command blocks.
+        // Replay bounded previews in request order instead of mixing pipe bytes.
+        if defer {
+            show_command(self.command, context)?;
+            if context.tool_output_lines != Some(0) {
+                let mut bytes = Vec::new();
+                fs::File::open(&log_path)?
+                    .take(MAX_TOOL_PREVIEW_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                let mut lines = context.tool_output_lines;
+                let prefix = super::preview_prefix(
+                    &bytes[..bytes.len().min(MAX_TOOL_PREVIEW_BYTES)],
+                    &mut lines,
+                );
+                terminal_output::with_stdout(|stdout| {
+                    stdout.write_all(prefix)?;
+                    if prefix.len() < bytes.len() {
+                        writeln!(stdout, "…")?;
+                    }
+                    stdout.flush()
+                })?;
+            }
+        }
+        let transcript = read_log_preview(&log_path, context.max_tool_bash_bytes)?.into_bytes();
+        Ok(BashCommandOutput {
+            command_output: CommandOutput::streamed(transcript, status_code),
+            log_path,
+        })
+    }
+}
+
 fn run_agent_shell_command(
     command: &str,
     context: &AgentRunContext,
 ) -> io::Result<BashCommandOutput> {
-    if context.cancellation.cancel_if_interrupted() {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "interrupted by user",
-        ));
-    }
-    let output_block = context
-        .output
-        .as_ref()
-        .filter(|_| context.tool_output_lines != Some(0))
-        .map(|output| output.start_block(crate::common::events::BlockKind::ToolOutput))
-        .transpose()?;
-    let (log_path, log_file) = create_bash_log_file(context)?;
-    let execution = context.shell_history.as_ref().map(|h| h.start_bash());
-    let log = Arc::new(Mutex::new(BashStreamLog {
-        capture: context.shell_history.as_ref().and_then(|h| h.capture()),
-        file: log_file,
-        path: log_path.clone(),
-        displayed: 0,
-        remaining_lines: context.tool_output_lines,
-        preview_finished: context.tool_output_lines == Some(0),
-    }));
-    let event_output = context.output.clone().zip(output_block);
+    let job = BashJob::prepare(command, context, false)?;
     #[cfg(unix)]
-    let status_code = if let Some(session) = &context.shell_session {
-        Some(
-            session
-                .lock()?
-                .run_subshell(command, &context.cancellation, |stream, bytes| {
-                    log.lock()
-                        .map_err(|_| io::Error::other("tool spool poisoned"))?
-                        .append(event_output.as_ref(), stream, bytes)
-                })?,
-        )
-    } else {
-        run_standalone(command, context, &log, &event_output)?
-    };
-    #[cfg(not(unix))]
-    let status_code = run_standalone(command, context, &log, &event_output)?;
+    if let Some(session) = &context.shell_session {
+        let result = session
+            .lock()?
+            .run_subshell(command, &context.cancellation, |stream, bytes| {
+                job.publish(stream, bytes)
+            })
+            .map(Some);
+        return job.finish(result, context, false);
+    }
+    let result = run_standalone(command, context, &job.log, &job.output);
+    job.finish(result, context, false)
+}
 
-    if let Some(execution) = execution {
-        let saved = log
-            .lock()
-            .ok()
-            .and_then(|mut log| log.capture.take())
-            .map(|c| c.finish());
-        if let Err(error) = execution.finish(command, status_code, saved.as_ref())
-            && let Some(logger) = &context.logger
-        {
-            let _ = logger.event(
-                "warn",
-                "shell_history_write_failed",
-                json!({"error":error.to_string()}),
-            );
+pub(super) fn run_parallel(
+    commands: &[&str],
+    context: &AgentRunContext,
+) -> io::Result<Vec<io::Result<ToolOutput>>> {
+    let defer = context.output.is_none();
+    // Reserve command and output blocks in model order before any pipe starts.
+    let jobs = commands
+        .iter()
+        .map(|cmd| {
+            if !defer {
+                show_command(cmd, context)?;
+            }
+            BashJob::prepare(cmd, context, defer)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let statuses = run_jobs(commands, &jobs, context)?;
+    Ok(jobs
+        .into_iter()
+        .zip(statuses)
+        .map(|(job, status)| {
+            job.finish(status, context, defer)
+                .map(BashCommandOutput::into_tool_output)
+        })
+        .collect())
+}
+
+fn run_jobs(
+    commands: &[&str],
+    jobs: &[BashJob<'_>],
+    context: &AgentRunContext,
+) -> io::Result<Vec<io::Result<Option<i32>>>> {
+    #[cfg(unix)]
+    if let Some(session) = &context.shell_session {
+        let statuses = session.lock()?.run_subshells(
+            commands,
+            &context.cancellation,
+            |index, stream, bytes| jobs[index].publish(stream, bytes),
+        )?;
+        return Ok(statuses
+            .into_iter()
+            .map(|status| Ok(Some(status)))
+            .collect());
+    }
+    Ok(super::batch::parallel_map(jobs, |job| {
+        if context.cancellation.cancel_if_interrupted() {
+            return Err(io::ErrorKind::Interrupted.into());
         }
-    }
-    if let Some((output, block)) = event_output {
-        output.finish_block(block, crate::common::events::Outcome::Completed)?;
-    }
-
-    let transcript = read_log_preview(&log_path, context.max_tool_bash_bytes)?.into_bytes();
-
-    Ok(BashCommandOutput {
-        command_output: CommandOutput::streamed(transcript, status_code),
-        log_path,
-    })
+        run_standalone(job.command, context, &job.log, &job.output)
+    }))
 }
 
 type EventOutput = (

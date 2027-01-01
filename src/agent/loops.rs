@@ -4,9 +4,9 @@ use super::{
     Agent,
     completion_output::RunResult,
     core::{AgentRunContext, ensure_trailing_newline},
-    messages::{ChatMessage, ToolCall, TrajectoryMessage},
+    messages::{ChatMessage, TrajectoryMessage},
     reminder::Reminder,
-    tools::{ToolAttachment, ToolOutput, execute_tool_call},
+    tools::{ToolAttachment, ToolOutput, execute_batch},
 };
 use crate::{
     common::{
@@ -127,44 +127,44 @@ impl Agent {
             }
 
             let mut tool_calls = tool_calls.into_iter();
-            while let Some(tool_call) = tool_calls.next() {
-                let mut output = match if context.cancellation.cancel_if_interrupted() {
-                    Err(io::ErrorKind::Interrupted.into())
-                } else {
-                    self.execute_agent_tool_call(&tool_call, &context)
-                } {
-                    Ok(_output) if context.cancellation.cancel_if_interrupted() => {
-                        ToolOutput::text(INTERRUPTED_TOOL_OUTPUT)
-                    }
-                    Ok(output) => output,
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {
-                        ToolOutput::text(INTERRUPTED_TOOL_OUTPUT)
-                    }
-                    Err(err) => return Err(err),
-                };
-                output.text = truncate_utf8_to_bytes(
-                    &output.text,
-                    self.max_tool_output_bytes,
-                    TruncatePosition::Middle,
-                );
-                let interrupted = output.text == INTERRUPTED_TOOL_OUTPUT;
-                let skill_read = output.skill_read.take();
-                self.push_tool_output_message(tool_call.id, output);
-                self.write_trajectory();
-                if !interrupted
-                    && let Some(name) = skill_read
-                    && reported_skills.insert(name.clone())
-                {
-                    // Finish pending tool-call pairs even if the UI cancels during publication.
-                    if let Err(err) = super::skills::notice(
-                        context.output.as_ref(),
-                        &format!("Skill read: {name}"),
-                    ) && err.kind() != io::ErrorKind::Interrupted
+            while !tool_calls.as_slice().is_empty() {
+                let results = execute_batch(self, tool_calls.as_slice(), &context);
+                let mut interrupted = false;
+                for result in results {
+                    let tool_call = tool_calls.next().expect("one result per call");
+                    let mut output = match result {
+                        Ok(mut output) => {
+                            output.text = truncate_utf8_to_bytes(
+                                &output.text,
+                                self.max_tool_output_bytes,
+                                TruncatePosition::Middle,
+                            );
+                            output
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => {
+                            interrupted = true;
+                            ToolOutput::text(INTERRUPTED_TOOL_OUTPUT)
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    let skill_read = output.skill_read.take();
+                    self.push_tool_output_message(tool_call.id, output);
+                    self.write_trajectory();
+                    if !interrupted
+                        && let Some(name) = skill_read
+                        && reported_skills.insert(name.clone())
                     {
-                        return Err(err);
+                        // Finish pending tool-call pairs even if the UI cancels during publication.
+                        if let Err(err) = super::skills::notice(
+                            context.output.as_ref(),
+                            &format!("Skill read: {name}"),
+                        ) && err.kind() != io::ErrorKind::Interrupted
+                        {
+                            return Err(err);
+                        }
                     }
                 }
-                if interrupted {
+                if interrupted || context.cancellation.cancel_if_interrupted() {
                     for pending_tool_call in tool_calls {
                         self.push_tool_output_message(
                             pending_tool_call.id,
@@ -201,18 +201,6 @@ impl Agent {
             "Agent stopped: context tokens limit exceeded ({context_tokens} > {}). Run /compact to summarize agent context or /reset to clear it.\n",
             self.max_context_tokens
         ))
-    }
-
-    fn execute_agent_tool_call(
-        &self,
-        tool_call: &ToolCall,
-        context: &AgentRunContext,
-    ) -> io::Result<ToolOutput> {
-        if let Some(result) = self.mcp.execute_tool_call(tool_call) {
-            return result.map(ToolOutput::text);
-        }
-
-        execute_tool_call(tool_call, &self.build_in_tools, &self.web_search, context)
     }
 
     fn push_tool_output_message(&mut self, tool_call_id: String, output: ToolOutput) {

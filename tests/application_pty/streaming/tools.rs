@@ -643,3 +643,71 @@ fn shell_history_shares_execution_ids_without_polluting_editor_recall() -> io::R
     ui.app.write("\x03")?;
     ui.app.exit()
 }
+
+#[test]
+fn parallel_bash_ctrl_c_stops_the_group_and_preserves_next_prompt() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir(&cwd)?;
+    let mut ui = Ui::start_in(home, server, &cwd)?;
+    ui.app
+        .write("/shell local_var=original; printf 'PARENT_%s\\n' READY\r")?;
+    ui.wait(|s| s.contents().contains("PARENT_READY"))?;
+    ui.app.write("/ask run independent tools\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    let commands = [
+        "printf 'LEFT_%s\\n' \"$local_var\"; exec sleep 30",
+        "printf 'RIGHT_%s\\n' \"$local_var\" >&2; exec sleep 30",
+        "touch must-not-start",
+    ];
+    let calls = commands
+        .into_iter()
+        .enumerate()
+        .map(|(i, command)| {
+            let mut call = tool_delta(command)["tool_calls"][0].take();
+            call["index"] = json!(i);
+            call["id"] = json!(format!("parallel_{i}"));
+            if i < 2 {
+                call["function"]["arguments"] =
+                    json!(json!({"command":command,"independent":true}).to_string());
+            }
+            call
+        })
+        .collect::<Vec<_>>();
+    ui.server
+        .delta(json!({"role":"assistant","tool_calls":calls}))?;
+    ui.server.finish("tool_calls")?;
+    ui.wait(|s| {
+        let text = s.contents();
+        text.contains("LEFT_original") && text.contains("RIGHT_original") && spinner(s).is_some()
+    })?;
+    ui.app.write("\x03")?;
+    ui.wait(|s| s.contents().contains("Agent tool execution interrupted") && spinner(s).is_none())?;
+    ui.app
+        .write("/shell printf 'AFTER_%s\\n' \"$local_var\"\r")?;
+    ui.wait(|s| s.contents().contains("AFTER_original"))?;
+    assert!(!cwd.join("must-not-start").exists());
+    let history = ui.history();
+    for marker in ["LEFT_original", "RIGHT_original", "AFTER_original"] {
+        assert_eq!(history.matches(marker).count(), 1, "{history}");
+    }
+    ui.app.write("/ask continue\r")?;
+    let request = ui.server.request()?;
+    let replies = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|msg| msg["role"] == "tool")
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 3);
+    for (i, reply) in replies.iter().enumerate() {
+        assert_eq!(reply["tool_call_id"], format!("parallel_{i}"));
+        assert!(reply["content"].as_str().unwrap().contains("interrupted"));
+    }
+    ui.server.headers()?;
+    ui.server.content("AFTER_CANCEL_OK")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("AFTER_CANCEL_OK") && spinner(s).is_none())?;
+    ui.app.exit()
+}

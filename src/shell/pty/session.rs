@@ -952,6 +952,39 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn parallel_subshells_inherit_state_overlap_and_keep_streams_separate() {
+        use crate::common::cancellation::CancellationEvent;
+        for shell in available_shells() {
+            let dir = TempTestDir::new();
+            let (mut session, _home) = start_clean_test_session_in_dir(&shell, dir.path());
+            assert_success(
+                &mut session,
+                "local_var=parent; from_rc() { printf %s \"$local_var\"; }",
+                "",
+            );
+            let commands = [
+                "local_var=first; : > one; i=0; while [ ! -f two ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done; test -f two || exit 91; from_rc; printf error >&2; exit 17",
+                ": > two; from_rc; exec printf :second",
+            ];
+            let mut streams = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            let statuses = session
+                .run_subshells(&commands, &CancellationEvent::new(), |i, stream, bytes| {
+                    streams[2 * i + stream as usize].extend_from_slice(bytes);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(statuses, [17, 0], "{shell}");
+            assert_eq!(
+                streams.map(|v| String::from_utf8(v).unwrap()),
+                ["first", "error", "parent:second", ""],
+                "{shell}"
+            );
+            assert_success(&mut session, "from_rc", "parent");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn subshell_cancellation_reaps_the_job_and_preserves_the_parent() {
         use crate::common::cancellation::CancellationEvent;
         for shell in available_shells() {

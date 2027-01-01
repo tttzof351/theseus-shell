@@ -80,16 +80,7 @@ fn execute_tool(
         )));
     };
 
-    if let Some(logger) = &context.logger {
-        let _ = logger.event(
-            "info",
-            "tool_call_start",
-            json!({
-                "name": name,
-                "arguments": arguments,
-            }),
-        );
-    }
+    log_start(name, arguments, context);
     // Only defer the preview for a file advertised in this turn's catalog.
     let skill = if name == "read_file" && !context.skill_paths.is_empty() {
         super::paths::expanded_path_arg_with_home(
@@ -110,6 +101,62 @@ fn execute_tool(
 
     let mut result = tool.execute(arguments, context);
 
+    if let Some(skill) = skill
+        && !context.cancellation.cancel_if_interrupted()
+    {
+        if let Ok(output) = &mut result
+            && output.read_content
+        {
+            output.skill_read = Some(skill.clone());
+        } else {
+            log_tool_call(&**tool, arguments, context)?;
+        }
+    }
+    finish(name, result, context)
+}
+
+fn log_start(name: &str, arguments: &serde_json::Value, context: &AgentRunContext) {
+    if let Some(logger) = &context.logger {
+        let _ = logger.event(
+            "info",
+            "tool_call_start",
+            json!({
+                "name": name,
+                "arguments": arguments,
+            }),
+        );
+    }
+}
+
+pub(super) fn run_bash_batch(
+    args: &[serde_json::Value],
+    context: &AgentRunContext,
+) -> io::Result<Vec<io::Result<ToolOutput>>> {
+    let commands = args
+        .iter()
+        .map(|arg| super::args::string_arg(arg, "command"))
+        .collect::<io::Result<Vec<_>>>()?;
+    for arg in args {
+        log_start("bash", arg, context);
+    }
+    let results = match super::bash::run_parallel(&commands, context) {
+        Ok(results) => results,
+        Err(error) => commands
+            .iter()
+            .map(|_| Err(io::Error::new(error.kind(), error.to_string())))
+            .collect(),
+    };
+    Ok(results
+        .into_iter()
+        .map(|result| finish("bash", result, context))
+        .collect())
+}
+
+fn finish(
+    name: &str,
+    result: io::Result<ToolOutput>,
+    context: &AgentRunContext,
+) -> io::Result<ToolOutput> {
     if context.cancellation.cancel_if_interrupted() {
         if let Some(logger) = &context.logger {
             let _ = logger.event(
@@ -126,15 +173,6 @@ fn execute_tool(
         ));
     }
 
-    if let Some(skill) = skill {
-        if let Ok(output) = &mut result
-            && output.read_content
-        {
-            output.skill_read = Some(skill.clone());
-        } else {
-            log_tool_call(&**tool, arguments, context)?;
-        }
-    }
     let output = match result {
         Ok(output) => {
             if let Some(logger) = &context.logger {

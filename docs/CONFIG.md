@@ -151,6 +151,27 @@ and `/compact` omits it from the summary and recent questions.
 Older sessions still load. Earlier versions of Theseus may be unable to
 resume sessions that contain working directory or shell command reminders.
 
+## Parallel tool calls
+
+Theseus waits for the model's complete response before starting tools. It runs
+up to four adjacent calls at a time in either of these groups.
+
+- Read-only tools (`read_file`, `shell_history`, `web_search`, `web_extract`) can
+  run together automatically.
+- Adjacent `bash` calls can run together when the model passes
+  `"independent": true` on **each** call. This optional tool argument defaults
+  to `false`. Commands share the filesystem, so a mistaken independence
+  declaration can still cause conflicting changes.
+
+Other calls, including `write_file`, `edit_file` and MCP tools, run one at a
+time. Theseus waits for a group to finish before starting the next one.
+An explicit `parallel_tool_calls: false` in the active provider's request body
+also disables local parallel execution.
+
+Each shell command has its own output limit, log and exit status. Results go
+back to the model in request order. Ctrl+C cancels the group and skips pending
+calls. Changes already made to files persist.
+
 ## Tool output
 
 New configs show the first five lines of each agent command or diff. To change

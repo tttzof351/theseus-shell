@@ -10,6 +10,7 @@ use super::{
 
 mod args;
 mod bash;
+mod batch;
 mod diff;
 mod edit_file;
 mod paths;
@@ -18,6 +19,8 @@ mod registry;
 mod shell_history;
 mod web;
 mod write_file;
+
+pub(super) use batch::execute_batch;
 
 const DEFAULT_READ_FILE_START_LINE: usize = 1;
 const DEFAULT_READ_FILE_END_LINE: usize = 200;
@@ -99,15 +102,6 @@ pub(super) fn tool_schemas(
         .iter()
         .map(|tool| tool.schema())
         .collect()
-}
-
-pub(super) fn execute_tool_call(
-    tool_call: &ToolCall,
-    enabled_tools: &[String],
-    web: &WebSearchSettings,
-    context: &AgentRunContext,
-) -> io::Result<ToolOutput> {
-    registry::execute_tool_call(tool_call, enabled_tools, web, context)
 }
 
 pub(super) fn format_tool_call_name(name: &str) -> String {
