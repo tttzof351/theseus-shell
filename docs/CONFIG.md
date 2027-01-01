@@ -50,6 +50,44 @@ Theseus creates the default file on first use. If you explicitly select a
 missing or invalid file, it exits with code 2 and reports the error on stderr.
 It never falls back to the default config. Keep files with credentials out of Git.
 
+## Logs and saved conversations
+
+Theseus stores diagnostics and conversations for `/resume` in
+`~/.theseus/logs/logs.sqlite3`. All tabs and configurations share this database.
+Command history and model caches stay in `~/.theseus/persist/persist.sqlite3`.
+
+```json
+"logging_settings": {
+  "enabled": true,
+  "max_events_size_mb": 100,
+  "max_events_age_days": 14,
+  "max_trajectories_size_mb": 500,
+  "max_trajectories": 100
+}
+```
+
+Each new logging session runs background cleanup using its config. Only
+closed sessions count toward the limits. The oldest events expire by age
+or size. The oldest conversations expire as whole units by count or total
+size. The size limits measure JSON payloads in MiB. Active tabs, SQLite
+overhead and temporary files can take additional space.
+
+Set `enabled` to `false` to stop recording and cleanup for that invocation.
+Existing conversations remain available. A zero size or count keeps no
+closed records of that kind. Theseus saves a conversation after the first
+user question. The old `agent_settings.max_resume_traj` moves to
+`logging_settings.max_trajectories` unless the new value is already set.
+
+**Before upgrading**, copy any old JSONL logs or JSON trajectories you want
+to keep outside the logs directory. Theseus removes its timestamped files
+without importing them once it detects no other running Theseus process.
+SQLite manages `-wal` and `-shm` alongside the database. Leave these files
+in place while using Theseus.
+
+Export a consistent JSON snapshot of all recorded sessions with
+`theseus --export-logs > sessions.json`. The export can contain commands,
+prompts, tool output and images. Review it before sharing.
+
 ## Shell context
 
 In an interactive session, each agent `bash` call runs in a fresh subshell of

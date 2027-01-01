@@ -30,7 +30,7 @@ pub(super) fn connect(dir: &Path, flags: OpenFlags) -> rusqlite::Result<Connecti
     // SQLite's no-follow check on the database itself.
     let path = dir
         .canonicalize()
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+        .map_err(|_| rusqlite::Error::InvalidPath(dir.to_owned()))?
         .join(FILE);
     let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     db.busy_timeout(Duration::from_secs(3))?;
@@ -39,6 +39,8 @@ pub(super) fn connect(dir: &Path, flags: OpenFlags) -> rusqlite::Result<Connecti
 
 pub(super) fn open(dir: &Path) -> io::Result<Connection> {
     fs::create_dir_all(dir)?;
+    // Coordinate schema initialization without opening and closing an extra
+    // descriptor for the database (that can release SQLite's POSIX locks).
     let directory = fs::File::open(dir)?;
     directory.lock()?;
     if !dir.join(FILE).try_exists()? {
@@ -52,7 +54,8 @@ pub(super) fn open(dir: &Path) -> io::Result<Connection> {
     }
     let db = connect(dir, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(io::Error::other)?;
     db.execute_batch(
-        "PRAGMA auto_vacuum=FULL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+        "PRAGMA auto_vacuum=FULL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+         PRAGMA journal_size_limit=4194304;",
     )
     .map_err(io::Error::other)?;
     db.execute_batch(SCHEMA).map_err(io::Error::other)?;

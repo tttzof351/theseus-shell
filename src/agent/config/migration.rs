@@ -43,26 +43,20 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
 
 // Only the old provider migration owns the .pre-providers.bak snapshot.
 fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
-    let providers = normalize_providers(text)?;
+    let (providers, legacy_limit) = normalize_providers(text)?;
     let upgraded_providers = matches!(providers, Cow::Owned(_));
-    if !providers.contains("max_resume_traj") && !providers.contains("\\u") {
+    let Some(limit) = legacy_limit else {
         return Ok((providers, upgraded_providers));
-    }
+    };
     let root = jsonc_parser::cst::CstRootNode::parse(&providers, &jsonc_parse_options())
         .map_err(|e| invalid(e.to_string()))?;
     let object = root
         .object_value()
         .ok_or_else(|| invalid("Expected config object"))?;
-    let Some(old) = object
+    let old = object
         .object_value("agent_settings")
         .and_then(|s| s.get("max_resume_traj"))
-    else {
-        return Ok((providers, upgraded_providers));
-    };
-    let limit = old
-        .value()
-        .and_then(|v| v.to_string().parse::<usize>().ok())
-        .ok_or_else(|| invalid("max_resume_traj must be an unsigned integer"))?;
+        .ok_or_else(|| invalid("Could not move max_resume_traj"))?;
     if let Some(prop) = object.get("logging_settings") {
         let section = prop
             .object_value()
@@ -88,7 +82,7 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     Ok((Cow::Owned(root.to_string()), upgraded_providers))
 }
 
-fn normalize_providers(text: &str) -> io::Result<Cow<'_, str>> {
+fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, Option<usize>)> {
     let parsed = parse_to_ast(
         text,
         &CollectOptions {
@@ -104,6 +98,16 @@ fn normalize_providers(text: &str) -> io::Result<Cow<'_, str>> {
         .and_then(|v| v.as_object())
         .ok_or_else(|| invalid("config root must be an object"))?;
     unique_keys(root, "config")?;
+    let legacy_limit = root
+        .get_object("agent_settings")
+        .and_then(|s| s.get("max_resume_traj"))
+        .map(|p| {
+            p.value
+                .text(text)
+                .parse::<usize>()
+                .map_err(|_| invalid("max_resume_traj must be an unsigned integer"))
+        })
+        .transpose()?;
     for key in ["agent_settings", "logging_settings"] {
         if let Some(section) = root.get_object(key) {
             unique_keys(section, key)?;
@@ -140,7 +144,7 @@ fn normalize_providers(text: &str) -> io::Result<Cow<'_, str>> {
                 .ok_or_else(|| invalid(format!("llm_request_settings.{key} must be an object")))?;
             unique_keys(section, key)?;
         }
-        return Ok(Cow::Borrowed(text));
+        return Ok((Cow::Borrowed(text), legacy_limit));
     }
 
     // Move whole properties including their leading comments. Locate commas by
@@ -219,7 +223,7 @@ fn normalize_providers(text: &str) -> io::Result<Cow<'_, str>> {
         replacement.insert_str(replacement.len() - 1, tail);
     }
     result.replace_range(settings.start()..settings.end(), &replacement);
-    Ok(Cow::Owned(result))
+    Ok((Cow::Owned(result), legacy_limit))
 }
 
 pub(super) fn load(path: &Path) -> io::Result<AgentConfig> {
@@ -439,9 +443,54 @@ mod tests {
     }
 
     #[test]
+    fn logging_migration_preserves_provider_backup_and_explicit_limits() {
+        let current = AgentConfig::default_empty().to_jsonc();
+        let mut value: Value = serde_json::from_str(&current).unwrap();
+        assert_eq!(
+            value["logging_settings"],
+            serde_json::json!({
+                "enabled":true,"max_events_size_mb":100,"max_events_age_days":14,
+                "max_trajectories_size_mb":500,"max_trajectories":100
+            })
+        );
+        assert!(!current.contains("max_resume_traj"));
+        value["agent_settings"]["max_resume_traj"] = 7.into();
+        for (section, expected) in [
+            (None, 7),
+            (Some(serde_json::json!({"max_events_size_mb":2})), 7),
+            (Some(serde_json::json!({"max_trajectories":3})), 3),
+        ] {
+            value.as_object_mut().unwrap().remove("logging_settings");
+            if let Some(section) = section {
+                value["logging_settings"] = section;
+            }
+            let file = File::new(&format!("// keep me\n{value}"));
+            fs::write(file.backup(), "older provider backup").unwrap();
+            let config = load(&file.0).unwrap();
+            assert_eq!(config.logging_settings.max_trajectories, expected);
+            if value["logging_settings"]["max_events_size_mb"] == 2 {
+                assert_eq!(config.logging_settings.max_events_size_mb, 2);
+            }
+            let migrated = fs::read_to_string(&file.0).unwrap();
+            assert!(migrated.starts_with("// keep me") && !migrated.contains("max_resume_traj"));
+            assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+            assert_eq!(
+                fs::read_to_string(file.backup()).unwrap(),
+                "older provider backup"
+            );
+        }
+    }
+
+    #[test]
     fn invalid_or_ambiguous_configs_are_never_rewritten() {
         let new = AgentConfig::default_empty().to_jsonc();
         for text in [
+            LEGACY.replace("\"max_resume_traj\": 5", "\"max_resume_traj\": -1"),
+            new.replace("\"max_trajectories\": 100", "\"max_trajectories\": -1"),
+            new.replace(
+                "\"max_trajectories\": 100",
+                "\"max_trajectories\": 1, \"max_trajectories\": 2",
+            ),
             LEGACY.replace("\"retries\": 7", "\"retries\": -1"),
             LEGACY.replace("\"retries\": 7", "\"retries\": 7, \"retries\": 8"),
             LEGACY.replace("\"retries\": 7", "\"retries\": 7, \"provider\":\"chatgpt\""),

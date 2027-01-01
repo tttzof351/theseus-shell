@@ -92,6 +92,13 @@ impl Agent {
                 "interrupted by user",
             ));
         }
+        // Reserve storage before replacing the context. A failed open must
+        // leave both the previous messages and their append offset intact.
+        let next_logger = self
+            .logger
+            .as_ref()
+            .map(|logger| logger.next_session())
+            .transpose()?;
         self.trajectory = compacted_trajectory(
             self.model_name(),
             self.system_prompt.clone(),
@@ -102,6 +109,9 @@ impl Agent {
         self.trajectory
             .extend(super::skills::latest_manual(&old_trajectory).map(|(_, entry)| entry.clone()));
         self.skills.reset();
+        if let Some(logger) = next_logger {
+            self.set_logger(logger);
+        }
         let after_messages = self.trajectory.len();
 
         Ok(CompactOutcome::Compacted(CompactResult {
