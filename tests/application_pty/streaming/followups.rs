@@ -20,6 +20,62 @@ fn metric(screen: &vt100::Screen, name: &str, expected: &str) -> bool {
 }
 
 #[test]
+fn reset_discards_prior_messages_followups_and_wait_handles() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    ui.app.write("/ask OLD_QUESTION\r")?;
+    let first = ui.server.request()?;
+    ui.server.headers()?;
+    let mut call = tool_delta("");
+    call["tool_calls"][0]["function"]["arguments"] = json!(
+        json!({
+            "command": "exec sleep 60", "background": true, "wait_seconds": 0
+        })
+        .to_string()
+    );
+    ui.server.delta(call)?;
+    ui.server.finish("tool_calls")?;
+    let service = ui.server.request()?;
+    assert!(
+        messages(&service).last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("job_id: ")
+    );
+    assert!(
+        service["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "wait")
+    );
+    ui.server.headers()?;
+    ui.server.content("OLD_PREFIX")?;
+    ui.wait(|s| s.contents().contains("OLD_PREFIX"))?;
+    ui.app.write("/ask OLD_FOLLOWUP\r")?;
+    ui.server.action(Action::ExpectClosed)?;
+    let followup = ui.server.request()?;
+    assert_eq!(
+        messages(&followup).last().unwrap()["content"],
+        "OLD_FOLLOWUP"
+    );
+    reply(&ui, "OLD_REPLY")?;
+    ui.wait(|s| spinner(s).is_none())?;
+
+    ui.app.write("/reset\r")?;
+    ui.wait(|s| s.contents().contains("Agent context has been reset") && spinner(s).is_none())?;
+    ui.app.write("/ask NEW_QUESTION\r")?;
+    let fresh = ui.server.request()?;
+    // Keep normal startup reminders, but no history or jobs from the old agent.
+    let mut expected = messages(&first).to_vec();
+    expected.last_mut().unwrap()["content"] = json!("NEW_QUESTION");
+    assert_eq!(messages(&fresh), expected);
+    assert_eq!(fresh["tools"], first["tools"]);
+    reply(&ui, "NEW_REPLY")?;
+    ui.wait(|s| spinner(s).is_none())?;
+    ui.app.exit()
+}
+
+#[test]
 fn local_commands_during_stream_do_not_interrupt_or_enter_the_conversation() -> io::Result<()> {
     let mut ui = Ui::start()?;
     ui.app.write("/ask FIRST_QUESTION\r")?;

@@ -79,6 +79,24 @@ fn exiting_after_worker_failure_restores_cooked_terminal() {
 }
 
 #[test]
+fn reset_after_cancellation_starts_with_an_empty_followup_queue() {
+    let mut ui = UiPty::start();
+    // The scripted executor leaves follow-ups unread until we cancel it.
+    ui.write("/ask OLD_ONE\r/ask OLD_TWO\r");
+    ui.wait(|s| s.contents().contains("Queued: 2"));
+    ui.write("\x03");
+    ui.wait(|s| s.contents().contains("interrupted") && !s.contents().contains("Queued:"));
+    ui.write("/reset\r");
+    ui.wait(|s| s.contents().contains("Agent context has been reset"));
+
+    ui.write("/ask NEW_QUESTION\r");
+    ui.wait(|s| s.contents().contains("Fixture waiting") && !s.contents().contains("Queued:"));
+    ui.write("/ask NEW_FOLLOWUP\r");
+    ui.wait(|s| s.contents().contains("Queued: 1"));
+    ui.command("finish", "");
+}
+
+#[test]
 fn reset_acknowledges_new_status_and_does_not_auto_submit_the_following_draft() {
     fn message_count(screen: &vt100::Screen) -> Option<usize> {
         screen
