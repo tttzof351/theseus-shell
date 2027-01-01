@@ -9,7 +9,7 @@ use crate::{
 };
 use editor::UnifiedEditor;
 use picker::PickerState;
-use shell_commands::{default_shell_path, shell_prompt};
+use shell_commands::default_shell_path;
 use std::{env, io, path::PathBuf};
 
 use history::{History, HistoryKind, HistoryMode};
@@ -29,6 +29,7 @@ mod event_loop;
 mod external_editor;
 mod history;
 mod interaction;
+mod lookup;
 mod markdown_references;
 mod markdown_source;
 mod operations;
@@ -36,6 +37,7 @@ mod output_document;
 mod picker;
 mod plain;
 mod presentation;
+mod prompt;
 mod resume;
 mod shell_commands;
 mod skills;
@@ -92,6 +94,7 @@ struct Application {
     shell_path: PathBuf,
     shell_env: Vec<(String, String)>,
     working_dir: Option<PathBuf>,
+    prompt: prompt::Prompt,
     shell_commands: crate::shell::command_routing::ShellCommands,
     completions: editor::completion::Service,
     shell_session: Option<SharedShell>,
@@ -130,8 +133,8 @@ impl Application {
             eprintln!("Model cache unavailable: {error}");
         }
         let history = History::open(home, working_dir.as_deref());
-        let prompt = shell_prompt(working_dir.as_deref());
-        let interaction = Interaction::Editor(UnifiedEditor::command(prompt, &history.entries));
+        let prompt = prompt::Prompt::new(working_dir.as_deref());
+        let interaction = Interaction::Editor(UnifiedEditor::command(&history.entries));
         let shell_path = default_shell_path();
         let mut app = Self {
             document: output_document::OutputDocument::default(),
@@ -154,6 +157,7 @@ impl Application {
             shell_path,
             shell_env: vec![("THESEUS_ACTIVE".to_string(), "1".to_string())],
             working_dir,
+            prompt,
             shell_commands: Default::default(),
             completions: Default::default(),
             shell_session: None,

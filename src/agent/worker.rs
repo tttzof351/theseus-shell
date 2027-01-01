@@ -81,6 +81,7 @@ pub(crate) struct ActiveOperation {
     pub output_error: Option<&'static str>,
     pub started: std::time::Instant,
     pub show_progress: bool,
+    pub ran_agent: bool,
 }
 
 impl ActiveOperation {
@@ -227,6 +228,7 @@ impl AgentWorker {
     }
 
     pub(crate) fn start(&self, operation: Operation) -> io::Result<ActiveOperation> {
+        let ran_agent = matches!(operation, Operation::Run { .. });
         let show_progress = !matches!(
             operation,
             Operation::ListSkills { .. } | Operation::ActivateSkill { .. }
@@ -271,6 +273,7 @@ impl AgentWorker {
         }
         Ok(ActiveOperation {
             show_progress,
+            ran_agent,
             id,
             events,
             completion,

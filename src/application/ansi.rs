@@ -334,7 +334,6 @@ pub(super) fn style_interaction_lines(
                         line.styles.map(|style| style.italic = true);
                     }
                 }
-                style_prompt(line);
             }
         }
         Interaction::History(..)
@@ -366,35 +365,6 @@ pub(super) fn style_interaction_lines(
                 }
             }
         }
-    }
-}
-
-pub(super) fn style_prompt(line: &mut RenderLine) {
-    if !line.prefix.ends_with("> ") || line.prefix == input::DEFAULT_MULTILINE_PREFIX {
-        return;
-    }
-    let mut first_word = true;
-    let final_marker = char_len(&line.prefix).saturating_sub(2);
-    for (index, ch) in line.prefix.chars().enumerate() {
-        if ch.is_whitespace() {
-            first_word = false;
-            continue;
-        }
-        if index == final_marker && ch == '>' {
-            continue;
-        }
-        line.prefix_styles.set_range(
-            index..index + 1,
-            CellStyle {
-                foreground: Some(if first_word {
-                    TerminalColor::Cyan
-                } else {
-                    TerminalColor::Magenta
-                }),
-                bold: true,
-                ..CellStyle::default()
-            },
-        );
     }
 }
 

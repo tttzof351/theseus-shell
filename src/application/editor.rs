@@ -2,6 +2,7 @@ use super::{
     ansi::{char_len, is_plain_text_key},
     history::{HistoryEntry, HistoryKind, HistoryMode},
     interaction::is_key_action,
+    prompt::Prompt,
 };
 use crate::{
     agent::config::KeyProvider,
@@ -42,17 +43,9 @@ pub(super) enum EditorMode {
     ApiKey(ApiKeyKind),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SubmissionKind {
-    Command,
-    Ask,
-    Shell,
-    ApiKey(ApiKeyKind),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct EditorSubmission {
-    pub(super) kind: SubmissionKind,
+    pub(super) kind: EditorMode,
     pub(super) text: String,
 }
 
@@ -71,8 +64,6 @@ pub(super) enum EditorOutcome {
 pub(super) struct UnifiedEditor {
     pub(super) mode: EditorMode,
     pub(super) buffer: EditorBuffer,
-    pub(super) prompt: String,
-    pub(super) continuation_prompt: String,
     pub(super) history: Vec<HistoryEntry>,
     pub(super) history_indices: Vec<usize>,
     pub(super) history_position: Option<usize>,
@@ -98,12 +89,12 @@ impl EditorMode {
 }
 
 impl UnifiedEditor {
-    pub(super) fn command(prompt: String, history: &[HistoryEntry]) -> Self {
-        Self::new(EditorMode::Command, prompt, "· ", history)
+    pub(super) fn command(history: &[HistoryEntry]) -> Self {
+        Self::new(EditorMode::Command, history)
     }
 
     pub(super) fn ask(initial: Option<String>, history: &[HistoryEntry]) -> Self {
-        let mut editor = Self::new(EditorMode::Ask, "· ".to_string(), "· ", history);
+        let mut editor = Self::new(EditorMode::Ask, history);
         if let Some(initial) = initial {
             editor.buffer.replace_with(&initial);
         }
@@ -111,7 +102,7 @@ impl UnifiedEditor {
     }
 
     pub(super) fn shell(initial: Option<String>, history: &[HistoryEntry]) -> Self {
-        let mut editor = Self::new(EditorMode::Shell, "· ".to_string(), "· ", history);
+        let mut editor = Self::new(EditorMode::Shell, history);
         if let Some(initial) = initial {
             editor.buffer.replace_with(&initial);
         }
@@ -119,20 +110,13 @@ impl UnifiedEditor {
     }
 
     pub(super) fn api_key(kind: ApiKeyKind) -> Self {
-        Self::new(EditorMode::ApiKey(kind), kind.prompt().into(), "", &[])
+        Self::new(EditorMode::ApiKey(kind), &[])
     }
 
-    pub(super) fn new(
-        mode: EditorMode,
-        prompt: String,
-        continuation_prompt: &str,
-        history: &[HistoryEntry],
-    ) -> Self {
+    fn new(mode: EditorMode, history: &[HistoryEntry]) -> Self {
         let mut editor = Self {
             mode,
             buffer: EditorBuffer::new(),
-            prompt,
-            continuation_prompt: continuation_prompt.to_string(),
             history: vec![],
             history_indices: vec![],
             suggestion_hidden: false,
@@ -159,7 +143,7 @@ impl UnifiedEditor {
             .collect();
     }
 
-    pub(super) fn render_lines(&self) -> (Vec<RenderLine>, VirtualCursor) {
+    pub(super) fn render_lines(&self, prompt: &Prompt) -> (Vec<RenderLine>, VirtualCursor) {
         if self.mode == EditorMode::Command
             && self.history_is_browsing()
             && matches!(
@@ -184,15 +168,12 @@ impl UnifiedEditor {
                 ),
                 _ => unreachable!(),
             };
-            let mut lines = vec![
-                RenderLine::new(self.prompt.clone(), command),
-                RenderLine::plain(hint),
-            ];
+            let mut lines = vec![prompt.line(self.mode, 0, command), RenderLine::plain(hint)];
             lines.extend(
                 self.buffer
                     .lines
                     .iter()
-                    .map(|text| RenderLine::new(self.continuation_prompt.clone(), text.clone())),
+                    .map(|text| prompt.line(self.mode, 1, text)),
             );
             return (
                 lines,
@@ -208,19 +189,7 @@ impl UnifiedEditor {
             .lines
             .iter()
             .enumerate()
-            .map(|(index, text)| {
-                let prefix = if index == 0 {
-                    self.prompt.clone()
-                } else {
-                    self.continuation_prompt.clone()
-                };
-                let text = if matches!(self.mode, EditorMode::ApiKey(_)) {
-                    "*".repeat(char_len(text))
-                } else {
-                    text.clone()
-                };
-                RenderLine::new(prefix, text)
-            })
+            .map(|(index, text)| prompt.line(self.mode, index, text))
             .collect();
         (lines, self.buffer.cursor)
     }
@@ -243,8 +212,7 @@ impl UnifiedEditor {
         if key.code == KeyCode::Char('d') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return match self.mode {
                 EditorMode::Command if self.buffer.is_empty() => EditorOutcome::Exit,
-                EditorMode::Ask => self.submit(SubmissionKind::Ask),
-                EditorMode::Shell => self.submit(SubmissionKind::Shell),
+                EditorMode::Ask | EditorMode::Shell => self.submit(),
                 EditorMode::ApiKey(_) if self.buffer.is_empty() => EditorOutcome::Cancel,
                 _ => EditorOutcome::Unchanged,
             };
@@ -408,7 +376,7 @@ impl UnifiedEditor {
                     self.split_line();
                     EditorOutcome::Changed
                 } else {
-                    self.submit(SubmissionKind::Command)
+                    self.submit()
                 }
             }
             EditorMode::Ask | EditorMode::Shell => {
@@ -416,18 +384,13 @@ impl UnifiedEditor {
                     && self.buffer.cursor.line + 1 == self.buffer.lines.len()
                 {
                     self.buffer.remove_current_line();
-                    let kind = if self.mode == EditorMode::Ask {
-                        SubmissionKind::Ask
-                    } else {
-                        SubmissionKind::Shell
-                    };
-                    self.submit(kind)
+                    self.submit()
                 } else {
                     self.split_line();
                     EditorOutcome::Changed
                 }
             }
-            EditorMode::ApiKey(kind) => self.submit(SubmissionKind::ApiKey(kind)),
+            EditorMode::ApiKey(_) => self.submit(),
         }
     }
 
@@ -477,14 +440,14 @@ impl UnifiedEditor {
             }
             self.buffer.cursor.line = self.buffer.lines.len() - 1;
             self.buffer.cursor.char_offset = char_len(self.buffer.current_line());
-            return self.submit(SubmissionKind::Command);
+            return self.submit();
         }
         EditorOutcome::Changed
     }
 
-    pub(super) fn submit(&self, kind: SubmissionKind) -> EditorOutcome {
+    fn submit(&self) -> EditorOutcome {
         EditorOutcome::Submit(EditorSubmission {
-            kind,
+            kind: self.mode,
             text: self.buffer.text(),
         })
     }
@@ -579,7 +542,7 @@ mod tests {
             kind: HistoryKind::Shell,
             mode: HistoryMode::SingleLine,
         }];
-        let mut editor = UnifiedEditor::command("user> ".to_string(), &history);
+        let mut editor = UnifiedEditor::command(&history);
         editor.buffer.replace_with("draft");
 
         editor.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
@@ -596,7 +559,7 @@ mod tests {
             kind: HistoryKind::Shell,
             mode: HistoryMode::SingleLine,
         }];
-        let mut editor = UnifiedEditor::command("user> ".to_string(), &history);
+        let mut editor = UnifiedEditor::command(&history);
         editor.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
 
         editor.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
@@ -612,7 +575,7 @@ mod tests {
             kind: HistoryKind::Shell,
             mode: HistoryMode::MultiLineShell,
         }];
-        let mut editor = UnifiedEditor::command("user> ".to_string(), &history);
+        let mut editor = UnifiedEditor::command(&history);
         editor.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
 
         assert_eq!(
@@ -628,12 +591,13 @@ mod tests {
             kind: HistoryKind::Agent,
             mode: HistoryMode::MultiLineAsk,
         }];
-        let mut editor = UnifiedEditor::command("user> ".to_string(), &history);
+        let mut editor = UnifiedEditor::command(&history);
         editor.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
 
-        let (lines, cursor) = editor.render_lines();
+        let prompt = Prompt::new(Some(std::path::Path::new("demo")));
+        let (lines, cursor) = editor.render_lines(&prompt);
 
-        assert_eq!(lines[0].prefix, "user> ");
+        assert!(lines[0].prefix.ends_with(" demo> "));
         assert_eq!(lines[0].text, "/ask");
         assert!(lines[1].text.contains(input::MULTILINE_SUBMIT_COMMAND));
         assert_eq!(lines[2].prefix, input::DEFAULT_COMMAND_CONTINUATION_PROMPT);
@@ -649,7 +613,7 @@ mod tests {
             kind: HistoryKind::Shell,
             mode: HistoryMode::MultiLineShell,
         }];
-        let mut editor = UnifiedEditor::command("user> ".to_string(), &history);
+        let mut editor = UnifiedEditor::command(&history);
         editor.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
 
         assert_eq!(
@@ -685,13 +649,13 @@ mod tests {
     fn api_key_editor_masks_rendered_text_but_submits_original() {
         let mut editor = UnifiedEditor::api_key(ApiKeyKind::OpenRouter);
         editor.buffer.replace_with("secret");
-        let (lines, _) = editor.render_lines();
+        let (lines, _) = editor.render_lines(&Prompt::new(None));
 
         assert_eq!(lines[0].text, "******");
         assert_eq!(
             editor.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             EditorOutcome::Submit(EditorSubmission {
-                kind: SubmissionKind::ApiKey(ApiKeyKind::OpenRouter),
+                kind: EditorMode::ApiKey(ApiKeyKind::OpenRouter),
                 text: "secret".to_string(),
             })
         );
@@ -715,7 +679,7 @@ mod tests {
         assert_eq!(
             editor.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
             EditorOutcome::Submit(EditorSubmission {
-                kind: SubmissionKind::Shell,
+                kind: EditorMode::Shell,
                 text: "echo one\necho two".to_string(),
             })
         );

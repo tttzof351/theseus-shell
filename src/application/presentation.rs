@@ -2,16 +2,15 @@
 use super::{
     Application, Interaction, PendingSubmission,
     ansi::{
-        ansi_render_lines, char_len, render_markdown, style_interaction_lines, style_prompt,
-        style_shell_lines, terminal_label,
+        ansi_render_lines, char_len, render_markdown, style_interaction_lines, style_shell_lines,
+        terminal_label,
     },
     document_layout,
-    editor::{EditorSubmission, SubmissionKind},
-    shell_commands::shell_prompt,
+    editor::{EditorMode, EditorSubmission},
     state::ExecutionState,
 };
 use crate::{
-    common, input,
+    common,
     terminal_renderer::{RenderLine, TerminalSize, VirtualCursor, VirtualScreen},
 };
 use std::io;
@@ -61,7 +60,7 @@ impl Application {
         let (mut active_lines, cursor, cursor_visible) = match &mut self.interaction {
             Interaction::ChatGptLogin(prompt) => prompt.render(terminal_size),
             Interaction::Editor(editor) => {
-                let (lines, cursor) = editor.render_lines();
+                let (lines, cursor) = editor.render_lines(&self.prompt);
                 (lines, cursor, !editor.history_is_browsing())
             }
             Interaction::Skills(picker, _) => {
@@ -139,46 +138,18 @@ impl Application {
     }
 
     pub(super) fn commit_submission(&mut self, submission: &EditorSubmission) {
-        let (prompt, continuation) = match submission.kind {
-            SubmissionKind::Command => (
-                shell_prompt(self.working_dir.as_deref()),
-                input::DEFAULT_COMMAND_CONTINUATION_PROMPT.to_string(),
-            ),
-            SubmissionKind::Ask | SubmissionKind::Shell => (
-                input::DEFAULT_MULTILINE_PREFIX.to_string(),
-                input::DEFAULT_MULTILINE_PREFIX.to_string(),
-            ),
-            SubmissionKind::ApiKey(kind) => (kind.prompt().into(), String::new()),
-        };
-        let mut committed = Vec::new();
-        for (index, line) in submission.text.split('\n').enumerate() {
-            let shown = if matches!(submission.kind, SubmissionKind::ApiKey(_)) {
-                "*".repeat(char_len(line))
-            } else {
-                line.to_string()
-            };
-            let render_line = RenderLine::new(
-                if index == 0 {
-                    prompt.clone()
-                } else {
-                    continuation.clone()
-                },
-                shown,
-            );
-            committed.push(render_line);
-        }
-        if matches!(
-            submission.kind,
-            SubmissionKind::Command | SubmissionKind::Shell
-        ) {
+        let mut committed: Vec<_> = submission
+            .text
+            .split('\n')
+            .enumerate()
+            .map(|(index, text)| self.prompt.line(submission.kind, index, text))
+            .collect();
+        if matches!(submission.kind, EditorMode::Command | EditorMode::Shell) {
             style_shell_lines(
                 &mut committed,
                 &submission.text,
                 &self.config.shell_settings.shell_highlight,
             );
-        }
-        for line in &mut committed {
-            style_prompt(line);
         }
         self.document.append_lines(committed.clone());
         self.pending_submissions.push(PendingSubmission {

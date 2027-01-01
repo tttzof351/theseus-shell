@@ -619,7 +619,21 @@ impl LayoutBuilder {
     pub fn write_prompt(&mut self, prompt: &str, styles: &CellStyles) {
         // Keep at least one physical cell available for the input cursor when
         // the terminal is narrower than the prompt.
-        let prompt_limit = self.width.saturating_sub(1);
+        let mut prompt_limit = self.width.saturating_sub(1);
+        // A cropped shell prompt must still separate the prefix from the draft.
+        let suffix = if prompt.ends_with("> ")
+            && prompt.chars().map(display_width).sum::<usize>() > prompt_limit
+        {
+            match prompt_limit {
+                0 => "",
+                1 => ">",
+                2 => "> ",
+                _ => "…> ",
+            }
+        } else {
+            ""
+        };
+        prompt_limit -= suffix.chars().count();
         for (char_offset, ch) in prompt.chars().enumerate() {
             let width = display_width(ch);
             if width == 0 {
@@ -634,6 +648,9 @@ impl LayoutBuilder {
                 width,
                 styles.get(char_offset).copied().unwrap_or_default(),
             );
+        }
+        for ch in suffix.chars() {
+            self.put_glyph(ch, 1, CellStyle::default());
         }
     }
 

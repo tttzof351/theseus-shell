@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn only_suggest_at_end_of_single_line_command() {
         let candidates = vec!["echo привет".to_owned(), "/ask secret".to_owned()];
-        let mut cmd = UnifiedEditor::command(String::new(), &[]);
+        let mut cmd = UnifiedEditor::command(&[]);
         for text in ["", "echo привет", "/ask", "echo\n", "echo\nпривет"] {
             cmd.buffer.replace_with(text);
             assert_eq!(cmd.suggestion(&candidates), None);

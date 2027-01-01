@@ -18,7 +18,8 @@ use crossterm::{
 use std::{
     env,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
+    time::Instant,
 };
 
 const MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES: usize = 32 * 1024;
@@ -92,6 +93,7 @@ impl Application {
             .as_ref()
             .expect("shell initialized")
             .lock()?;
+        let started = Instant::now();
         let output = match lease.as_mut() {
             Some(lease) => session.run_command_with_terminal(
                 command,
@@ -100,6 +102,7 @@ impl Application {
             )?,
             None => session.run_command(command)?,
         };
+        let elapsed = started.elapsed();
         self.history.finish(output.status_code);
         self.last_output_streamed = output.streamed;
         self.last_command_status = output.status_code.unwrap_or(1);
@@ -112,6 +115,10 @@ impl Application {
         }
         self.shell_commands = session.commands.clone();
         drop(session);
+        if self.terminal.is_some() {
+            self.prompt.last_command = Some((output.status_code, elapsed));
+            self.refresh_prompt();
+        }
         let text = output.transcript_lossy();
         let primary = primary_screen_output(&text);
         let display = lease.as_ref().map(|lease| lease.display());
@@ -167,17 +174,4 @@ pub(super) fn default_shell_path() -> PathBuf {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("cmd.exe"))
     }
-}
-
-pub(super) fn shell_prompt(working_dir: Option<&Path>) -> String {
-    let user = env::var("USER")
-        .or_else(|_| env::var("USERNAME"))
-        .ok()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "user".to_string());
-    let directory = working_dir
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or("theseus");
-    format!("{user} {directory}> ")
 }

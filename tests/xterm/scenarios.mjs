@@ -12,6 +12,17 @@ const tablePreview = i => ({
 const skillNotices = ['◆ Skills available: review, release', '◆ Skill activated: release', '◆ Skill read: review'];
 
 export const scenarios = {
+  'configured-prompt': {
+    clean: { cursorAfter: 'tester repo git:(main)> ', bold: ['git:(main)'] },
+    failed: { cursorAfter: 'tester repo git:(main) [✗ 1]> ' },
+    dirty: {
+      cursorAfter: 'tester repo git:(main*) [✗ 1]> ',
+      normalOnce: ['git:(main) [✗ 1]> /ask write file', 'git:(main) [✗ 1]> touch new_file'],
+      bold: ['git:(main*)', '[✗ 1]'],
+    },
+    narrow: { size: [28, 24], screenContains: ['tester repo git:(main*) …> e\ncho hi'], cursorAfter: 'cho hi' },
+    final: { cursorAfter: 'tester theseus-shell> ' },
+  },
   'external-editor': {
     opened: { alternate: true, screenContains: ['echo ORIGINAL'] },
     edited: {

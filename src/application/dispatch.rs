@@ -1,7 +1,7 @@
 //! Submitted commands, slash-command dispatch and command logging.
 use super::{
     Application, Interaction,
-    editor::{EditorSubmission, SubmissionKind, UnifiedEditor},
+    editor::{EditorMode, EditorSubmission, UnifiedEditor},
     history::{HistoryEntry, HistoryKind, HistoryMode},
     interaction::interaction_needs_input,
 };
@@ -16,8 +16,8 @@ use std::io;
 impl Application {
     pub(super) fn execute_submission(&mut self, submission: EditorSubmission) -> io::Result<()> {
         match submission.kind {
-            SubmissionKind::Command => self.execute_command(&submission.text),
-            SubmissionKind::Ask => {
+            EditorMode::Command => self.execute_command(&submission.text),
+            EditorMode::Ask => {
                 let text = submission.text.trim();
                 if !text.is_empty() {
                     self.store_history(HistoryEntry {
@@ -30,7 +30,7 @@ impl Application {
                 self.return_to_command_editor();
                 Ok(())
             }
-            SubmissionKind::Shell => {
+            EditorMode::Shell => {
                 let text = submission.text.trim();
                 if !text.is_empty() {
                     self.store_history(HistoryEntry {
@@ -43,7 +43,7 @@ impl Application {
                 self.return_to_command_editor();
                 Ok(())
             }
-            SubmissionKind::ApiKey(kind) => self.submit_api_key(kind, &submission.text),
+            EditorMode::ApiKey(kind) => self.submit_api_key(kind, &submission.text),
         }
     }
 

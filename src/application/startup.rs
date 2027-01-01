@@ -2,7 +2,7 @@
 use super::{
     Application, Interaction,
     ansi::{ansi_render_lines, terminal_styled_text},
-    editor::{EditorMode, EditorSubmission, SubmissionKind},
+    editor::{EditorMode, EditorSubmission},
     event_loop::run_interactive_application,
     interaction::interaction_needs_input,
     operations::{log_output_disconnect, log_rejected_backend_event},
@@ -324,7 +324,7 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                     io::stdout().flush()?;
                     if let Some(text) = read_plain_line(input)? {
                         app.execute_submission(EditorSubmission {
-                            kind: SubmissionKind::ApiKey(kind),
+                            kind: EditorMode::ApiKey(kind),
                             text,
                         })?;
                     } else {
@@ -342,11 +342,7 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                         lines.push(line);
                     }
                     app.execute_submission(EditorSubmission {
-                        kind: if editor.mode == EditorMode::Ask {
-                            SubmissionKind::Ask
-                        } else {
-                            SubmissionKind::Shell
-                        },
+                        kind: editor.mode,
                         text: lines.join("\n"),
                     })?;
                 }

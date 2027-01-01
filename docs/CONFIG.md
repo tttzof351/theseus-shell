@@ -107,6 +107,46 @@ and `/compact` omits it from the summary and recent questions.
 Older sessions still load. Earlier versions of Theseus may be unable to
 resume sessions that contain working directory or shell command reminders.
 
+## Shell prompt
+
+By default the prompt shows your username and the current directory. To add
+more information, enable individual fields in `shell_settings.prompt`. Older
+configs use these defaults for missing fields.
+
+```jsonc
+{
+  "shell_settings": {
+    "prompt": {
+      "git_branch": false,
+      "git_dirty": false,
+      "exit_code": false,
+      "duration": false,
+      "duration_threshold_ms": 3000
+    }
+  }
+}
+```
+
+With all four switches enabled, a failed build might leave this prompt.
+
+```text
+euclid theseus-shell git:(master*) [✗ 101] [12s]>
+```
+
+- `git_branch` shows the current branch or `HEAD` when detached.
+- `git_dirty` adds `*` for staged, unstaged or untracked files. With the branch
+  hidden, a dirty repository shows `git:(*)`.
+- `exit_code` shows only nonzero exit codes from the last user shell command.
+- `duration` shows the time taken by that command at or above
+  `duration_threshold_ms`. Set the threshold to `0` to show every duration.
+  Times under one second use milliseconds. Longer times use whole seconds.
+
+Git runs in the background only when a Git field is enabled. Theseus checks
+at startup, after shell commands and agent requests, and on `/reset`. Outside
+a repository, or if Git is missing or takes more than one second, the Git
+section disappears. Agent command previews use the prompt from the start of
+the request. Agent tools and slash commands leave the last shell result intact.
+
 ## Editing commands
 
 These shortcuts work at the main prompt and in multiline `/ask` and `/shell`.

@@ -1,16 +1,9 @@
 //! Agent operation lifecycle, backend events and completion acknowledgement.
-use super::{
-    Application, Interaction,
-    ansi::{style_prompt, terminal_styled_text},
-    config_ui::ConfigCompletion,
-    plain,
-    shell_commands::shell_prompt,
-};
+use super::{Application, Interaction, config_ui::ConfigCompletion, plain};
 use crate::{
     agent::{AgentConfig, AgentRunContext, worker::Operation},
     common,
     logging::AppLogger,
-    terminal_renderer::RenderLine,
 };
 use serde_json::json;
 use std::io::{self, IsTerminal};
@@ -18,13 +11,11 @@ use std::io::{self, IsTerminal};
 impl Application {
     pub(super) fn run_agent(&mut self, prompt: &str) -> io::Result<()> {
         common::cancellation::clear_sigint_request();
-        let mut tool_prompt = RenderLine::new(shell_prompt(self.working_dir.as_deref()), "");
-        style_prompt(&mut tool_prompt);
         let context = AgentRunContext {
             shell: self.shell_path.clone(),
             #[cfg(unix)]
             shell_session: self.shell_session.clone(),
-            shell_prompt: terminal_styled_text(&tool_prompt.prefix, &tool_prompt.prefix_styles),
+            shell_prompt: self.prompt.ansi(),
             shell_highlight: self.config.shell_settings.shell_highlight.clone(),
             env_vars: self.shell_env.clone(),
             working_dir: self.working_dir.clone(),
@@ -157,7 +148,11 @@ impl Application {
                 }
             }
         });
+        let ran_agent = active.ran_agent;
         self.active_operation = None;
+        if ran_agent && self.terminal.is_some() {
+            self.refresh_prompt();
+        }
         if matches!(self.interaction, Interaction::ChatGptLogin(_)) {
             self.return_to_command_editor();
         }
@@ -248,6 +243,7 @@ impl Application {
         self.apply_configuration("Agent context has been reset.\n".into())?;
         if self.terminal.is_some() {
             self.refresh_skill_preview();
+            self.refresh_prompt();
         }
         Ok(())
     }

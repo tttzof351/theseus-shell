@@ -166,6 +166,85 @@ fn bash_calls_inherit_the_live_shell_and_leave_it_unchanged() -> io::Result<()> 
 }
 
 #[test]
+fn configured_prompt_tracks_git_shell_status_and_agent_edits() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let config = home.join(".theseus/config.jsonc");
+    let mut settings = theseus::agent::AgentConfig::load_or_create_at(&config)?.config;
+    let prompt = &mut settings.shell_settings.prompt;
+    prompt.git_branch = true;
+    prompt.git_dirty = true;
+    prompt.exit_code = true;
+    settings.save_at(&config)?;
+
+    let cwd = home.join("theseus-shell");
+    let repo = cwd.join("repo");
+    fs::create_dir_all(&repo)?;
+    shell::run_git(&repo, &["init", "-q", "-b", "main"])?;
+    let mut ui = Ui::start_in(home, server, &cwd)?;
+    let at_prompt = |s: &vt100::Screen, expected: &str| {
+        let (row, col) = s.cursor_position();
+        !s.hide_cursor()
+            && col as usize == expected.chars().count()
+            && s.rows(0, s.size().1)
+                .nth(row as usize)
+                .is_some_and(|line| line.trim_end() == expected.trim_end())
+    };
+    ui.app.write("cd repo\r")?;
+    ui.wait(|s| at_prompt(s, "tester repo git:(main)> "))?;
+    ui.xterm_checkpoint("clean");
+    ui.app.write("false\r")?;
+    let failed = "tester repo git:(main) [✗ 1]> ";
+    let editor = ui.wait(|s| at_prompt(s, failed))?;
+    ui.xterm_checkpoint("failed");
+
+    ui.app.write("/ask write file\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.delta(tool_delta("touch new_file"))?;
+    ui.server.finish("tool_calls")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.content("FILE_CREATED")?;
+    ui.server.finish("stop")?;
+    let after = ui.wait(|s| {
+        at_prompt(s, "tester repo git:(main*) [✗ 1]> ") && s.contents().contains("FILE_CREATED")
+    })?;
+    ui.xterm_checkpoint("dirty");
+    // Both committed lines must retain the exact prompt visible before Enter.
+    let screen = after.screen();
+    for command in ["/ask write file", "touch new_file"] {
+        let row = screen
+            .rows(0, SIZE.cols)
+            .position(|line| line.starts_with(&format!("{failed}{command}")))
+            .expect("committed prompt");
+        for col in 0..failed.chars().count() as u16 {
+            let expected = editor
+                .screen()
+                .cell(editor.screen().cursor_position().0, col)
+                .unwrap();
+            let actual = screen.cell(row as u16, col).unwrap();
+            assert_eq!(actual.fgcolor(), expected.fgcolor(), "{command} at {col}");
+            assert_eq!(actual.bold(), expected.bold(), "{command} at {col}");
+        }
+    }
+    ui.app.write("echo hi")?;
+    ui.wait(|s| at_prompt(s, "tester repo git:(main*) [✗ 1]> echo hi"))?;
+    ui.resize(24, 28)?;
+    ui.wait(|s| {
+        at_prompt(s, "cho hi")
+            && s.rows(0, 28)
+                .any(|line| line == "tester repo git:(main*) …> e")
+    })?;
+    ui.xterm_checkpoint("narrow");
+    ui.resize(24, SIZE.cols)?;
+    ui.wait(|s| at_prompt(s, "tester repo git:(main*) [✗ 1]> echo hi"))?;
+    ui.app.write("\x15cd ..\r")?;
+    ui.wait(|s| at_prompt(s, "tester theseus-shell> "))?;
+    ui.export_xterm("configured-prompt")?;
+    ui.app.exit()
+}
+
+#[test]
 fn sse_bash_preview_keeps_editor_prompt_style_before_and_after_tool_cancel() -> io::Result<()> {
     let mut ui = Ui::start()?;
     ui.app.write("\x0c")?;

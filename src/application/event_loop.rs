@@ -26,6 +26,7 @@ pub(super) fn run_interactive_application(
             app.history.visit(path);
         }
         app.refresh_skill_preview();
+        app.refresh_prompt();
     }
     app.ensure_shell_session()?;
     app.terminal = Some(terminal::TerminalController::enter()?);
@@ -135,6 +136,9 @@ pub(super) fn run_interactive_application(
             )?;
             dirty = true;
         }
+        dirty |= app
+            .prompt
+            .poll(app.working_dir.as_deref(), app.config.shell_settings.prompt);
         dirty |= app.poll_completion();
         // Persist one draft per input batch, including changes made by Tab.
         if dirty {
@@ -200,7 +204,7 @@ pub(super) fn run_interactive_application(
         let wait = event_wait(
             last_frame.elapsed(),
             dirty || status_changed,
-            app.active_operation.is_some() || app.completions.waiting(),
+            app.active_operation.is_some() || app.completions.waiting() || app.prompt.pending(),
             app.layout_pending(terminal_size.width),
             renderer.publication_pending(),
         );

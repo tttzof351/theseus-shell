@@ -93,6 +93,7 @@ fn install_channel_fault(
     app.document.start_operation(id);
     app.active_operation = Some(ActiveOperation {
         show_progress: true,
+        ran_agent: true,
         id,
         events,
         completion,

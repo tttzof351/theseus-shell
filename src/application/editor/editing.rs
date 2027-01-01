@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn typing_groups_stop_at_navigation_and_deletion() {
-        let mut editor = UnifiedEditor::command(String::new(), &[]);
+        let mut editor = UnifiedEditor::command(&[]);
         for ch in "abc".chars() {
             key(&mut editor, KeyCode::Char(ch));
         }
@@ -202,14 +202,11 @@ mod tests {
 
     #[test]
     fn history_navigation_keeps_the_drafts_undo_stack_separate() {
-        let mut editor = UnifiedEditor::command(
-            String::new(),
-            &[HistoryEntry {
-                text: "echo saved".into(),
-                kind: HistoryKind::Shell,
-                mode: HistoryMode::SingleLine,
-            }],
-        );
+        let mut editor = UnifiedEditor::command(&[HistoryEntry {
+            text: "echo saved".into(),
+            kind: HistoryKind::Shell,
+            mode: HistoryMode::SingleLine,
+        }]);
         editor.handle_paste("draft");
         key(&mut editor, KeyCode::Up);
         ctrl(&mut editor, 'w');

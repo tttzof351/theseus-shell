@@ -24,6 +24,8 @@ LLM service.
 
 The traces cover the following scenarios.
 
+- configured shell prompt, failed commands, Git changes made by the agent,
+  cursor position in a narrow window and leaving the repository
 - Tab completion, cancellation, menu selection and a personal specification
 - cd completion for the current folder, history ranking, filtering and the new prompt after Enter
 - npm script filtering, escaped Unicode arguments and fuzzy Make target selection

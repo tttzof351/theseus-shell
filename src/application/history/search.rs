@@ -164,7 +164,7 @@ mod tests {
             assert!(lines[2].text.starts_with("> [agent] /ask"));
             assert_eq!(picker.selected_item().unwrap().id, "1");
         }
-        let mut editor = UnifiedEditor::command(String::new(), &[]);
+        let mut editor = UnifiedEditor::command(&[]);
         assert_eq!(insert(&mut editor, &entries[1]), EditorOutcome::Changed);
         assert_eq!(editor.buffer.text(), "/ask Яблоко");
         let mut ask = UnifiedEditor::ask(None, &[]);

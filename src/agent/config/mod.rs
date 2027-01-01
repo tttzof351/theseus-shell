@@ -96,8 +96,31 @@ pub struct ImageInputSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSettings {
     pub autosuggestions: bool,
+    pub prompt: PromptSettings,
     pub completion: CompletionSettings,
     pub shell_highlight: ShellHighlightPalette,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PromptSettings {
+    pub git_branch: bool,
+    pub git_dirty: bool,
+    pub exit_code: bool,
+    pub duration: bool,
+    pub duration_threshold_ms: u64,
+}
+
+impl Default for PromptSettings {
+    fn default() -> Self {
+        Self {
+            git_branch: false,
+            git_dirty: false,
+            exit_code: false,
+            duration: false,
+            duration_threshold_ms: 3000,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -300,6 +323,7 @@ impl Default for ShellSettings {
     fn default() -> Self {
         Self {
             autosuggestions: true,
+            prompt: PromptSettings::default(),
             completion: CompletionSettings::default(),
             shell_highlight: default_shell_highlight_palette(),
         }
@@ -1445,6 +1469,56 @@ mod tests {
         assert_eq!(loaded.config, config);
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn prompt_defaults_are_explicit_and_partial_settings_round_trip() {
+        let defaults = AgentConfig::default_empty();
+        let mut root = jsonc_parser::parse_to_serde_value::<serde_json::Value>(
+            &defaults.to_jsonc(),
+            &super::jsonc_parse_options(),
+        )
+        .unwrap();
+        let prompt = root["shell_settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("prompt")
+            .unwrap();
+        assert_eq!(
+            prompt,
+            json!({
+                "git_branch":false, "git_dirty":false, "exit_code":false,
+                "duration":false, "duration_threshold_ms":3000
+            })
+        );
+        assert_eq!(
+            AgentConfig::from_jsonc(&root.to_string()).unwrap(),
+            defaults
+        );
+        root["shell_settings"]["prompt"] = json!({"git_dirty": true, "duration": true});
+        let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+        assert_eq!(
+            config.shell_settings.prompt,
+            super::PromptSettings {
+                git_dirty: true,
+                duration: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(AgentConfig::from_jsonc(&config.to_jsonc()).unwrap(), config);
+        for bad in [
+            json!({"duration_threshold_ms": -1}),
+            json!({"git_branch": 1}),
+            json!({"typo":true}),
+        ] {
+            root["shell_settings"]["prompt"] = bad;
+            assert!(
+                AgentConfig::from_jsonc(&root.to_string())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("shell_settings.prompt")
+            );
+        }
     }
 
     #[test]

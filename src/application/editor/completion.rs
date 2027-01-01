@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn tab_accepts_a_filtered_match_without_touching_the_next_argument() {
         for key in [KeyCode::Tab, KeyCode::BackTab] {
-            let mut editor = UnifiedEditor::command(String::new(), &[]);
+            let mut editor = UnifiedEditor::command(&[]);
             editor.buffer.replace_with("git che -- tail");
             editor.buffer.cursor.char_offset = "git che".len();
             editor.show_matches(choices(), false, Filter::Fuzzy);
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn common_prefix_and_cancel_preserve_adjacent_arguments() {
-        let mut editor = UnifiedEditor::command(String::new(), &[]);
+        let mut editor = UnifiedEditor::command(&[]);
         editor.handle_paste("echo 猫 | git c -- tail");
         editor.buffer.cursor.char_offset = "echo 猫 | git c".chars().count();
         let original = editor.buffer.clone();
@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn fuzzy_menu_does_not_rewrite_typed_text_before_acceptance() {
-        let mut editor = UnifiedEditor::command(String::new(), &[]);
+        let mut editor = UnifiedEditor::command(&[]);
         editor.buffer.replace_with("npm run db");
         let names = ["dev:build", "dev:bundle"].map(|s| (s.to_string(), String::new()));
         editor.show_matches(names.into(), false, Filter::Fuzzy);

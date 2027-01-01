@@ -1,9 +1,8 @@
 //! Editor/picker transitions and routing of terminal input.
 use super::{
     Application, Interaction,
-    editor::{EditorMode, EditorOutcome, EditorSubmission, SubmissionKind, UnifiedEditor},
+    editor::{EditorMode, EditorOutcome, EditorSubmission, UnifiedEditor},
     history::{HistoryKind, HistoryMode},
-    shell_commands::shell_prompt,
     state::ExecutionState,
 };
 use crate::input;
@@ -197,14 +196,14 @@ impl Application {
         match outcome {
             EditorOutcome::Submit(submission) => {
                 let submission_kind = submission.kind;
-                if matches!(submission_kind, SubmissionKind::Ask | SubmissionKind::Shell) {
+                if matches!(submission_kind, EditorMode::Ask | EditorMode::Shell) {
                     // Enter may have removed /end without producing a Changed
                     // outcome. Replace the draft before storing the submission.
                     self.sync_multiline_draft();
                 }
                 self.commit_submission(&submission);
                 self.execute_submission(submission)?;
-                if submission_kind != SubmissionKind::Command
+                if submission_kind != EditorMode::Command
                     && self.active_operation.is_none()
                     && self.pending_shell.is_none()
                     && !interaction_needs_input(&self.interaction)
@@ -220,7 +219,7 @@ impl Application {
                     _ => unreachable!("only multiline modes can be opened from history"),
                 };
                 self.commit_submission(&EditorSubmission {
-                    kind: SubmissionKind::Command,
+                    kind: EditorMode::Command,
                     text: recalled_command.to_string(),
                 });
                 let (kind, history_mode, guidance) = match mode {
@@ -255,12 +254,7 @@ impl Application {
                 self.sync_multiline_draft();
                 let cancelled_submission = match &self.interaction {
                     Interaction::Editor(editor) => Some(EditorSubmission {
-                        kind: match editor.mode {
-                            EditorMode::Command => SubmissionKind::Command,
-                            EditorMode::Ask => SubmissionKind::Ask,
-                            EditorMode::Shell => SubmissionKind::Shell,
-                            EditorMode::ApiKey(kind) => SubmissionKind::ApiKey(kind),
-                        },
+                        kind: editor.mode,
                         text: editor.buffer.text(),
                     }),
                     _ => None,
@@ -272,12 +266,12 @@ impl Application {
                     self.commit_submission(&submission);
                 }
                 match cancelled_kind {
-                    Some(SubmissionKind::Command) => {
+                    Some(EditorMode::Command) => {
                         self.append_text("Interrupted. Type /exit to exit the shell.\n");
                     }
-                    Some(SubmissionKind::Ask) => self.append_text("\nAsk cancelled.\n"),
-                    Some(SubmissionKind::Shell) => self.append_text("\nShell cancelled.\n"),
-                    Some(SubmissionKind::ApiKey(_)) => self.append_text("Config cancelled.\n"),
+                    Some(EditorMode::Ask) => self.append_text("\nAsk cancelled.\n"),
+                    Some(EditorMode::Shell) => self.append_text("\nShell cancelled.\n"),
+                    Some(EditorMode::ApiKey(_)) => self.append_text("Config cancelled.\n"),
                     None => self.append_text("Cancelled.\n"),
                 }
                 self.return_to_command_editor();
@@ -309,11 +303,10 @@ impl Application {
         if self.pending_shell.is_none() {
             self.history.refresh(self.working_dir.as_deref());
         }
-        let prompt = shell_prompt(self.working_dir.as_deref());
         self.interaction = Interaction::Editor(
             self.saved_picker_draft
                 .take()
-                .unwrap_or_else(|| UnifiedEditor::command(prompt, &self.history.entries)),
+                .unwrap_or_else(|| UnifiedEditor::command(&self.history.entries)),
         );
     }
 }
