@@ -5,7 +5,34 @@ use super::config::{McpServerConfig, McpTransport};
 use super::mcp::McpServerStatus;
 use super::messages::ChatUsage;
 use crate::input::dedent;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// Small, preformatted snapshots. Never acquire the agent or an MCP session
+/// from the terminal thread while a request is in progress.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LiveStatus {
+    usage: Arc<Mutex<String>>,
+    mcp: Arc<Mutex<String>>,
+}
+
+impl LiveStatus {
+    pub(super) fn update(&self, agent: &Agent) {
+        let text = agent.status_text();
+        *self.usage.lock().unwrap_or_else(|e| e.into_inner()) = text;
+    }
+
+    pub(super) fn usage(&self) -> String {
+        self.usage.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(super) fn update_mcp(&self, text: String) {
+        *self.mcp.lock().unwrap_or_else(|e| e.into_inner()) = text;
+    }
+
+    pub(super) fn mcp(&self) -> String {
+        self.mcp.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
 
 /// Usage of the current/most recent request, independently of the last known
 /// context estimate retained in trajectory for the context-limit guard.
@@ -157,13 +184,16 @@ impl Agent {
     }
 
     pub fn mcp_status_text(&self) -> String {
-        let statuses = self.mcp.collect_server_statuses();
-        statuses
-            .iter()
-            .map(format_mcp_server_section)
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        format_mcp_status(&self.mcp.collect_server_statuses())
     }
+}
+
+pub(super) fn format_mcp_status(statuses: &[McpServerStatus]) -> String {
+    statuses
+        .iter()
+        .map(format_mcp_server_section)
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn known_total<T: Copy + std::iter::Sum>(

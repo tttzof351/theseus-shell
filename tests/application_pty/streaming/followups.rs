@@ -12,6 +12,129 @@ fn reply(ui: &Ui, text: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn metric(screen: &vt100::Screen, name: &str, expected: &str) -> bool {
+    screen.rows(0, screen.size().1).any(|row| {
+        let mut fields = row.split('│').skip(1).map(str::trim);
+        fields.next() == Some(name) && fields.next() == Some(expected)
+    })
+}
+
+#[test]
+fn local_commands_during_stream_do_not_interrupt_or_enter_the_conversation() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    ui.app.write("/ask FIRST_QUESTION\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.content("START_STREAM")?;
+    ui.wait(|s| s.contents().contains("START_STREAM"))?;
+    ui.app.write("/status\r")?;
+    ui.wait(|s| metric(s, "messages", "2") && spinner(s).is_some())?;
+    ui.app.write("/mcp\r")?;
+    ui.wait(|s| s.contents().contains("No MCP servers configured."))?;
+    ui.app.write("/help\r")?;
+    ui.wait(|s| s.contents().contains("Inline autosuggestions") && s.contents().contains("/help"))?;
+    ui.app.write("/history FIRST_QUESTION\r")?;
+    ui.wait(|s| s.contents().contains("Search: FIRST_QUESTION"))?;
+    ui.app.write("\x1b")?;
+    ui.wait(|s| !s.contents().contains("Search: FIRST_QUESTION"))?;
+    ui.app.write("FIRST_QUESTION\x12")?;
+    ui.wait(|s| s.contents().contains("Search: FIRST_QUESTION"))?;
+    ui.app.write("\x03")?;
+    ui.wait(|s| s.contents().trim_end().ends_with("> FIRST_QUESTION") && spinner(s).is_some())?;
+    ui.app.write("\x15/reset\r")?;
+    ui.wait(|s| s.contents().trim_end().ends_with("/reset"))?;
+    ui.server.content(" END_STREAM")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| {
+        spinner(s).is_none()
+            && s.contents().contains("END_STREAM")
+            && s.contents().trim_end().ends_with("/reset")
+    })?;
+    let history = ui.history();
+    for marker in ["START_STREAM", "END_STREAM", "No MCP servers configured."] {
+        assert_eq!(history.matches(marker).count(), 1, "{history}");
+    }
+    ui.app.write("\x03/ask SECOND_QUESTION\r")?;
+    let req = ui.server.request()?;
+    let events = log_events(&ui.app.home)?;
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |e| e["event"] == "command_finish" && e["fields"]["input"] == "/ask FIRST_QUESTION"
+            )
+            .count(),
+        1
+    );
+    let chat = messages(&req);
+    assert!(
+        chat.iter()
+            .any(|m| m["content"] == "START_STREAM END_STREAM")
+    );
+    let questions: Vec<_> = chat
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| m["content"].as_str())
+        .filter(|s| !s.starts_with("<reminder>"))
+        .collect();
+    assert_eq!(questions, ["FIRST_QUESTION", "SECOND_QUESTION"]);
+    reply(&ui, "DONE_SECOND")?;
+    ui.export_xterm("local-commands-stream")?;
+    ui.app.exit()
+}
+
+#[test]
+fn local_mcp_shows_discovered_servers_while_waiting_for_headers() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let path = home.join(".theseus/config.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["mcp_servers"] = json!({"fixture_docs":{"command":"unused","disabled":true}});
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    let mut ui = Ui::start_in(home, server, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    ui.app.write("/ask inspect servers\r")?;
+    ui.server.request()?;
+    ui.app.write("/mcp\r")?;
+    ui.wait(|s| s.contents().contains("fixture_docs") && metric(s, "status", "disabled"))?;
+    reply(&ui, "ORIGINAL_REPLY")?;
+    ui.app.exit()
+}
+
+#[test]
+fn local_status_during_tool_shows_committed_usage_without_yielding() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    let gate = ui.app.home.join("release");
+    ui.app.write("/ask run a command\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.delta(tool_delta(&format!(
+        "printf 'TOOL_%s\\n' START; while [ ! -f '{}' ]; do sleep 0.02; done; printf 'TOOL_%s\\n' END",gate.display()
+    )))?;
+    ui.server
+        .event(json!({"choices":[],"usage":{"prompt_tokens":87}}))?;
+    ui.server.finish("tool_calls")?;
+    ui.wait(|s| s.contents().contains("TOOL_START"))?;
+    ui.app.write("/status\r")?;
+    ui.wait(|s| metric(s, "llm calls", "1") && metric(s, "context tokens", "87"))?;
+    assert!(ui.server.requests.try_recv().is_err());
+    fs::write(gate, "")?;
+    let req = ui.server.request()?;
+    let last = messages(&req).last().unwrap();
+    assert_eq!(last["tool_call_id"], "call_fixture");
+    assert!(last["content"].as_str().unwrap().contains("TOOL_END"));
+    assert!(!req["messages"].to_string().contains("/status"));
+    reply(&ui, "DONE_TOOL")?;
+    let history = ui.history();
+    assert_eq!(history.matches("TOOL_START").count(), 1, "{history}");
+    assert_eq!(history.matches("TOOL_END").count(), 1, "{history}");
+    assert!(
+        history.find("TOOL_START").unwrap() < history.find("> /status").unwrap()
+            && history.find("> /status").unwrap() < history.find("TOOL_END").unwrap(),
+        "{history}"
+    );
+    ui.export_xterm("local-commands-tool")?;
+    ui.app.exit()
+}
+
 #[test]
 fn interrupt_preserves_only_visible_text_and_discards_pending_calls() -> io::Result<()> {
     let mut ui = Ui::start()?;

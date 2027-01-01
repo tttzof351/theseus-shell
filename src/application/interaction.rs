@@ -5,7 +5,10 @@ use super::{
     history::{HistoryEntry, HistoryKind, HistoryMode},
     state::ExecutionState,
 };
-use crate::input;
+use crate::{
+    commands::{SlashCommand, parse_slash_command},
+    input,
+};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::io;
 
@@ -92,7 +95,9 @@ impl Application {
         {
             editor.set_history(&self.history.entries);
         }
-        if let Some(active) = &self.active_operation {
+        if let Some(active) = &self.active_operation
+            && !matches!(self.interaction, Interaction::History(_))
+        {
             if let Event::Key(key) = &event {
                 let interrupt =
                     key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
@@ -112,18 +117,27 @@ impl Application {
                     // These controls do not start a second agent operation or
                     // replace the pending command log for the current one.
                     if key.code == KeyCode::Enter && editor.mode == EditorMode::Command {
-                        use crate::commands::{SlashCommand, parse_slash_command};
                         let text = editor.buffer.text();
-                        if matches!(
-                            parse_slash_command(&text),
-                            Some(SlashCommand::Ps | SlashCommand::Stop)
-                        ) {
+                        if let Some(command) = parse_slash_command(&text)
+                            && (matches!(command, SlashCommand::Ps | SlashCommand::Stop)
+                                || (active.ran_agent
+                                    && matches!(
+                                        command,
+                                        SlashCommand::Status
+                                            | SlashCommand::Help
+                                            | SlashCommand::Mcp
+                                            | SlashCommand::History
+                                    )))
+                        {
+                            self.document.split_for_command(active.id);
                             self.commit_submission(&EditorSubmission {
                                 kind: EditorMode::Command,
                                 text: text.clone(),
                             });
-                            self.background_command(text.trim());
-                            self.return_to_command_editor();
+                            // Keep the running history entry and its exit status intact.
+                            self.interaction =
+                                Interaction::Editor(UnifiedEditor::command(&self.history.entries));
+                            self.local_command(command, text.trim());
                             return Ok(true);
                         }
                     }
@@ -234,7 +248,6 @@ impl Application {
     }
 
     fn submit_followup(&mut self, submission: EditorSubmission, mut mode: HistoryMode) -> bool {
-        use crate::commands::{SlashCommand, parse_slash_command};
         let mut text = submission.text.trim();
         if submission.kind == EditorMode::Command
             && parse_slash_command(text) == Some(SlashCommand::Ask)

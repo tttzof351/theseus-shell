@@ -48,6 +48,18 @@ const preview = {
 const noPreview = { normalExcludes: suggestionChars, normalOnce: [previousOutput] };
 
 export const scenarios = {
+  'local-commands-stream': {
+    final: {
+      normalOnce: ['START_STREAM', '> /status', 'llm calls', '> /mcp', 'No MCP servers configured.', '> /help', 'END_STREAM', 'DONE_SECOND'],
+      spinner: false,
+    },
+  },
+  'local-commands-tool': {
+    final: {
+      normalOnce: ['TOOL_START', '> /status', 'llm calls', 'TOOL_END', 'DONE_TOOL'],
+      spinner: false,
+    },
+  },
   'followup-notify': {
     final: {
       normalOnce: ['JOB_READY', 'echo tests running', 'another question', 'ANSWER_DURING_JOB', '<JOB_DONE>', 'ALL_FINISHED'],

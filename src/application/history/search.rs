@@ -48,7 +48,12 @@ impl Application {
             return false;
         };
         let mode = editor.mode;
-        if mode.config_field() || self.active_operation.is_some() {
+        if mode.config_field()
+            || self
+                .active_operation
+                .as_ref()
+                .is_some_and(|op| !op.ran_agent)
+        {
             return false;
         }
         let compact = query.is_none();

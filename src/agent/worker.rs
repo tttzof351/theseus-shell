@@ -114,7 +114,7 @@ impl Drop for ActiveOperation {
 pub(crate) struct AgentWorker {
     tx: Sender<Command>,
     handle: Option<JoinHandle<()>>,
-    status: Arc<Mutex<String>>,
+    status: super::status::LiveStatus,
     active_cancellation: Arc<Mutex<Option<CancellationEvent>>>,
 }
 
@@ -138,8 +138,9 @@ impl AgentWorker {
         + 'static,
     ) -> io::Result<Self> {
         let agent = Agent::new_with_config_path(config, Some(path.clone())).with_logger(logger);
-        let status = Arc::new(Mutex::new(agent.status_text()));
-        let worker_status = Arc::clone(&status);
+        let status = super::status::LiveStatus::default();
+        status.update(&agent);
+        let worker_status = status.clone();
         let active_cancellation = Arc::new(Mutex::new(None));
         let worker_cancel = Arc::clone(&active_cancellation);
         let (tx, rx) = mpsc::channel();
@@ -167,6 +168,7 @@ impl AgentWorker {
                             );
                             *worker_cancel.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some(cancellation.clone());
+                            agent.mcp.live_status = Some(worker_status.clone());
                             agent.mcp.set_cancellation(cancellation.clone());
                             agent.output = Some(output.clone());
                             agent.mcp.set_output(Some(output.clone()));
@@ -215,8 +217,11 @@ impl AgentWorker {
                             let _ = output.finish(outcome.clone());
                             agent.output = None;
                             agent.mcp.set_output(None);
-                            *worker_status.lock().unwrap_or_else(|e| e.into_inner()) =
-                                agent.status_text();
+                            worker_status.update(&agent);
+                            if agent.mcp.live_status.is_none() {
+                                // Configuration replaced the agent and its MCP manager.
+                                worker_status.update_mcp(String::new());
+                            }
                             *worker_cancel.lock().unwrap_or_else(|e| e.into_inner()) = None;
                             let _ = completion.send(Completion {
                                 result: result.map(|result| result.text),
@@ -248,6 +253,7 @@ impl AgentWorker {
             Operation::Run { context, .. } => {
                 context.inbox = Default::default();
                 context.inbox.open(id);
+                context.live_status = Some(self.status.clone());
                 context.inbox.clone()
             }
             _ => Default::default(),
@@ -302,10 +308,11 @@ impl AgentWorker {
     }
 
     pub(crate) fn status_text(&self) -> String {
-        self.status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.status.usage()
+    }
+
+    pub(crate) fn cached_mcp_status(&self) -> String {
+        self.status.mcp()
     }
 }
 

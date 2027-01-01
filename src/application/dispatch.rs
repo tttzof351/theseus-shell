@@ -129,7 +129,30 @@ impl Application {
         }
     }
 
-    pub(super) fn background_command(&mut self, input: &str) {
+    // Busy commands must never enqueue an agent operation or replace its log.
+    pub(super) fn local_command(&mut self, command: SlashCommand, input: &str) {
+        match command {
+            SlashCommand::Help => self.append_text(&self.render_info()),
+            SlashCommand::Status => self.append_markdown(&self.agent.status_text()),
+            SlashCommand::Mcp => {
+                let text = self.agent.cached_mcp_status();
+                if self.config.mcp_servers.is_empty() {
+                    self.append_text("No MCP servers configured.\n");
+                } else if text.is_empty() {
+                    self.append_text("MCP discovery has not finished yet.\n");
+                } else {
+                    self.append_markdown(&text);
+                }
+            }
+            SlashCommand::History => {
+                self.open_history_search(Some(input["/history".len()..].trim()));
+            }
+            SlashCommand::Ps | SlashCommand::Stop => self.background_command(input),
+            _ => unreachable!("not a local command"),
+        }
+    }
+
+    fn background_command(&mut self, input: &str) {
         if input == "/ps" {
             self.append_text(&format_running_jobs(&self.background.running()));
             return;
@@ -168,14 +191,16 @@ impl Application {
         let hint = self.submission_hint(EditorMode::Command, trimmed);
         match parse_slash_command(trimmed) {
             Some(SlashCommand::Exit) => self.exit_requested = true,
-            Some(SlashCommand::Help) => {
-                self.last_shell_command = None;
-                self.append_text(&self.render_info());
-            }
-            Some(SlashCommand::Ps | SlashCommand::Stop) => self.background_command(trimmed),
-            Some(SlashCommand::Status) => {
-                self.last_shell_command = None;
-                self.append_markdown(&self.agent.status_text());
+            Some(
+                command @ (SlashCommand::Help
+                | SlashCommand::Status
+                | SlashCommand::Ps
+                | SlashCommand::Stop),
+            ) => {
+                if matches!(command, SlashCommand::Help | SlashCommand::Status) {
+                    self.last_shell_command = None;
+                }
+                self.local_command(command, trimmed);
             }
             Some(SlashCommand::Skills) => {
                 if trimmed != "/skills" {
@@ -248,7 +273,7 @@ impl Application {
             }
             Some(SlashCommand::History) => {
                 self.return_to_command_editor();
-                self.open_history_search(Some(trimmed["/history".len()..].trim()));
+                self.local_command(SlashCommand::History, trimmed);
                 return Ok(());
             }
             None if trimmed == "exit" => self.exit_requested = true,

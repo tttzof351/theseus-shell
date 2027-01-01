@@ -28,6 +28,7 @@ use transport::transport_label;
 
 #[derive(Debug, Clone)]
 pub(super) struct McpManager {
+    pub(super) live_status: Option<super::status::LiveStatus>,
     servers: BTreeMap<String, McpServerConfig>,
     sessions: Arc<Mutex<BTreeMap<String, McpSession>>>,
     logger: Arc<Mutex<Option<AppLogger>>>,
@@ -39,6 +40,7 @@ impl McpManager {
     pub(super) fn new(servers: BTreeMap<String, McpServerConfig>) -> Self {
         Self {
             servers,
+            live_status: None,
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
             logger: Arc::new(Mutex::new(None)),
             output: Arc::new(Mutex::new(None)),
@@ -76,34 +78,28 @@ impl McpManager {
     }
 
     pub(super) fn tool_schemas(&self) -> io::Result<Vec<Value>> {
-        let progress = self.discovery_progress();
         let mut schemas = Vec::new();
         let mut warnings = Vec::new();
-        for (server_id, server) in self.enabled_servers() {
-            let tools = match self.list_tools(server_id, server) {
-                Ok(tools) => tools,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => return Err(err),
-                Err(err) => {
-                    self.log_event(
-                        "warn",
-                        "mcp_tools_schema_skipped",
-                        json!({
-                            "server_id": server_id,
-                            "error": err.to_string(),
-                        }),
-                    );
-                    warnings.push(err.to_string());
-                    continue;
-                }
-            };
-            schemas.extend(
-                tools
-                    .into_iter()
-                    .filter(|tool| tool_is_allowed(server, tool.name.as_ref()))
-                    .map(|tool| tool_schema(server_id, &tool)),
-            );
+        for status in self.discover_servers(true)? {
+            let server_id = &status.server_id;
+            if let Some(error) = status.error {
+                self.log_event(
+                    "warn",
+                    "mcp_tools_schema_skipped",
+                    json!({
+                        "server_id": server_id, "error": error,
+                    }),
+                );
+                warnings.push(error);
+            } else if let Some(tools) = status.tools {
+                schemas.extend(
+                    tools
+                        .into_iter()
+                        .filter(|tool| tool_is_allowed(&status.config, tool.name.as_ref()))
+                        .map(|tool| tool_schema(server_id, &tool)),
+                );
+            }
         }
-        drop(progress);
         for warning in warnings {
             if let Some(output) = self.output() {
                 output.message(BlockKind::Diagnostic, &format!("warning: {warning}"))?;
@@ -120,26 +116,38 @@ impl McpManager {
     }
 
     pub(super) fn collect_server_statuses(&self) -> Vec<McpServerStatus> {
+        self.discover_servers(false).unwrap_or_default()
+    }
+
+    fn discover_servers(&self, stop_on_cancel: bool) -> io::Result<Vec<McpServerStatus>> {
         let _progress = self.discovery_progress();
-        self.servers
+        let statuses = self
+            .servers
             .iter()
             .map(|(server_id, server)| {
                 let (tools, error) = if server.enabled {
                     match self.list_tools(server_id, server) {
                         Ok(tools) => (Some(tools), None),
+                        Err(err) if stop_on_cancel && err.kind() == io::ErrorKind::Interrupted => {
+                            return Err(err);
+                        }
                         Err(err) => (None, Some(err.to_string())),
                     }
                 } else {
                     (None, None)
                 };
-                McpServerStatus {
+                Ok(McpServerStatus {
                     server_id: server_id.clone(),
                     config: server.clone(),
                     tools,
                     error,
-                }
+                })
             })
-            .collect()
+            .collect::<io::Result<Vec<_>>>()?;
+        if let Some(live) = &self.live_status {
+            live.update_mcp(super::status::format_mcp_status(&statuses));
+        }
+        Ok(statuses)
     }
 
     fn enabled_servers(&self) -> impl Iterator<Item = (&str, &McpServerConfig)> {

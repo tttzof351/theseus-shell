@@ -132,6 +132,7 @@ impl Agent {
                 rejected = false;
                 continue;
             }
+            self.publish_status(c);
             let mut request = Request::new(&c.cancellation, &c.inbox);
             request.tools = jobs.tools();
             let result = self.request_turn(&mut request);
@@ -199,6 +200,7 @@ impl Agent {
                     presentation: completion.presentation,
                 });
             }
+            self.publish_status(c);
             if calls.is_empty() {
                 jobs.await_event();
             } else {
@@ -208,6 +210,13 @@ impl Agent {
                 }
             }
             history_end = self.trajectory.len();
+        }
+    }
+
+    // Refresh only at committed turn boundaries, never for individual deltas.
+    fn publish_status(&self, c: &AgentRunContext) {
+        if let Some(status) = &c.live_status {
+            status.update(self);
         }
     }
 

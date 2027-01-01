@@ -149,7 +149,7 @@ impl Block {
 #[derive(Debug, Clone, Default)]
 struct OperationState {
     palette: Option<MessagePalette>,
-    paused: HashMap<BlockId, AnsiDecoder>,
+    paused: HashMap<BlockId, (BlockKind, Source)>,
     sequence: u64,
     finished: bool,
 }
@@ -278,20 +278,41 @@ impl OutputDocument {
     // Seal the stable prefix now. Reopen lazily so silent tools never
     // pin a later answer in the mutable part of the document.
     pub(super) fn split_tool_previews(&mut self, operation: OperationId) {
+        self.split_output(operation, false);
+    }
+
+    // A local command does not interrupt the HTTP request. Seal its visible
+    // prefix so later deltas appear below the command, even after a long /help.
+    pub(super) fn split_for_command(&mut self, operation: OperationId) {
+        self.split_output(operation, true);
+    }
+
+    fn split_output(&mut self, operation: OperationId, include_response: bool) {
         let Some(state) = self.operations.get_mut(&operation) else {
             return;
         };
         for b in &mut self.blocks {
-            if b.operation == Some(operation)
-                && b.kind == BlockKind::ToolOutput
-                && b.outcome.is_none()
-                && let Source::Ansi(decoder) = &mut b.source
-            {
-                state.paused.insert(b.id, decoder.continuation());
-                b.outcome = Some(Outcome::Completed);
-                self.dirty = true;
-                self.version += 1;
+            if b.operation != Some(operation) || b.outcome.is_some() {
+                continue;
             }
+            let continuation = match (&mut b.source, b.kind) {
+                (Source::Ansi(decoder), BlockKind::ToolOutput) => {
+                    Source::Ansi(decoder.continuation())
+                }
+                (Source::Text { .. }, BlockKind::Markdown | BlockKind::Reasoning)
+                    if include_response =>
+                {
+                    Source::Text {
+                        text: String::new(),
+                        visible_from: 0,
+                    }
+                }
+                _ => continue,
+            };
+            state.paused.insert(b.id, (b.kind, continuation));
+            b.outcome = Some(Outcome::Completed);
+            self.dirty = true;
+            self.version += 1;
         }
     }
 
@@ -374,8 +395,8 @@ impl OutputDocument {
                     | OutputEvent::BlockFinished { id, .. } => *id,
                     _ => unreachable!(),
                 };
-                if let Some(decoder) = state.paused.remove(&id) {
-                    self.start_block(operation, id, BlockKind::ToolOutput, Source::Ansi(decoder));
+                if let Some((kind, source)) = state.paused.remove(&id) {
+                    self.start_block(operation, id, kind, source);
                 }
                 let Some(block) = self
                     .blocks
@@ -436,8 +457,10 @@ impl OutputDocument {
         self.generation += 1;
         self.operations.retain(|_, operation| !operation.finished);
         for state in self.operations.values_mut() {
-            for decoder in state.paused.values_mut() {
-                decoder.clear_visible();
+            for (_, source) in state.paused.values_mut() {
+                if let Source::Ansi(decoder) = source {
+                    decoder.clear_visible();
+                }
             }
         }
         self.blocks.retain(|b| b.outcome.is_none());

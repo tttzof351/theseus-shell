@@ -173,6 +173,14 @@ switch the draft to Agent or use `/ask`. Shell commands stay in the editor
 until the agent finishes and you submit them. Pasting alone never sends a
 question.
 
+Use `/status`, `/help`, `/mcp`, `/history` or **Ctrl+R** during a model
+request or tool call without interrupting it. These commands stay out of the
+conversation. `/status` includes usage from completed model calls. `/mcp`
+shows the last discovery results. Run it again when idle to refresh them.
+`/ps` and `/stop` remain available for background jobs.
+
+Follow-up questions depend on what the agent is doing.
+
 - During a model response, Theseus closes the request, keeps the text
   received so far and discards any uncommitted tool calls. Pending questions
   go into the next request as separate messages in submission order. Only
