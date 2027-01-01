@@ -812,3 +812,148 @@ esac
     app.write("\x03")?;
     app.exit()
 }
+
+#[test]
+fn cd_tab_completes_the_starting_directory_after_repeated_cd_to_itself() -> io::Result<()> {
+    let root = temp_home()?.canonicalize()?;
+    let home = root.join("euclid");
+    let cwd = home.join("Projects/theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    let command = "cd ~/Projects/theseus-shell/";
+    for count in 1..=2 {
+        app.write(&format!("{command}\r"))?;
+        app.wait_until(|b| draft(b, "") && screen_text(b).matches(command).count() == count)?;
+    }
+    app.write("cd thes\t")?;
+    let completed = app.wait_until(|b| draft(b, command))?;
+    let trace = xterm::Trace::default();
+    trace.checkpoint(completed.len(), "completed");
+    app.write("\x03cd ~\r")?;
+    app.wait_until(|b| screen_text(b).contains("tester euclid>"))?;
+    app.write("cd thes\t")?;
+    let from_home =
+        app.wait_until(|b| screen_text(b).contains("tester euclid> cd ~/Projects/theseus-shell/"))?;
+    trace.checkpoint(from_home.len(), "from-home");
+    trace.export("completion-cd-current", &from_home)?;
+    app.write("\r")?;
+    app.wait_until(|b| draft(b, ""))?;
+    app.write("cd ..\r")?;
+    app.wait_until(|b| screen_text(b).contains("tester Projects>"))?;
+    app.write("cd thes\t")?;
+    app.wait_until(|b| screen_text(b).contains("tester Projects> cd theseus-shell/"))?;
+    app.write("\x03")?;
+    app.exit()?;
+    fs::remove_dir(root)
+}
+
+#[test]
+fn cd_tab_combines_local_and_ranked_visits_and_only_enter_changes_directory() -> io::Result<()> {
+    let home = temp_home()?.canonicalize()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir(&cwd)?;
+    for name in ["okko-air", "okko-web", "okko-deleted"] {
+        fs::create_dir_all(home.join("Projects").join(name))?;
+    }
+    let mut app = ApplicationPty::start_with_home_and_cwd(home.clone(), &cwd)?;
+    for name in ["okko-web", "okko-deleted", "okko-web", "okko-air"] {
+        let from = app.transcript_len();
+        app.write(&format!("cd ~/Projects/{name}\r"))?;
+        let prompt = format!("tester {name}>");
+        app.wait_until(|b| {
+            find_bytes(&b[from..], b"\x1b]7;").is_some() && screen_rows(b).contains(&prompt)
+        })?;
+    }
+    app.write("cd ~/theseus-shell\r")?;
+    app.wait_until(|b| draft(b, ""))?;
+    fs::remove_dir(home.join("Projects/okko-deleted"))?;
+    fs::create_dir(cwd.join("okko-local"))?;
+    app.write("\x0ccd okko\t")?;
+    let trace = xterm::Trace::default();
+    let mixed = app.wait_until(|b| {
+        let text = screen_text(b);
+        draft(b, "cd okko")
+            && text.contains("> okko-local/")
+            && text.contains("  ~/Projects/okko-web/")
+            && text.contains("  ~/Projects/okko-air/")
+    })?;
+    trace.checkpoint(mixed.len(), "mixed");
+    app.write("-w\t")?;
+    app.wait_until(|b| draft(b, "cd ~/Projects/okko-web/"))?;
+    fs::remove_dir(cwd.join("okko-local"))?;
+    app.write("\x1f\t")?;
+    let menu = app.wait_until(|b| {
+        let text = screen_text(b);
+        draft(b, "cd okko")
+            && text.contains("> ~/Projects/okko-web/")
+            && text.contains("  ~/Projects/okko-air/")
+            && !text.contains("okko-deleted")
+    })?;
+    trace.checkpoint(menu.len(), "menu");
+    app.write("\x1b")?;
+    app.wait_until(|b| draft(b, "cd okko") && !screen_text(b).contains("~/Projects/"))?;
+    app.write("\t")?;
+    app.wait_until(|b| screen_text(b).contains("> ~/Projects/okko-web/"))?;
+    app.write("-a")?;
+    let filtered = app.wait_until(|b| {
+        draft(b, "cd okko-a")
+            && screen_text(b).contains("> ~/Projects/okko-air/")
+            && !screen_text(b).contains("okko-web")
+    })?;
+    trace.checkpoint(filtered.len(), "filtered");
+    app.write("\t")?;
+    let accepted = app.wait_until(|b| {
+        draft(b, "cd ~/Projects/okko-air/") && !screen_text(b).contains("> ~/Projects/")
+    })?;
+    trace.checkpoint(accepted.len(), "accepted");
+    app.write("\x1f")?;
+    app.wait_until(|b| draft(b, "cd okko"))?;
+    app.write("\t")?;
+    app.wait_until(|b| screen_text(b).contains("> ~/Projects/okko-web/"))?;
+    app.write("\r")?;
+    app.wait_until(|b| draft(b, "cd ~/Projects/okko-web/"))?;
+    let from = app.transcript_len();
+    app.write("\r")?;
+    let entered = app.wait_until(|b| {
+        screen_text(b).contains("tester okko-web>")
+            && find_bytes(&b[from..], b"/Projects/okko-web\x1b\\").is_some()
+    })?;
+    trace.checkpoint(entered.len(), "entered");
+    trace.export("completion-cd-history", &entered)?;
+    app.exit()
+}
+
+#[test]
+fn cd_tab_remembers_a_final_function_visit_across_tabs_and_restarts() -> io::Result<()> {
+    let home = temp_home()?.canonicalize()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir(&cwd)?;
+    fs::create_dir_all(home.join("Projects/Мой проект"))?;
+    let mut first = ApplicationPty::start_with_home_and_cwd(home.clone(), &cwd)?;
+    first.keep_home();
+    let mut second = ApplicationPty::start_with_home_and_cwd(home.clone(), &cwd)?;
+    second.keep_home();
+    first.write("/shell jump() { cd ~/Projects/'Мой проект'; }; jump && false\r")?;
+    first.wait_until(|b| screen_text(b).contains("tester Мой проект>"))?;
+    second.write("cd Мо\t")?;
+    second.wait_until(|b| draft(b, r"cd ~/Projects/Мой\ проект/"))?;
+    second.write("\x03")?;
+    second.exit()?;
+    first.exit()?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    app.write("cd Мо\r")?;
+    // Bash can quote non-ASCII bytes in diagnostics. Check the submitted
+    // command and unchanged prompt without depending on the shell's locale.
+    app.wait_until(|b| {
+        draft(b, "")
+            && screen_rows(b)
+                .iter()
+                .any(|row| row == "tester theseus-shell> cd Мо")
+    })?;
+    assert_eq!(history_entries(&app.home)?.last().unwrap()["text"], "cd Мо");
+    app.write("cd Мо\t")?;
+    app.wait_until(|b| draft(b, r"cd ~/Projects/Мой\ проект/"))?;
+    app.write("\r")?;
+    app.wait_until(|b| screen_text(b).contains("tester Мой проект>"))?;
+    app.exit()
+}

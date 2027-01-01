@@ -1,4 +1,4 @@
 {
   "name": "cd",
-  "args": { "template": "folders" }
+  "args": { "template": "folders", "source": "history.directories" }
 }

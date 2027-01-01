@@ -32,6 +32,7 @@ struct Request {
     cwd: PathBuf,
     settings: CompletionSettings,
     shell: ShellCommands,
+    history_db: Option<PathBuf>,
     reply: oneshot::Sender<Matches>,
 }
 
@@ -139,6 +140,7 @@ impl Application {
             cwd: cwd.clone(),
             settings: settings.clone(),
             shell: self.shell_commands.clone(),
+            history_db: self.history.database_path().map(PathBuf::from),
             reply,
         };
         if self.completions.send(req) {
@@ -190,11 +192,7 @@ impl Application {
         if let Interaction::Editor(editor) = &mut self.interaction
             && !result.items.is_empty()
         {
-            editor.show_matches(
-                result.items.into_iter().collect(),
-                pending.reverse,
-                result.allow_fuzzy,
-            );
+            editor.show_matches(result.items, pending.reverse, result.filter);
         }
         true
     }
@@ -204,17 +202,34 @@ impl Application {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    #[default]
+    Prefix,
+    Fuzzy,
+    Directory,
+}
+
+impl Filter {
+    fn render(self, token: &Token, value: &str) -> String {
+        match self {
+            Self::Directory => token.render_directory(value),
+            _ => token.render(value),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(in crate::application) struct Menu {
     token: Token,
     original: EditorBuffer,
     items: Vec<(String, String)>,
     selected: usize,
-    allow_fuzzy: bool,
+    filter: Filter,
 }
 
 impl UnifiedEditor {
-    fn show_matches(&mut self, items: Vec<(String, String)>, reverse: bool, allow_fuzzy: bool) {
+    fn show_matches(&mut self, items: Vec<(String, String)>, reverse: bool, filter: Filter) {
         let cursor = self.buffer.cursor;
         let line = self.buffer.current_line();
         let Some(mut token) = Token::parse(line, cursor.char_offset, self.mode, cursor.line == 0)
@@ -225,7 +240,7 @@ impl UnifiedEditor {
         if items.len() == 1 {
             self.buffer.cursor.char_offset = token.end;
             self.buffer
-                .replace_before_cursor(token.start, &token.render(&items[0].0));
+                .replace_before_cursor(token.start, &filter.render(&token, &items[0].0));
             if original.lines != self.buffer.lines {
                 self.undo.push(original);
             }
@@ -255,7 +270,7 @@ impl UnifiedEditor {
             original,
             items,
             selected,
-            allow_fuzzy,
+            filter,
         }));
     }
 
@@ -269,15 +284,21 @@ impl UnifiedEditor {
         }
         let mut prefix = menu.token.prefix.clone();
         prefix.push(ch);
-        let exact = menu.items.iter().any(|(name, _)| name.starts_with(&prefix));
+        let exact = menu.filter != Filter::Fuzzy
+            || menu.items.iter().any(|(name, _)| name.starts_with(&prefix));
         let matches = |(name, _): &(String, String)| {
-            if exact {
+            if menu.filter == Filter::Directory {
+                std::path::Path::new(name)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with(&prefix))
+            } else if exact {
                 name.starts_with(&prefix)
             } else {
-                menu.allow_fuzzy && sources::fuzzy(name, &prefix)
+                sources::fuzzy(name, &prefix)
             }
         };
-        if !exact && !menu.items.iter().any(matches) {
+        if !menu.items.iter().any(matches) {
             return false;
         }
         menu.items.retain(matches);
@@ -308,7 +329,9 @@ impl UnifiedEditor {
                 self.buffer.cursor.char_offset = menu.token.end;
                 self.buffer.replace_before_cursor(
                     menu.token.start,
-                    &menu.token.render(&menu.items[menu.selected].0),
+                    &menu
+                        .filter
+                        .render(&menu.token, &menu.items[menu.selected].0),
                 );
                 self.finish_completion();
             }
@@ -369,7 +392,7 @@ mod tests {
             let mut editor = UnifiedEditor::command(String::new(), &[]);
             editor.buffer.replace_with("git che -- tail");
             editor.buffer.cursor.char_offset = "git che".len();
-            editor.show_matches(choices(), false, true);
+            editor.show_matches(choices(), false, Filter::Fuzzy);
             assert!(editor.narrow_matches('c'));
             assert!(editor.menu_key(key));
             assert_eq!(editor.buffer.text(), "git checkout -- tail");
@@ -387,18 +410,18 @@ mod tests {
         editor.handle_paste("echo 猫 | git c -- tail");
         editor.buffer.cursor.char_offset = "echo 猫 | git c".chars().count();
         let original = editor.buffer.clone();
-        editor.show_matches(choices(), false, true);
+        editor.show_matches(choices(), false, Filter::Fuzzy);
         assert_eq!(editor.buffer.text(), "echo 猫 | git che -- tail");
         assert!(editor.narrow_matches('c'));
         assert_eq!(editor.completion.as_ref().unwrap().items.len(), 1);
         assert_eq!(editor.buffer.text(), "echo 猫 | git chec -- tail");
         assert!(editor.menu_key(KeyCode::Esc));
         assert_eq!(editor.buffer, original);
-        editor.show_matches(choices(), true, true);
+        editor.show_matches(choices(), true, Filter::Fuzzy);
         assert!(editor.menu_key(KeyCode::Enter));
         assert_eq!(editor.buffer.text(), "echo 猫 | git cherry-pick -- tail");
         editor.buffer.cursor.char_offset = "echo 猫 | git che".chars().count();
-        editor.show_matches(choices(), false, true);
+        editor.show_matches(choices(), false, Filter::Fuzzy);
         editor.menu_key(KeyCode::Enter);
         assert_eq!(editor.buffer.text(), "echo 猫 | git checkout -- tail");
         editor.undo_edit();
@@ -414,7 +437,7 @@ mod tests {
         let mut editor = UnifiedEditor::command(String::new(), &[]);
         editor.buffer.replace_with("npm run db");
         let names = ["dev:build", "dev:bundle"].map(|s| (s.to_string(), String::new()));
-        editor.show_matches(names.into(), false, true);
+        editor.show_matches(names.into(), false, Filter::Fuzzy);
         assert_eq!(editor.buffer.text(), "npm run db");
         assert!(editor.narrow_matches('n'));
         assert!(editor.menu_key(KeyCode::Tab));

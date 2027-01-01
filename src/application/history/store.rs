@@ -12,6 +12,9 @@ const HISTORY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history (
     draft INTEGER NOT NULL DEFAULT 0, owner_pid INTEGER
 );
 CREATE INDEX IF NOT EXISTS history_drafts ON history(owner_pid) WHERE owner_pid IS NOT NULL;
+CREATE TABLE IF NOT EXISTS directory_visits (
+    id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, path TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS history_import (
     source TEXT PRIMARY KEY, file_id TEXT
 );";
@@ -52,8 +55,21 @@ impl Store {
     fn initialize(db: &mut Connection, dir: &Path) -> MigrationResult<()> {
         // Serialize first launch and legacy import across concurrent terminals.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let seed_visits = !tx.table_exists(None, "directory_visits")?;
         tx.execute_batch(HISTORY_SCHEMA)?;
         let attached = Self::import_history(&tx, dir)?;
+        if seed_visits {
+            // Existing history has the directory *before* each command. Count
+            // consecutive commands in one directory as one visit per tab.
+            tx.execute_batch(
+                "INSERT INTO directory_visits(session_id,path)
+                 SELECT session_id,cwd FROM (
+                     SELECT id,session_id,cwd,
+                            LAG(cwd) OVER (PARTITION BY session_id ORDER BY id) AS previous
+                     FROM history WHERE session_id IS NOT NULL AND draft=0 AND cwd LIKE '/%'
+                 ) WHERE cwd IS NOT previous ORDER BY id",
+            )?;
+        }
         #[cfg(unix)]
         {
             let mut owners =
@@ -238,6 +254,33 @@ impl Store {
         Ok(())
     }
 
+    pub fn database_path(&self) -> Option<&Path> {
+        self.db.path().map(Path::new)
+    }
+
+    // A visit describes the result of a command, even if it was a function
+    // or a later part of that command failed. Keep a bounded window across tabs.
+    pub fn visit(&mut self, cwd: &Path) -> rusqlite::Result<()> {
+        let Some(path) = cwd.to_str() else {
+            return Ok(());
+        };
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO directory_visits(session_id,path) VALUES (?1,?2)",
+            params![self.session, path],
+        )?;
+        let id = tx.last_insert_rowid();
+        if id % 100 == 0 {
+            tx.execute(
+                "DELETE FROM directory_visits WHERE id <= ?1",
+                [id - RETENTION],
+            )?;
+        }
+        tx.commit()
+    }
+
     pub fn finish(&mut self, code: Option<i32>) -> rusqlite::Result<()> {
         if let Some((id, started)) = self.running.take() {
             self.db.execute(
@@ -304,6 +347,17 @@ impl Store {
     }
 }
 
+// Fetch on the completion worker. Release the read lock before testing
+// filesystem paths, which may be slow or on a disconnected volume.
+pub(in crate::application) fn ranked_directories(database: &Path) -> rusqlite::Result<Vec<String>> {
+    let db = Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_millis(100))?;
+    let mut statement = db.prepare(
+        "SELECT path FROM directory_visits GROUP BY path ORDER BY COUNT(*) DESC, MAX(id) DESC",
+    )?;
+    statement.query_map([], |row| row.get(0))?.collect()
+}
+
 fn history_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
     Ok(HistoryEntry {
         text: row.get(0)?,
@@ -356,6 +410,54 @@ mod tests {
             kind: HistoryKind::Shell,
             mode: HistoryMode::SingleLine,
         }
+    }
+
+    #[test]
+    fn existing_history_seeds_transitions_once_per_session() {
+        let fixture = Fixture::new();
+        let db = persist::open(&fixture.0).unwrap();
+        db.execute_batch(HISTORY_SCHEMA).unwrap();
+        db.execute_batch(
+            "DROP TABLE directory_visits;
+            INSERT INTO history(session_id,command,kind,mode,cwd,draft) VALUES
+            ('a','ls','shell','single_line','/one',0),
+            ('b','ls','shell','single_line','/two',0),
+            ('a','pwd','shell','single_line','/one',0),
+            ('a','ls','shell','single_line','/two',0),
+            ('b','draft','shell','single_line','/draft',1),
+            ('a','ls','shell','single_line','/one',0);",
+        )
+        .unwrap();
+        drop(fixture.open());
+        let store = fixture.open();
+        let count: u32 = db
+            .query_row("SELECT COUNT(*) FROM directory_visits", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(
+            ranked_directories(store.database_path().unwrap()).unwrap(),
+            ["/one", "/two"]
+        );
+    }
+
+    #[test]
+    fn directory_ranking_is_shared_and_counts_visits_instead_of_commands() {
+        let fixture = Fixture::new();
+        let mut a = fixture.open();
+        let mut b = fixture.open();
+        let path = a.database_path().unwrap().to_owned();
+        a.visit(Path::new("/z")).unwrap();
+        b.visit(Path::new("/b")).unwrap();
+        b.visit(Path::new("/z")).unwrap();
+        a.visit(Path::new("/c")).unwrap();
+        a.record(&shell("ls"), Some(Path::new("/b"))).unwrap();
+        assert_eq!(ranked_directories(&path).unwrap(), ["/z", "/c", "/b"]);
+        drop(a);
+        drop(b);
+        let _reopened = fixture.open();
+        assert_eq!(ranked_directories(&path).unwrap(), ["/z", "/c", "/b"]);
     }
 
     #[test]

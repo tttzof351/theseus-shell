@@ -1,5 +1,5 @@
 use super::{
-    Request,
+    Filter, Request,
     dynamic::Cache,
     local,
     spec::{Registry, Source, Target, Template},
@@ -10,9 +10,14 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 #[derive(Debug, Default)]
 pub(super) struct Matches {
-    pub items: BTreeMap<String, String>,
+    pub items: Vec<(String, String)>,
     pub warning: Option<String>,
-    pub allow_fuzzy: bool,
+    pub filter: Filter,
+}
+
+#[derive(Default)]
+struct Candidates {
+    items: BTreeMap<String, String>,
     fuzzy: BTreeMap<String, String>,
 }
 
@@ -28,7 +33,7 @@ pub(super) fn fuzzy(name: &str, prefix: &str) -> bool {
         .all(|q| chars.any(|c| c.eq_ignore_ascii_case(&q)))
 }
 
-impl Matches {
+impl Candidates {
     fn add(&mut self, value: &str, detail: &str, prefix: &str) {
         if value.starts_with(prefix) && !value.is_empty() && !value.contains(char::is_control) {
             self.items
@@ -47,10 +52,15 @@ impl Matches {
                 .or_insert_with(|| detail.replace(char::is_control, " "));
         }
     }
+}
 
+impl Matches {
     pub fn find(req: &mut Request, registry: &mut Registry, cache: &mut Cache) -> Self {
         let token = &req.token;
-        let mut result = Self::default();
+        let mut result = Candidates::default();
+        let mut visits = Vec::new();
+        let mut warning = None;
+        let mut filter = Filter::Prefix;
         let prefix = &token.prefix;
         if token.variable {
             for name in &req.shell.exports {
@@ -59,18 +69,13 @@ impl Matches {
         } else if token.paths_only {
             result.paths(token, &req.cwd, Template::Filepaths, false);
         } else if let Some((command, words)) = token.words.split_first() {
-            let spec = registry.lookup(
-                command,
-                &req.settings,
-                home_dir().as_deref(),
-                &mut result.warning,
-            );
+            let spec = registry.lookup(command, &req.settings, home_dir().as_deref(), &mut warning);
             let target = spec
                 .as_ref()
                 .map_or(Target::Files, |s| s.target(words, prefix));
             match target {
                 Target::Choices(choices) => {
-                    result.allow_fuzzy = true;
+                    filter = Filter::Fuzzy;
                     for item in choices {
                         for name in &item.name {
                             result.suggest(name, &item.description, prefix);
@@ -78,8 +83,9 @@ impl Matches {
                     }
                 }
                 Target::Argument(arg) => {
-                    result.allow_fuzzy =
-                        arg.template.is_none() && arg.source != Some(Source::Processes);
+                    if arg.template.is_none() && arg.source != Some(Source::Processes) {
+                        filter = Filter::Fuzzy;
+                    }
                     for name in &arg.suggestions {
                         result.suggest(name, "", prefix);
                     }
@@ -87,7 +93,12 @@ impl Matches {
                         result.paths(token, &req.cwd, template, false);
                     }
                     if let Some(source) = arg.source {
-                        if let Some(names) = local::names(source, &req.cwd, words, prefix) {
+                        if source == Source::Directories {
+                            if token.directory_query() {
+                                filter = Filter::Directory;
+                                visits = visited_directories(req, &result.items);
+                            }
+                        } else if let Some(names) = local::names(source, &req.cwd, words, prefix) {
                             for name in names {
                                 result.suggest(&name, "", prefix);
                             }
@@ -132,14 +143,50 @@ impl Matches {
                 }
             }
         }
-        if result.items.is_empty() {
-            result.items = std::mem::take(&mut result.fuzzy);
+        let items = if result.items.is_empty() && visits.is_empty() {
+            result.fuzzy
         } else {
-            result.fuzzy.clear();
+            result.items
+        };
+        Self {
+            items: items.into_iter().chain(visits).collect(),
+            warning,
+            filter,
         }
-        result
     }
+}
 
+fn visited_directories(req: &Request, local: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    let Some(database) = &req.history_db else {
+        return Vec::new();
+    };
+    let Ok(paths) = crate::application::history::ranked_directories(database) else {
+        return Vec::new();
+    };
+    let home = home_dir();
+    paths
+        .into_iter()
+        .take_while(|_| !req.reply.is_closed())
+        .filter_map(|path| {
+            let dir = Path::new(&path);
+            let name = dir.file_name()?.to_str()?;
+            if !dir.is_absolute()
+                || path.contains(char::is_control)
+                || !name.starts_with(&req.token.prefix)
+                || (dir.parent() == Some(&req.cwd) && local.contains_key(&format!("{name}/")))
+                || !dir.is_dir()
+            {
+                return None;
+            }
+            Some((
+                req.token.directory_value(&path, home.as_deref()),
+                String::new(),
+            ))
+        })
+        .collect()
+}
+
+impl Candidates {
     fn dynamic(&mut self, source: Source, data: &str, prefix: &str) {
         for line in data.lines() {
             match source {
@@ -208,13 +255,66 @@ mod tests {
             cwd: cwd.to_owned(),
             settings: Default::default(),
             shell: Default::default(),
+            history_db: None,
             reply,
         };
         req.settings.spec_dirs.clear();
         Matches::find(&mut req, &mut Registry::default(), &mut Cache::default())
             .items
-            .into_keys()
+            .into_iter()
+            .map(|(value, _)| value)
             .collect()
+    }
+
+    #[test]
+    fn cd_history_respects_explicit_paths_modes_and_personal_specs() {
+        let dir = crate::common::tmp_files::JobDirectory::new().unwrap();
+        let cwd = dir.0.join("current");
+        let visited = dir.0.join("visited");
+        fs::create_dir(&cwd).unwrap();
+        fs::create_dir(&visited).unwrap();
+        let mut history =
+            crate::application::history::History::open(Some(dir.0.clone()), Some(&cwd));
+        history.visit(&visited);
+        let mut registry = Registry::default();
+        let mut find = |line: &str, mode, builtin_specs| {
+            let (reply, _rx) = oneshot::channel();
+            let mut req = Request {
+                token: Token::parse(line, line.chars().count(), mode, true).unwrap(),
+                cwd: cwd.clone(),
+                settings: crate::agent::config::CompletionSettings {
+                    spec_dirs: vec![dir.0.clone()],
+                    builtin_specs,
+                    ..Default::default()
+                },
+                history_db: history.database_path().map(Path::to_owned),
+                shell: Default::default(),
+                reply,
+            };
+            Matches::find(&mut req, &mut registry, &mut Cache::default()).items
+        };
+        for line in [
+            "cd ",
+            "cd -",
+            "cd ./vis",
+            "cd ../absent/vis",
+            "cd /absent/vis",
+            "cd ~/absent/vis",
+            "cat vis",
+            "/ask cd vis",
+        ] {
+            assert!(find(line, EditorMode::Command, true).is_empty(), "{line}");
+        }
+        assert!(find("cd vis", EditorMode::Ask, true).is_empty());
+        assert!(find("cd vis", EditorMode::Command, false).is_empty());
+        assert_eq!(find("cd vis", EditorMode::Shell, true).len(), 1);
+        assert_eq!(find("/shell cd vis", EditorMode::Command, true).len(), 1);
+        fs::write(
+            dir.0.join("cd.json"),
+            r#"{"name":"cd","args":{"template":"folders"}}"#,
+        )
+        .unwrap();
+        assert!(find("cd vis", EditorMode::Command, true).is_empty());
     }
 
     #[test]

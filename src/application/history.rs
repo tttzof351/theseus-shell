@@ -10,6 +10,7 @@ use std::{
 
 pub(super) mod search;
 mod store;
+pub(super) use store::ranked_directories;
 use store::{Snapshot, Store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
@@ -95,6 +96,18 @@ impl History {
                 self.store = None;
                 None
             }
+        }
+    }
+
+    pub fn database_path(&self) -> Option<&Path> {
+        self.store.as_ref()?.database_path()
+    }
+
+    pub fn visit(&mut self, cwd: &Path) {
+        if let Some(store) = &mut self.store
+            && let Err(error) = store.visit(cwd)
+        {
+            eprintln!("Could not record directory visit: {error}");
         }
     }
 

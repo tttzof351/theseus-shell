@@ -142,6 +142,41 @@ export const scenarios = {
       normalExcludes: ['Мои документы/', 'SECOND_OK'],
     },
   },
+  'completion-cd-current': {
+    completed: {
+      cursorAfter: 'tester theseus-shell> cd ~/Projects/theseus-shell/',
+    },
+    'from-home': {
+      cursorAfter: 'tester euclid> cd ~/Projects/theseus-shell/',
+    },
+  },
+  'completion-cd-history': {
+    mixed: {
+      cursorAfter: 'tester theseus-shell> cd okko',
+      cyan: ['> okko-local/'],
+      screenContains: ['~/Projects/okko-web/', '~/Projects/okko-air/'],
+    },
+    menu: {
+      cursorAfter: 'tester theseus-shell> cd okko',
+      cyan: ['> ~/Projects/okko-web/'],
+      screenContains: ['~/Projects/okko-air/'],
+      screenExcludes: ['okko-deleted'],
+    },
+    filtered: {
+      cursorAfter: 'tester theseus-shell> cd okko-a',
+      cyan: ['> ~/Projects/okko-air/'],
+      screenExcludes: ['okko-web'],
+    },
+    accepted: {
+      cursorAfter: 'tester theseus-shell> cd ~/Projects/okko-air/',
+      normalExcludes: ['> ~/Projects/okko-air/', '> ~/Projects/okko-web/'],
+    },
+    entered: {
+      cursorAfter: 'tester okko-web> ',
+      normalOnce: ['cd ~/Projects/okko-web/'],
+      normalExcludes: ['> ~/Projects/okko-air/', '> ~/Projects/okko-web/'],
+    },
+  },
   'completion-context': {
     scripts: {
       cursorAfter: 'tester theseus-shell> npm run build:',

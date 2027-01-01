@@ -1,6 +1,7 @@
 //! Parse just enough of an unfinished line to locate a word and its quoting.
 //! No expansion, evaluation or execution of the user's input.
 use super::EditorMode;
+use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub(super) struct Token {
@@ -11,6 +12,7 @@ pub(super) struct Token {
     pub paths_only: bool,
     pub slash_commands: bool,
     pub variable: bool,
+    bare_name: bool,
     close_brace: bool,
     quote: Option<char>,
     closed: bool,
@@ -99,6 +101,7 @@ impl Token {
                     start,
                     end,
                     variable: true,
+                    bare_name: false,
                     close_brace: braced
                         && !matches!(
                             chars.get(end),
@@ -148,10 +151,38 @@ impl Token {
             paths_only,
             slash_commands,
             variable: false,
+            bare_name: !chars[start..i].contains(&'/'),
             close_brace: false,
             quote: opening,
             closed: quote.is_none(),
         })
+    }
+
+    pub fn directory_query(&self) -> bool {
+        self.bare_name
+            && !self.prefix.is_empty()
+            && !self.prefix.starts_with(['-', '~', '$'])
+            && !matches!(self.prefix.as_str(), "." | "..")
+    }
+
+    pub fn directory_value(&self, path: &str, home: Option<&Path>) -> String {
+        // Tilde only expands outside quotes. Absolute paths work in either form.
+        if self.quote.is_none()
+            && let Some(home) = home
+            && let Ok(relative) = Path::new(path).strip_prefix(home)
+            && !relative.as_os_str().is_empty()
+        {
+            return format!("~/{}/", relative.display());
+        }
+        format!("{path}/")
+    }
+
+    pub fn render_directory(&self, value: &str) -> String {
+        if let Some(relative) = value.strip_prefix("~/") {
+            format!("~/{}", self.render_prefix(relative))
+        } else {
+            self.render(value)
+        }
     }
 
     pub fn render(&self, value: &str) -> String {
@@ -233,6 +264,25 @@ mod tests {
         assert_eq!(token.render("a'b"), "'a'\\''b'");
         assert_eq!(parse("cat \"some f").render("some file$"), "\"some file\\$");
         assert_eq!(parse("cat a").render("a `x`;"), r"a\ \`x\`\;");
+    }
+
+    #[test]
+    fn visited_paths_preserve_quoting_and_explicit_path_suffixes() {
+        let home = Some(Path::new("/home/u"));
+        let path = "/home/u/Проект $test";
+        for (line, expected) in [
+            ("cd Про", r"~/Проект\ \$test/"),
+            ("cd 'Про'", "'/home/u/Проект $test/'"),
+            ("cd \"Про\"", r#""/home/u/Проект \$test/""#),
+        ] {
+            let token = parse(line);
+            assert_eq!(
+                token.render_directory(&token.directory_value(path, home)),
+                expected
+            );
+        }
+        let token = Token::parse("cd dir/file", 6, EditorMode::Command, true).unwrap();
+        assert!(!token.directory_query());
     }
 
     #[test]

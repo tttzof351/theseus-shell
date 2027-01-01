@@ -80,6 +80,8 @@ pub(super) enum Template {
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Source {
+    #[serde(rename = "history.directories")]
+    Directories,
     #[serde(rename = "ssh.hosts")]
     Hosts,
     #[serde(rename = "make.targets")]

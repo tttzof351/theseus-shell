@@ -22,6 +22,9 @@ pub(super) fn run_interactive_application(
     exit_when_command_editor_returns: bool,
 ) -> io::Result<i32> {
     if !exit_when_command_editor_returns {
+        if let Some(path) = &app.working_dir {
+            app.history.visit(path);
+        }
         app.refresh_skill_preview();
     }
     app.ensure_shell_session()?;

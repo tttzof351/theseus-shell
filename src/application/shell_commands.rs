@@ -105,7 +105,9 @@ impl Application {
         self.last_command_status = output.status_code.unwrap_or(1);
         if let Ok(working_dir) = session.current_working_dir()
             && env::set_current_dir(&working_dir).is_ok()
+            && self.working_dir.as_ref() != Some(&working_dir)
         {
+            self.history.visit(&working_dir);
             self.working_dir = Some(working_dir);
         }
         self.shell_commands = session.commands.clone();

@@ -159,12 +159,29 @@ Try `git che`, `git checkout feat`, `cargo bu`, `cd /us` or `/sta` followed by
 **Tab**. Command lookup follows the shell’s current `PATH`. Bash and Zsh also
 supply alias and function names. In `/ask`, Tab only completes paths.
 
+For `cd`, **Tab** matches the start of a folder name against both local and
+previously visited directories. Local matches appear first. A folder found
+in both lists appears once, using its local path. For example, `cd thes`
+can complete to `cd ~/Projects/theseus-shell/` even inside that project.
+Keep typing to filter the menu by folder name. An empty argument, `cd -`
+and paths containing `/` keep their usual completion behavior.
+
+Tabs share the last roughly 10,000 visits in `persist.sqlite3`. Each interactive
+tab records its starting folder and subsequent directory changes. Repeating
+`cd` to the same folder counts as a single visit. Theseus skips missing
+directories and ranks paths by visit count, breaking ties by most recent
+visit. On upgrade, Theseus initializes the list once from the working
+directories in command history.
+To use local folders only, put
+`{"name":"cd","args":{"template":"folders"}}` in `~/.theseus/completions/cd.json`.
+
 For subcommands, flags and named arguments, Tab prefers a prefix match.
 If none match, type at least two characters in order, such as `make rdbg`
 for `release-debug`. Paths, PIDs and variables use prefix matching only.
 
 | Example before Tab | Suggestions | JSON source |
 | --- | --- | --- |
+| `cd thes` | Previously visited directories alongside local folders | `history.directories` |
 | `npm run ` | Script names in the current `package.json` | `npm.scripts` |
 | `make ` | Literal targets in GNUmakefile, makefile or Makefile | `make.targets` |
 | `ssh user@` | Literal Host aliases in `~/.ssh/config` | `ssh.hosts` |
