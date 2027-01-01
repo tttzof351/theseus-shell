@@ -151,6 +151,30 @@ and `/compact` omits it from the summary and recent questions.
 Older sessions still load. Earlier versions of Theseus may be unable to
 resume sessions that contain working directory or shell command reminders.
 
+## Follow-up questions
+
+Type a question and press Enter while the agent is working. Use Ctrl+G to
+switch the draft to Agent or use `/ask`. Shell commands stay in the editor
+until the agent finishes and you submit them. Pasting alone never sends a
+question.
+
+- During a model response, Theseus closes the request, keeps the text
+  received so far and discards any uncommitted tool calls. Pending questions
+  go into the next request as separate messages in submission order. Only
+  one model request runs at a time.
+- During tool execution, started tools keep running. Theseus skips calls
+  that have yet to start in a later group. The agent can answer immediately
+  or use `wait(job_id)`. Another question interrupts that wait. While a
+  foreground group is outstanding, `wait` is the only available tool.
+- Each foreground result reaches the conversation once, through a direct
+  reply, a wait or a completion reminder. Ctrl+C cancels the current
+  operation and its foreground jobs. `/resume` restores saved results.
+  It cannot reattach to processes from a saved conversation.
+
+The queue holds up to 32 pending questions or 1 MiB in total. If the queue
+is full, the draft stays editable. Each batch of new questions starts a
+fresh `max_turns` budget. Existing configurations need no changes.
+
 ## Parallel tool calls
 
 Theseus waits for the model's complete response before starting tools. It runs
@@ -186,9 +210,12 @@ The agent can use these arguments for the `bash` tool.
 }
 ```
 
-By default `background` is false. A background call returns the PID, status,
-log path and initial stdout and stderr after `wait_seconds` (0–30, default 2)
-or sooner if the command exits. A running PID does not guarantee readiness.
+By default `background` is false. A background call returns the PID, job ID,
+status, log path and initial stdout and stderr after `wait_seconds` (0–30,
+default 2) or sooner if the command exits or you send a question. The agent
+can use `wait(job_id)` to get the exit status and a bounded tail of the log.
+A background exit never starts a model request on its own.
+A running PID does not guarantee readiness.
 Check the port or health endpoint separately. The agent can use `read_file`
 or `tail` on the log. Later output stays out of the terminal.
 

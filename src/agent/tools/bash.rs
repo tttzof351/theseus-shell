@@ -43,7 +43,7 @@ impl AgentTool for BashTool {
                         "command": { "type": "string", "description": "Command to execute with the system shell." },
                         "background": {
                             "type": "boolean", "default": false,
-                            "description": "For long-running services, start a separate process in the current directory with exported environment only. Run in the foreground without & or daemonizing. Returns PID, rotating log path and initial output. Running does not imply ready. Jobs stop when Theseus exits."
+                            "description": "For long-running services, start a separate process in the current directory with exported environment only. Run in the foreground without & or daemonizing. Returns PID, job_id for wait, rotating log path and initial output. Running does not imply ready. Jobs stop when Theseus exits."
                         },
                         "wait_seconds": {
                             "type": "integer", "minimum": 0, "maximum": 30, "default": 2,
@@ -142,12 +142,14 @@ struct BashCommandOutput {
 
 impl BashCommandOutput {
     fn into_tool_output(self) -> ToolOutput {
-        ToolOutput::text(format!(
+        let mut result = ToolOutput::text(format!(
             "status: {}\nCommand output log: {}\nOutput:\n{}",
             self.command_output.status_code.unwrap_or(1),
             self.log_path.display(),
             self.command_output.transcript_lossy()
-        ))
+        ));
+        result.exit_code = self.command_output.status_code;
+        result
     }
 }
 
@@ -440,7 +442,10 @@ fn run_background(
     if bytes.len() > MAX_TOOL_PREVIEW_BYTES {
         text.push_str("\n[initial output capped at 256 KiB]");
     }
-    Ok(ToolOutput::text(format!("{header}Initial output:\n{text}")))
+    Ok(ToolOutput::receipt(
+        format!("{header}job_id: {}\nInitial output:\n", started.job_id),
+        &text,
+    ))
 }
 
 fn run_standalone(

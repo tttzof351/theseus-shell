@@ -429,6 +429,73 @@ mod tests {
     }
 
     #[test]
+    fn chatgpt_interrupt_closes_previous_socket_and_discards_responses_items() {
+        use crate::{
+            agent::AgentRunContext,
+            common::{
+                cancellation::CancellationEvent,
+                events::{EventSink, OutputEvent},
+            },
+        };
+        use std::{io::Read, time::Duration};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut agent, path) =
+            fixture(format!("http://{}", server.local_addr().unwrap()), u64::MAX);
+        let cancellation = CancellationEvent::new();
+        let (sink, events) = EventSink::channel(cancellation.clone());
+        let id = sink.operation();
+        let context = AgentRunContext {
+            output: Some(sink),
+            cancellation,
+            ..Default::default()
+        };
+        let inbox = context.inbox.clone();
+        inbox.open(id);
+        let worker = thread::spawn(move || agent.run_with_context("start", context));
+        let headers =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        let (mut first, _, _) = receive(&server);
+        write!(first, "{headers}").unwrap();
+        for event in [
+            json!({"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"PRIVATE"}}),
+            json!({"type":"response.output_item.done","item":{"type":"function_call","call_id":"discard","name":"bash","arguments":"{}"}}),
+            json!({"type":"response.output_text.delta","delta":"Привет"}),
+        ] {
+            write!(first, "data: {event}\n\n").unwrap();
+        }
+        while !matches!(events.recv_timeout(Duration::from_secs(5)).unwrap().event,
+            OutputEvent::TextAppended { ref text, .. } if text == "Привет")
+        {}
+        // Accept the next request independently, without draining the first.
+        // The probe must see a live socket before the interruption.
+        first.set_nonblocking(true).unwrap();
+        assert_eq!(
+            first.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(inbox.submit(id, "next"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let accept = thread::spawn(move || tx.send(receive(&server)).unwrap());
+        let (mut second, _, body) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        accept.join().unwrap();
+        assert_eq!(first.read(&mut [0]).unwrap(), 0);
+        let request: Value = serde_json::from_str(&body).unwrap();
+        let input = request["input"].as_array().unwrap();
+        assert!(input.ends_with(&[
+            json!({"role":"assistant","content":"Привет"}),
+            json!({"role":"user","content":"next"}),
+        ]));
+        assert!(!body.contains("PRIVATE") && !body.contains("discard"));
+        let event = json!({"type":"response.completed","response":{"status":"completed","output":[
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}
+        ]}});
+        write!(second, "{headers}data: {event}\n\n").unwrap();
+        assert_eq!(worker.join().unwrap().unwrap(), "ok\n");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn chatgpt_real_http_runs_tool_then_streams_answer_and_compacts() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let (mut agent, path) =

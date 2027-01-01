@@ -569,6 +569,15 @@ fn full_ingress_cancel_and_disconnect_close_http_before_block_cleanup() {
 
 #[test]
 fn cancel_after_done_during_block_cleanup_prevents_trajectory_commit_and_tools() {
+    race_after_done(false);
+}
+
+#[test]
+fn queued_followups_win_before_commit_and_share_one_request_without_calls() {
+    race_after_done(true);
+}
+
+fn race_after_done(followup: bool) {
     use crate::common::events::OUTPUT_QUEUE_CAPACITY;
     let cancellation = CancellationEvent::new();
     let (sink, events) = EventSink::channel(cancellation.clone());
@@ -582,16 +591,31 @@ fn cancel_after_done_during_block_cleanup_prevents_trajectory_commit_and_tools()
     let command = format!("printf forbidden > '{}'", effect.display());
     let (release, released) = mpsc::channel();
     let (closed_tx, closed) = mpsc::channel();
-    let (url, server) = server(1, move |_, stream, _| {
-        stream.write_all(SSE_HEADERS).unwrap();
-        stream
-            .write_all(delta("VALIDATED_PREFIX").as_bytes())
-            .unwrap();
-        released.recv_timeout(TIMEOUT).unwrap();
-        write!(stream, "data: {}\n\ndata: [DONE]\n\n", json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"do_not_run","type":"function","function":{"name":"bash","arguments":json!({"command":command}).to_string()}}]},"finish_reason":"tool_calls"}]})).unwrap();
-        assert_closed(stream);
-        closed_tx.send(()).unwrap();
-    });
+    let (url, server) = server(
+        if followup { 2 } else { 1 },
+        move |attempt, stream, request| {
+            if attempt == 1 {
+                let messages = request["messages"].as_array().unwrap();
+                assert!(messages.ends_with(&[
+                    json!({"role":"assistant","content":"VALIDATED_PREFIX"}),
+                    json!({"role":"user","content":"first"}),
+                    json!({"role":"user","content":"second"}),
+                ]));
+                assert!(!request["messages"].to_string().contains("do_not_run"));
+                stream.write_all(SSE_HEADERS).unwrap();
+                write!(stream, "{}{}", delta("answer"), done()).unwrap();
+                return;
+            }
+            stream.write_all(SSE_HEADERS).unwrap();
+            stream
+                .write_all(delta("VALIDATED_PREFIX").as_bytes())
+                .unwrap();
+            released.recv_timeout(TIMEOUT).unwrap();
+            write!(stream, "data: {}\n\ndata: [DONE]\n\n", json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"do_not_run","type":"function","function":{"name":"bash","arguments":json!({"command":command}).to_string()}}]},"finish_reason":"tool_calls"}]})).unwrap();
+            assert_closed(stream);
+            closed_tx.send(()).unwrap();
+        },
+    );
     let mut agent = agent(url);
     agent
         .header
@@ -601,6 +625,9 @@ fn cancel_after_done_during_block_cleanup_prevents_trajectory_commit_and_tools()
         cancellation: cancellation.clone(),
         ..Default::default()
     };
+    let inbox = context.inbox.clone();
+    let id = sink.operation();
+    inbox.open(id);
     let worker = thread::spawn(move || {
         let result = agent.run_with_context("test race", context);
         (agent, result)
@@ -617,21 +644,35 @@ fn cancel_after_done_during_block_cleanup_prevents_trajectory_commit_and_tools()
     }
     release.send(()).unwrap();
     // This proves DONE was validated and the runtime closed while block finishes
-    // are held by a full queue. Cancel before allowing control back to the loop.
+    // are held by a full queue. Interrupt before allowing control back to the loop.
     closed.recv_timeout(TIMEOUT).unwrap();
-    cancellation.cancel();
+    if followup {
+        assert!(inbox.submit(id, "first"));
+        assert!(inbox.submit(id, "second"));
+    } else {
+        cancellation.cancel();
+    }
     for _ in 0..OUTPUT_QUEUE_CAPACITY + 2 {
         events.recv_timeout(TIMEOUT).unwrap();
     }
     let (agent, result) = worker.join().unwrap();
-    assert_eq!(result.unwrap(), "Agent request interrupted.\n");
+    assert_eq!(
+        result.unwrap(),
+        if followup {
+            "answer\n"
+        } else {
+            "Agent request interrupted.\n"
+        }
+    );
     assert!(!effect.exists());
-    assert!(
+    assert_eq!(
         agent
             .trajectory
             .iter()
             .filter_map(|entry| entry.message())
-            .all(|message| message.role != "assistant")
+            .filter(|message| message.role == "assistant")
+            .count(),
+        if followup { 2 } else { 0 }
     );
     server.join().unwrap();
     std::fs::remove_dir_all(directory).unwrap();

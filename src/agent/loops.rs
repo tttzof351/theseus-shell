@@ -1,12 +1,15 @@
-use std::{io, io::Write, path::Path};
+use std::{collections::HashSet, io, io::Write, path::Path};
 
 use super::{
     Agent,
     completion_output::RunResult,
     core::{AgentRunContext, ensure_trailing_newline},
-    messages::{ChatMessage, TrajectoryMessage},
+    inbox::Event,
+    jobs::RunJobs,
+    llm::Request,
+    messages::{ChatMessage, ToolCall, TrajectoryMessage},
     reminder::Reminder,
-    tools::{ToolAttachment, ToolOutput, execute_batch},
+    tools::ToolOutput,
 };
 use crate::{
     common::{
@@ -73,113 +76,211 @@ impl Agent {
         self.push_message(ChatMessage::user(prompt.to_string()));
         self.write_trajectory();
 
-        let mut reported_skills = std::collections::HashSet::new();
-        for _ in 0..self.max_agent_turns {
-            let completion = match self.request_completion(&context.cancellation) {
-                Ok(message) => message,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {
-                    self.push_message(ChatMessage::user(
-                        "LLM request was interrupted by the user.",
-                    ));
-                    self.write_trajectory();
-                    return Ok("Agent request interrupted.\n".to_string().into());
-                }
-                Err(err) => return Err(err),
-            };
-            let trajectory_message = completion.trajectory;
-            let message = trajectory_message
-                .message()
-                .cloned()
-                .ok_or_else(|| io::Error::other("LLM response did not contain a chat message"))?;
-            let content = message.content_text().unwrap_or_default();
-            let tool_message = message
-                .content_text()
-                .as_deref()
-                .filter(|content| !content.trim().is_empty())
-                .or(message.reasoning.as_deref())
-                .unwrap_or_default()
-                .to_string();
-            let tool_calls = message.tool_calls.clone().unwrap_or_default();
+        context.job_scope = self.job_scope;
+        let jobs = RunJobs::new(&context);
+        self.run_turns(&context, jobs)
+    }
 
-            if context.cancellation.cancel_if_interrupted() {
+    fn run_turns(&mut self, c: &AgentRunContext, mut jobs: RunJobs<'_>) -> io::Result<RunResult> {
+        let mut skills = HashSet::new();
+        let mut turns = 0;
+        loop {
+            if c.cancellation.cancel_if_interrupted() {
+                return Ok("Agent request interrupted.\n".to_string().into());
+            }
+            // A new user question gets its own tool budget. Close intake
+            // atomically at the limit so an accepted question cannot be lost.
+            if turns >= self.max_agent_turns && c.inbox.commit(true) {
+                return Ok("Agent stopped: reached maximum tool loop turns.\n"
+                    .to_string()
+                    .into());
+            }
+            if self.accept_events(c, &jobs, &mut skills)? {
+                turns = 0;
+            }
+            let mut request = Request::new(&c.cancellation, &c.inbox);
+            request.tools = jobs.tools();
+            let result = self.request_turn(&mut request);
+            if c.cancellation.cancel_if_interrupted()
+                || result
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted && !c.inbox.has_input())
+            {
                 self.push_message(ChatMessage::user(
                     "LLM request was interrupted by the user.",
                 ));
                 self.write_trajectory();
                 return Ok("Agent request interrupted.\n".to_string().into());
             }
-            self.push_trajectory_message(trajectory_message);
+            let has_calls = result
+                .as_ref()
+                .ok()
+                .and_then(|r| r.trajectory.message())
+                .and_then(|m| m.tool_calls.as_ref())
+                .is_some_and(|calls| !calls.is_empty());
+            let finish = !has_calls && !jobs.outstanding();
+            if !c.inbox.commit(finish) {
+                // A validated but uncommitted response can still lose this race.
+                // Never retain reasoning, Responses items or executable calls.
+                if !request.prefix.is_empty() {
+                    self.push_message(ChatMessage {
+                        role: "assistant".into(),
+                        ..ChatMessage::user(request.prefix)
+                    });
+                    self.write_trajectory();
+                }
+                continue;
+            }
+            let completion = result?;
+            let message = completion
+                .trajectory
+                .message()
+                .ok_or_else(|| io::Error::other("Missing assistant message"))?;
+            let content = message.content_text().unwrap_or_default();
+            let calls = message.tool_calls.clone().unwrap_or_default();
+            if !calls.is_empty() && c.output.is_none() {
+                log_assistant_tool_message(if content.trim().is_empty() {
+                    message.reasoning.as_deref().unwrap_or_default()
+                } else {
+                    &content
+                })?;
+            }
+            self.push_trajectory_message(completion.trajectory);
             self.write_trajectory();
-
             if let Some(error) = self.context_tokens_limit_error() {
+                self.skip_calls(&calls, "Skipped: context token limit exceeded.");
                 return Ok(error.into());
             }
-
-            if tool_calls.is_empty() {
+            if finish {
                 return Ok(RunResult {
                     text: ensure_trailing_newline(content),
                     presentation: completion.presentation,
                 });
             }
-
-            if context.output.is_none() {
-                log_assistant_tool_message(&tool_message)?;
+            if calls.is_empty() {
+                jobs.await_event();
+                continue;
             }
+            turns += 1;
+            if !self.run_calls(&calls, c, &mut jobs, &mut skills)? {
+                return Ok("Agent tool execution interrupted.\n".to_string().into());
+            }
+        }
+    }
 
-            let mut tool_calls = tool_calls.into_iter();
-            while !tool_calls.as_slice().is_empty() {
-                let results = execute_batch(self, tool_calls.as_slice(), &context);
-                let mut interrupted = false;
-                for result in results {
-                    let tool_call = tool_calls.next().expect("one result per call");
-                    let mut output = match result {
-                        Ok(mut output) => {
-                            output.text = truncate_utf8_to_bytes(
-                                &output.text,
-                                self.max_tool_output_bytes,
-                                TruncatePosition::Middle,
-                            );
-                            output
-                        }
-                        Err(err) if err.kind() == io::ErrorKind::Interrupted => {
-                            interrupted = true;
-                            ToolOutput::text(INTERRUPTED_TOOL_OUTPUT)
-                        }
-                        Err(err) => return Err(err),
-                    };
-                    let skill_read = output.skill_read.take();
-                    self.push_tool_output_message(tool_call.id, output);
-                    self.write_trajectory();
-                    if !interrupted
-                        && let Some(name) = skill_read
-                        && reported_skills.insert(name.clone())
-                    {
-                        // Finish pending tool-call pairs even if the UI cancels during publication.
-                        if let Err(err) = super::skills::notice(
-                            context.output.as_ref(),
-                            &format!("Skill read: {name}"),
-                        ) && err.kind() != io::ErrorKind::Interrupted
-                        {
-                            return Err(err);
-                        }
-                    }
+    fn skip_calls(&mut self, calls: &[ToolCall], reason: &str) {
+        for call in calls {
+            self.push_tool_output_message(call.id.clone(), ToolOutput::text(reason));
+        }
+        self.write_trajectory();
+    }
+
+    fn run_calls(
+        &mut self,
+        mut calls: &[ToolCall],
+        c: &AgentRunContext,
+        jobs: &mut RunJobs<'_>,
+        skills: &mut HashSet<String>,
+    ) -> io::Result<bool> {
+        // The first batch was authorized by commit. Subsequent batches each
+        // have their own input boundary after the previous results.
+        while !calls.is_empty() {
+            let results = jobs.dispatch(self, calls);
+            let interrupted = results.iter().any(|r| {
+                r.as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+            });
+            let (batch, pending) = calls.split_at(results.len());
+            for (call, result) in batch.iter().zip(results) {
+                let output = self.prepare_result(result, c, skills)?;
+                self.push_tool_output_message(call.id.clone(), output);
+            }
+            self.write_trajectory();
+            calls = pending;
+            if interrupted || c.cancellation.cancel_if_interrupted() {
+                self.skip_calls(calls, INTERRUPTED_TOOL_OUTPUT);
+                return Ok(false);
+            }
+            if !calls.is_empty() && !c.inbox.commit(false) {
+                self.skip_calls(
+                    calls,
+                    "Skipped before dispatch due to new user input. Reconsider this action.",
+                );
+                break;
+            }
+        }
+        Ok(true)
+    }
+
+    fn prepare_result(
+        &self,
+        result: io::Result<ToolOutput>,
+        c: &AgentRunContext,
+        skills: &mut HashSet<String>,
+    ) -> io::Result<ToolOutput> {
+        let mut output = match result {
+            Ok(output) => output,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                ToolOutput::text(INTERRUPTED_TOOL_OUTPUT)
+            }
+            Err(e) => ToolOutput::text(format!("Tool execution failed: {e}")),
+        };
+        if output.text.len() > self.max_tool_output_bytes && output.header_bytes < output.text.len()
+        {
+            let body = output.text.split_off(output.header_bytes);
+            output.text.push_str(&truncate_utf8_to_bytes(
+                &body,
+                self.max_tool_output_bytes
+                    .saturating_sub(output.header_bytes),
+                TruncatePosition::Middle,
+            ));
+        }
+        if let Some(name) = output.skill_read.take()
+            && skills.insert(name.clone())
+            && let Err(err) =
+                super::skills::notice(c.output.as_ref(), &format!("Skill read: {name}"))
+            && err.kind() != io::ErrorKind::Interrupted
+        {
+            return Err(err);
+        }
+        Ok(output)
+    }
+
+    fn accept_events(
+        &mut self,
+        c: &AgentRunContext,
+        jobs: &RunJobs<'_>,
+        skills: &mut HashSet<String>,
+    ) -> io::Result<bool> {
+        let events = c.inbox.drain();
+        let mut new_question = false;
+        let before = self.trajectory.len();
+        for event in events {
+            match event {
+                Event::User(text) => {
+                    new_question = true;
+                    self.push_message(ChatMessage::user(text));
                 }
-                if interrupted || context.cancellation.cancel_if_interrupted() {
-                    for pending_tool_call in tool_calls {
-                        self.push_tool_output_message(
-                            pending_tool_call.id,
-                            ToolOutput::text(INTERRUPTED_TOOL_OUTPUT),
-                        );
+                Event::Done(job_id) => {
+                    if let Some((tool, result)) = jobs.notify(&job_id) {
+                        let mut output = self.prepare_result(result, c, skills)?;
+                        self.push_trajectory_message(TrajectoryMessage::Reminder {
+                            reminder: Reminder::ToolCompleted {
+                                job_id,
+                                tool: tool.into(),
+                                image: output.take_image(),
+                                exit_code: output.exit_code,
+                                output: output.text,
+                            },
+                        });
                     }
-                    self.write_trajectory();
-                    return Ok("Agent tool execution interrupted.\n".to_string().into());
                 }
             }
         }
-
-        Ok("Agent stopped: reached maximum tool loop turns.\n"
-            .to_string()
-            .into())
+        if self.trajectory.len() != before {
+            self.write_trajectory();
+        }
+        Ok(new_question)
     }
 
     fn context_tokens_limit_error(&self) -> Option<String> {
@@ -203,9 +304,8 @@ impl Agent {
         ))
     }
 
-    fn push_tool_output_message(&mut self, tool_call_id: String, output: ToolOutput) {
-        if let Some(ToolAttachment::Image { data_url, .. }) = output.attachments.into_iter().next()
-        {
+    fn push_tool_output_message(&mut self, tool_call_id: String, mut output: ToolOutput) {
+        if let Some(data_url) = output.take_image() {
             self.push_message(ChatMessage::tool_multimodal(
                 tool_call_id,
                 output.text,

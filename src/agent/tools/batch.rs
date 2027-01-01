@@ -46,57 +46,108 @@ pub(super) fn parallel_map<T: Sync, R: Send>(
     })
 }
 
-/// Consume a bounded prefix only. Never submit the next batch before the
-/// caller commits these results and checks cancellation.
-pub(in crate::agent) fn execute_batch(
+/// Snapshot only the execution dependencies, never the agent trajectory.
+pub(in crate::agent) struct Batch {
+    calls: Vec<ToolCall>,
+    local: Vec<String>,
+    web: crate::agent::config::WebSearchSettings,
+    mcp: crate::agent::mcp::McpManager,
+}
+
+impl Batch {
+    pub fn plan(agent: &Agent, pending: &[ToolCall]) -> Self {
+        let calls = &pending[..pending.len().min(MAX_PARALLEL)];
+        let count = if agent
+            .body
+            .get("parallel_tool_calls")
+            .and_then(|v| v.as_bool())
+            == Some(false)
+        {
+            1
+        } else if read_only(&calls[0]) {
+            calls.iter().take_while(|c| read_only(c)).count()
+        } else if agent.build_in_tools.iter().any(|t| t == "bash") {
+            calls.iter().map_while(independent_bash).count().max(1)
+        } else {
+            1
+        };
+        Self {
+            calls: calls[..count].to_vec(),
+            local: agent.build_in_tools.clone(),
+            web: agent.web_search.clone(),
+            mcp: agent.mcp.clone(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.calls.len()
+    }
+
+    pub fn background(&self) -> bool {
+        let f = &self.calls[0].function;
+        f.name == "bash"
+            && args::parse_arguments(&f.arguments).is_ok_and(|v| v["background"] == true)
+    }
+
+    // Publish independent reads at completion, even if a sibling is still
+    // running. The PTY reports a shell group's exit statuses together.
+    pub fn publish(&self, context: &AgentRunContext, jobs: &[crate::agent::jobs::Job]) {
+        if self.len() > 1 && read_only(&self.calls[0]) {
+            let indices = (0..jobs.len()).collect::<Vec<_>>();
+            let workers = parallel_map(&indices, |&i| {
+                jobs[i].complete(registry::execute_tool_call(
+                    &self.calls[i],
+                    &self.local,
+                    &self.web,
+                    context,
+                ));
+                Ok(())
+            });
+            for (job, worker) in jobs.iter().zip(workers) {
+                if let Err(err) = worker {
+                    job.complete(Err(err));
+                }
+            }
+            return;
+        }
+        let mut results = self.run(context).into_iter();
+        for job in jobs {
+            job.complete(
+                results
+                    .next()
+                    .unwrap_or_else(|| Err(io::Error::other("tool worker stopped"))),
+            );
+        }
+    }
+
+    pub fn run(&self, context: &AgentRunContext) -> Vec<io::Result<ToolOutput>> {
+        let first = &self.calls[0];
+        if context.cancellation.cancel_if_interrupted() {
+            return vec![Err(io::ErrorKind::Interrupted.into())];
+        }
+        let execute =
+            |call: &ToolCall| registry::execute_tool_call(call, &self.local, &self.web, context);
+        if self.len() == 1 {
+            return vec![match self.mcp.execute_tool_call(first) {
+                Some(result) => result.map(ToolOutput::text),
+                None => execute(first),
+            }];
+        }
+        if read_only(first) {
+            return parallel_map(&self.calls, execute);
+        }
+        let args: Vec<_> = self.calls.iter().map_while(independent_bash).collect();
+        registry::run_bash_batch(&args, context).unwrap_or_else(|err| vec![Err(err)])
+    }
+}
+
+#[cfg(test)]
+fn execute_batch(
     agent: &Agent,
-    pending: &[ToolCall],
+    calls: &[ToolCall],
     context: &AgentRunContext,
 ) -> Vec<io::Result<ToolOutput>> {
-    let calls = &pending[..pending.len().min(MAX_PARALLEL)];
-    let first = &calls[0];
-    if context.cancellation.cancel_if_interrupted() {
-        return vec![Err(io::ErrorKind::Interrupted.into())];
-    }
-    if agent
-        .body
-        .get("parallel_tool_calls")
-        .and_then(|v| v.as_bool())
-        != Some(false)
-    {
-        let reads = calls.iter().take_while(|call| read_only(call)).count();
-        if reads > 1 {
-            let results = parallel_map(&calls[..reads], |call| {
-                registry::execute_tool_call(call, &agent.build_in_tools, &agent.web_search, context)
-            });
-            return results
-                .into_iter()
-                .map(|result| match result {
-                    Err(err)
-                        if err.kind() != io::ErrorKind::Interrupted
-                            && !context.cancellation.is_cancelled() =>
-                    {
-                        Ok(ToolOutput::text(format!("Tool execution failed: {err}")))
-                    }
-                    other => other,
-                })
-                .collect();
-        }
-        if first.function.name == "bash" && agent.build_in_tools.iter().any(|name| name == "bash") {
-            let args: Vec<_> = calls.iter().map_while(independent_bash).collect();
-            if args.len() > 1 {
-                return registry::run_bash_batch(&args, context)
-                    .unwrap_or_else(|err| vec![Err(err)]);
-            }
-        }
-    }
-    let result = match agent.mcp.execute_tool_call(first) {
-        Some(result) => result.map(ToolOutput::text),
-        None => {
-            registry::execute_tool_call(first, &agent.build_in_tools, &agent.web_search, context)
-        }
-    };
-    vec![result]
+    Batch::plan(agent, calls).run(context)
 }
 
 #[cfg(test)]

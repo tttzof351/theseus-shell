@@ -256,7 +256,16 @@ impl EventSink {
         Ok(id)
     }
 
-    pub(crate) async fn text_async(&self, id: BlockId, mut text: &str) -> io::Result<()> {
+    pub(crate) async fn text_async(&self, id: BlockId, text: &str) -> io::Result<()> {
+        self.text_async_record(id, text, |_| {}).await
+    }
+
+    pub(crate) async fn text_async_record(
+        &self,
+        id: BlockId,
+        mut text: &str,
+        mut accepted: impl FnMut(&str),
+    ) -> io::Result<()> {
         while !text.is_empty() {
             let mut end = text.len().min(MAX_EVENT_BYTES);
             while !text.is_char_boundary(end) {
@@ -267,6 +276,7 @@ impl EventSink {
                 text: text[..end].into(),
             })
             .await?;
+            accepted(&text[..end]);
             text = &text[end..];
         }
         Ok(())

@@ -82,6 +82,7 @@ pub(crate) struct ActiveOperation {
     pub started: std::time::Instant,
     pub show_progress: bool,
     pub ran_agent: bool,
+    pub inbox: super::inbox::Inbox,
 }
 
 impl ActiveOperation {
@@ -170,6 +171,10 @@ impl AgentWorker {
                             agent.mcp.set_cancellation(cancellation.clone());
                             agent.output = Some(output.clone());
                             agent.mcp.set_output(Some(output.clone()));
+                            let inbox = match &operation {
+                                Operation::Run { context, .. } => Some(context.inbox.clone()),
+                                _ => None,
+                            };
                             let result = crate::common::panic_boundary::catch(|| {
                                 let started = output.emit(OutputEvent::Started);
                                 if !configuration_commit {
@@ -185,6 +190,10 @@ impl AgentWorker {
                                     "agent worker panicked: {message}"
                                 )))
                             });
+                            // Also close on early validation failures and panics.
+                            if let Some(inbox) = inbox {
+                                inbox.close();
+                            }
                             let outcome = match &result {
                                 Ok(_) if configuration_commit => Outcome::Completed,
                                 Err(error) if error.kind() != io::ErrorKind::Interrupted => {
@@ -227,7 +236,7 @@ impl AgentWorker {
         })
     }
 
-    pub(crate) fn start(&self, operation: Operation) -> io::Result<ActiveOperation> {
+    pub(crate) fn start(&self, mut operation: Operation) -> io::Result<ActiveOperation> {
         let ran_agent = matches!(operation, Operation::Run { .. });
         let show_progress = !matches!(
             operation,
@@ -236,6 +245,14 @@ impl AgentWorker {
         let cancellation = CancellationEvent::new();
         let (output, events) = EventSink::channel(cancellation.clone());
         let id = output.operation();
+        let inbox = match &mut operation {
+            Operation::Run { context, .. } => {
+                context.inbox = Default::default();
+                context.inbox.open(id);
+                context.inbox.clone()
+            }
+            _ => Default::default(),
+        };
         let (tx, completion) = mpsc::channel();
         {
             let mut active = self
@@ -274,6 +291,7 @@ impl AgentWorker {
         Ok(ActiveOperation {
             show_progress,
             ran_agent,
+            inbox,
             id,
             events,
             completion,

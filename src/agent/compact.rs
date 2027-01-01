@@ -130,7 +130,11 @@ impl Agent {
         let mut messages = self
             .trajectory
             .iter()
-            .filter_map(|entry| entry.message().cloned())
+            .filter_map(|entry| match entry.reminder() {
+                // A delayed result belongs to the conversation, just like a direct tool reply.
+                Some(r @ super::reminder::Reminder::ToolCompleted { .. }) => Some(r.message(false)),
+                _ => entry.message().cloned(),
+            })
             .collect::<Vec<_>>();
         messages.push(ChatMessage::user(self.compact_prompt.clone()));
         let mut trim_retries = 0;

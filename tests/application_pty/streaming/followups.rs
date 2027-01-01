@@ -1,0 +1,296 @@
+use super::*;
+
+fn messages(req: &Value) -> &[Value] {
+    req["messages"].as_array().unwrap()
+}
+
+fn reply(ui: &Ui, text: &str) -> io::Result<()> {
+    ui.server.headers()?;
+    ui.server.content(text)?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains(text))?;
+    Ok(())
+}
+
+#[test]
+fn interrupt_preserves_only_visible_text_and_discards_pending_calls() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    let marker = ui.app.home.join("forbidden");
+    ui.app.write("/ask original\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.delta(json!({"reasoning":"PRIVATE_REASON"}))?;
+    ui.server
+        .delta(tool_delta(&format!("touch '{}'", marker.display())))?;
+    ui.server.content("**ACCEPTED_PREFIX**")?;
+    ui.wait(|s| s.contents().contains("ACCEPTED_PREFIX"))?;
+    ui.app.write("/ask\rfirst line\rsecond line\r/end\r")?;
+    ui.server.action(Action::ExpectClosed)?;
+    let req = ui.server.request()?;
+    assert!(
+        messages(&req).ends_with(&[
+            json!({"role":"assistant","content":"**ACCEPTED_PREFIX**"}),
+            json!({"role":"user","content":"first line\nsecond line"})
+        ]),
+        "{req}"
+    );
+    assert!(!marker.exists());
+    ui.app.write("echo switch to agent\x07\r")?;
+    ui.server.action(Action::ExpectClosed)?;
+    let req = ui.server.request()?;
+    assert_eq!(
+        messages(&req).last().unwrap()["content"],
+        "echo switch to agent"
+    );
+    reply(&ui, "ANSWER_AFTER_INTERRUPT")?;
+    ui.wait(|s| spinner(s).is_none())?;
+    assert_eq!(ui.history().matches("ACCEPTED_PREFIX").count(), 1);
+    assert!(!ui.history().contains("[cancelled]"));
+    ui.app.exit()
+}
+
+fn wait_call(ui: &Ui, id: &str, job: &str) -> io::Result<()> {
+    ui.server.headers()?;
+    ui.server.delta(
+        json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
+        "function":{"name":"wait","arguments":json!({"job_id":job}).to_string()}}]}),
+    )?;
+    ui.server.finish("tool_calls")
+}
+
+#[test]
+fn yield_then_wait_can_yield_again_without_replaying_the_command() -> io::Result<()> {
+    for explicit in [false, true] {
+        let mut ui = Ui::start()?;
+        let gate = ui.app.home.join("release");
+        let starts = ui.app.home.join("starts");
+        ui.app.write("/ask test\r")?;
+        ui.server.request()?;
+        ui.server.headers()?;
+        let command = format!(
+            "echo x >> '{}'; printf 'JOB_%s\\n' READY; while [ ! -f '{}' ]; do sleep 0.02; done; printf '<JOB_%s>\\n' DONE; exit 17",
+            starts.display(),
+            gate.display()
+        );
+        ui.server.delta(tool_delta(&command))?;
+        ui.server.finish("tool_calls")?;
+        ui.wait(|s| s.contents().contains("JOB_READY"))?;
+        ui.app.write("echo tests running\x07\r")?;
+        let req = ui.server.request()?;
+        let m = messages(&req);
+        assert_eq!(m.last().unwrap()["content"], "echo tests running");
+        let running = &m[m.len() - 2];
+        assert_eq!(running["tool_call_id"], "call_fixture");
+        let value: Value = serde_json::from_str(running["content"].as_str().unwrap())?;
+        assert_eq!(value["status"], "running");
+        let job = value["job_id"].as_str().unwrap();
+        assert!(
+            req["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["function"]["name"] == "wait")
+        );
+        wait_call(&ui, "wait1", job)?;
+        ui.wait(|s| s.contents().contains("wait("))?;
+        ui.app.write("/ask another question\r")?;
+        let next = ui.server.request()?;
+        let m = messages(&next);
+        assert_eq!(m[m.len() - 2]["tool_call_id"], "wait1");
+        assert_eq!(m[m.len() - 2]["content"], running["content"]);
+        assert_eq!(m.last().unwrap()["content"], "another question");
+        if explicit {
+            wait_call(&ui, "wait2", job)?;
+        } else {
+            reply(&ui, "ANSWER_DURING_JOB")?;
+        }
+        assert!(ui.server.requests.try_recv().is_err());
+        fs::write(gate, "")?;
+        let req = ui.server.request()?;
+        let last = messages(&req).last().unwrap();
+        if explicit {
+            assert_eq!(last["tool_call_id"], "wait2");
+            assert!(last["content"].as_str().unwrap().contains("<JOB_DONE>"));
+        } else {
+            let text = last["content"].as_str().unwrap();
+            assert!(
+                text.contains("<tool_completed>")
+                    && text.contains("<exit_code>17</exit_code>")
+                    && text.contains("&lt;JOB_DONE&gt;")
+                    && text.contains(job),
+                "{text}"
+            );
+        }
+        assert_eq!(fs::read_to_string(starts)?, "x\n");
+        wait_call(&ui, "wait3", job)?;
+        let req = ui.server.request()?;
+        assert!(
+            messages(&req).last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("already_delivered")
+        );
+        assert_eq!(req["messages"].to_string().matches("JOB_DONE").count(), 1);
+        reply(&ui, "ALL_FINISHED")?;
+        ui.wait(|s| spinner(s).is_none())?;
+        if !explicit {
+            ui.export_xterm("followup-notify")?;
+        }
+        ui.app.exit()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn background_yields_early_wait_cancel_preserves_pid_and_external_kill_completes_it()
+-> io::Result<()> {
+    let mut ui = Ui::start()?;
+    let pidfile = ui.app.home.join("pid");
+    ui.app.write("/ask service\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    let mut call = tool_delta("");
+    call["tool_calls"][0]["function"]["arguments"] = json!(json!({
+        "command":format!("echo $$ > '{}'; echo SERVICE_RUNNING; exec sleep 60",pidfile.display()),
+        "background":true,"wait_seconds":30
+    }).to_string());
+    ui.server.delta(call)?;
+    ui.server.finish("tool_calls")?;
+    let start = Instant::now();
+    while !fs::read_to_string(&pidfile).is_ok_and(|s| s.ends_with('\n')) {
+        assert!(start.elapsed() < WAIT_TIMEOUT);
+        thread::sleep(Duration::from_millis(5));
+    }
+    ui.app.write("/ask is it running?\r")?;
+    let req = ui.server.request()?;
+    let m = messages(&req);
+    let result = m[m.len() - 2]["content"].as_str().unwrap();
+    let pid = fs::read_to_string(pidfile)?.trim().parse::<i32>().unwrap();
+    assert!(result.starts_with(&format!("Background PID {pid} (running)")));
+    let job = result
+        .lines()
+        .find_map(|l| l.strip_prefix("job_id: "))
+        .unwrap();
+    wait_call(&ui, "service_wait", job)?;
+    ui.wait(|s| s.contents().contains("wait("))?;
+    ui.app.write("\x03")?;
+    ui.wait(|s| s.contents().contains("interrupted") && spinner(s).is_none())?;
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    ui.app.write("/ask wait for shutdown\r")?;
+    let req = ui.server.request()?;
+    assert!(
+        req["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "wait")
+    );
+    wait_call(&ui, "service_wait_again", job)?;
+    ui.wait(|s| s.contents().matches("wait(").count() >= 2)?;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    let req = ui.server.request()?;
+    let last = messages(&req).last().unwrap();
+    assert_eq!(last["tool_call_id"], "service_wait_again");
+    assert!(
+        last["content"].as_str().unwrap().contains("exited 143"),
+        "{last}"
+    );
+    assert!(!req.to_string().contains("<tool_completed>"));
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    reply(&ui, "CLEAN_EXIT")?;
+    ui.wait(|s| spinner(s).is_none())?;
+    ui.app.exit()
+}
+
+#[test]
+fn pending_calls_are_skipped_and_cancel_reaps_foreground_after_yield() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    let marker = ui.app.home.join("must_not_run");
+    let pidfile = ui.app.home.join("pid");
+    ui.app.write("/ask start\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    let mut call = tool_delta(&format!(
+        "exec sh -c 'echo $$ > \"{}\"; echo STARTED_$1; exec sleep 60' sh FIRST",
+        pidfile.display()
+    ));
+    call["tool_calls"].as_array_mut().unwrap().push(json!({"index":1,"id":"later","type":"function","function":{"name":"bash","arguments":json!({"command":format!("touch '{}'",marker.display())}).to_string()}}));
+    ui.server.delta(call)?;
+    ui.server.finish("tool_calls")?;
+    ui.wait(|s| s.contents().contains("STARTED_FIRST"))?;
+    let pid = fs::read_to_string(pidfile)?.trim().parse::<i32>().unwrap();
+    ui.app.write("what is happening\r")?;
+    let req = ui.server.request()?;
+    let m = messages(&req);
+    assert_eq!(m[m.len() - 3]["tool_call_id"], "call_fixture");
+    assert_eq!(m[m.len() - 2]["tool_call_id"], "later");
+    assert!(
+        m[m.len() - 2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Skipped")
+    );
+    assert_eq!(m.last().unwrap()["content"], "what is happening");
+    reply(&ui, "RUNNING_FIRST")?;
+    ui.app.write("\x03")?;
+    ui.wait(|s| spinner(s).is_none() && s.contents().contains("interrupted"))?;
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert!(!marker.exists());
+    ui.app.write("/shell printf 'SHELL_%s\\n' OK\r")?;
+    ui.wait(|s| s.contents().contains("SHELL_OK"))?;
+    assert!(ui.server.requests.try_recv().is_err());
+    ui.app.exit()
+}
+
+#[test]
+fn completion_during_generation_waits_for_the_answer_and_is_saved_once() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    let gate = ui.app.home.join("release");
+    ui.app.write("/ask run tests\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.delta(tool_delta(&format!(
+        "printf 'CHECK_%s\\n' START; while [ ! -f '{}' ]; do sleep 0.02; done; printf 'CHECK_%s\\n' END",
+        gate.display()
+    )))?;
+    ui.server.finish("tool_calls")?;
+    ui.wait(|s| s.contents().contains("CHECK_START"))?;
+    ui.app.write("/ask what tests?\r")?;
+    let req = ui.server.request()?;
+    assert_eq!(req["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(req["tools"][0]["function"]["name"], "wait");
+    ui.server.headers()?;
+    ui.server.content("ANSWER_START ")?;
+    ui.wait(|s| s.contents().contains("ANSWER_START"))?;
+    fs::write(gate, "")?;
+    ui.wait(|s| s.contents().contains("CHECK_END"))?;
+    ui.server.content("ANSWER_END")?;
+    ui.server.finish("stop")?;
+    let req = ui.server.request()?;
+    let m = messages(&req);
+    assert_eq!(m[m.len() - 2]["content"], "ANSWER_START ANSWER_END");
+    assert!(
+        m.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("CHECK_END")
+    );
+    reply(&ui, "TESTS_FINISHED")?;
+    ui.wait(|s| spinner(s).is_none())?;
+    let exported = std::process::Command::new(env!("CARGO_BIN_EXE_theseus"))
+        .env("HOME", &ui.app.home)
+        .args(["--export-trajectory", "latest"])
+        .output()?;
+    assert!(exported.status.success());
+    let snapshot: Value = serde_json::from_slice(&exported.stdout)?;
+    let saved = snapshot.to_string();
+    for marker in [
+        "tool_completed",
+        "CHECK_END",
+        "what tests?",
+        "ANSWER_START ANSWER_END",
+    ] {
+        assert_eq!(saved.matches(marker).count(), 1, "{saved}");
+    }
+    ui.app.exit()
+}

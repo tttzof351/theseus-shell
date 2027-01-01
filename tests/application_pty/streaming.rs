@@ -44,3 +44,6 @@ mod skills;
 
 #[path = "streaming/litellm.rs"]
 mod litellm;
+
+#[path = "streaming/followups.rs"]
+mod followups;

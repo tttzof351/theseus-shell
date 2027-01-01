@@ -122,6 +122,18 @@ impl AnsiDecoder {
         self.escape = EscapeState::Ground;
     }
 
+    // Carry stream state (including a split UTF-8 scalar) across a user message.
+    pub(super) fn continuation(&mut self) -> Self {
+        Self {
+            pending_utf8: std::mem::take(&mut self.pending_utf8),
+            escape: std::mem::take(&mut self.escape),
+            style: self.style,
+            active_stream: self.active_stream,
+            streams: std::mem::take(&mut self.streams),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn clear_visible(&mut self) {
         self.lines.clear();
         self.line.clear();

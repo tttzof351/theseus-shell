@@ -38,6 +38,7 @@ pub(super) struct CompletionOutput {
     reasoning_received: bool,
     truncated: bool,
     content: Option<BlockId>,
+    pub accepted: String,
     presentation: Presentation,
 }
 
@@ -49,6 +50,7 @@ impl CompletionOutput {
             reasoning_received: false,
             truncated: false,
             content: None,
+            accepted: String::new(),
             presentation: Presentation::Pending,
         }
     }
@@ -82,7 +84,10 @@ impl CompletionOutput {
         if self.content.is_none() {
             self.content = Some(sink.start_block_async(BlockKind::Markdown).await?);
         }
-        sink.text_async(self.content.unwrap(), text).await?;
+        sink.text_async_record(self.content.unwrap(), text, |part| {
+            self.accepted.push_str(part)
+        })
+        .await?;
         self.presentation = Presentation::Emitted;
         Ok(())
     }

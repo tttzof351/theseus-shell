@@ -2,7 +2,7 @@
 use super::{
     Application, Interaction,
     editor::{EditorMode, EditorOutcome, EditorSubmission, UnifiedEditor},
-    history::{HistoryKind, HistoryMode},
+    history::{HistoryEntry, HistoryKind, HistoryMode},
     state::ExecutionState,
 };
 use crate::input;
@@ -127,6 +127,33 @@ impl Application {
                             return Ok(true);
                         }
                     }
+                    if active.ran_agent
+                        && !active.finished
+                        && !active.cancellation.is_cancelled()
+                        && key.code == KeyCode::Enter
+                    {
+                        let mode = match editor.mode {
+                            EditorMode::Command => editor
+                                .route_hint(&self.shell_commands, self.working_dir.as_deref())
+                                .and_then(|hint| {
+                                    (hint.route
+                                        == crate::shell::command_routing::CommandRoute::Agent)
+                                        .then_some(if hint.manual {
+                                            HistoryMode::SingleLineAsk
+                                        } else {
+                                            HistoryMode::SingleLine
+                                        })
+                                }),
+                            EditorMode::Ask => Some(HistoryMode::MultiLineAsk),
+                            _ => None,
+                        };
+                        if let Some(mode) = mode {
+                            let EditorOutcome::Submit(submission) = editor.handle_enter() else {
+                                return Ok(true);
+                            };
+                            return Ok(self.submit_followup(submission, mode));
+                        }
+                    }
                     if matches!(editor.mode, EditorMode::Ask | EditorMode::Shell)
                         && key.code == KeyCode::Enter
                     {
@@ -204,6 +231,47 @@ impl Application {
                 self.finish_resume_picker(outcome)
             }
         }
+    }
+
+    fn submit_followup(&mut self, submission: EditorSubmission, mut mode: HistoryMode) -> bool {
+        use crate::commands::{SlashCommand, parse_slash_command};
+        let mut text = submission.text.trim();
+        if submission.kind == EditorMode::Command
+            && parse_slash_command(text) == Some(SlashCommand::Ask)
+        {
+            text = text["/ask".len()..].trim();
+            if text.is_empty() {
+                self.commit_submission(&submission);
+                self.interaction =
+                    Interaction::Editor(UnifiedEditor::ask(None, &self.history.entries));
+                self.active_draft = Some((HistoryKind::Agent, HistoryMode::MultiLineAsk));
+                self.append_text("Enter multiline input. Type /end on a new line to finish.\n");
+                return true;
+            }
+            mode = HistoryMode::SingleLineAsk;
+        }
+        let active = self.active_operation.as_ref().unwrap();
+        if text.is_empty() {
+            if submission.kind == EditorMode::Ask {
+                self.return_to_command_editor();
+            }
+            return true;
+        }
+        if !active.inbox.submit(active.id, text) {
+            // handle_enter already removed the /end line. The draft itself
+            // remains editable even if the operation just finished.
+            self.append_text("Message not queued. Press Enter to retry.\n");
+            return true;
+        }
+        self.document.split_tool_previews(active.id);
+        self.commit_submission(&submission);
+        self.store_history(HistoryEntry {
+            text: text.to_string(),
+            kind: HistoryKind::Agent,
+            mode,
+        });
+        self.return_to_command_editor();
+        true
     }
 
     pub(super) fn finish_editor_outcome(&mut self, outcome: EditorOutcome) -> io::Result<bool> {

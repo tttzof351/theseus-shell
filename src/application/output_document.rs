@@ -104,6 +104,7 @@ impl Block {
 
 #[derive(Debug, Clone, Default)]
 struct OperationState {
+    paused: HashMap<BlockId, AnsiDecoder>,
     sequence: u64,
     finished: bool,
 }
@@ -204,6 +205,7 @@ impl OutputDocument {
             return;
         }
         state.finished = true;
+        state.paused.clear();
         self.version += 1;
         self.dirty = true;
         self.activity = None;
@@ -216,6 +218,49 @@ impl OutputDocument {
                 block.outcome = Some(outcome.clone());
             }
         }
+    }
+
+    // Seal the stable prefix now. Reopen lazily so silent tools never
+    // pin a later answer in the mutable part of the document.
+    pub(super) fn split_tool_previews(&mut self, operation: OperationId) {
+        let Some(state) = self.operations.get_mut(&operation) else {
+            return;
+        };
+        for b in &mut self.blocks {
+            if b.operation == Some(operation)
+                && b.kind == BlockKind::ToolOutput
+                && b.outcome.is_none()
+                && let Source::Ansi(decoder) = &mut b.source
+            {
+                state.paused.insert(b.id, decoder.continuation());
+                b.outcome = Some(Outcome::Completed);
+                self.dirty = true;
+                self.version += 1;
+            }
+        }
+    }
+
+    fn start_block(
+        &mut self,
+        operation: OperationId,
+        id: BlockId,
+        kind: BlockKind,
+        source: Source,
+    ) {
+        self.next_identity += 1;
+        self.blocks.push(Block {
+            identity: self.next_identity,
+            groups: Vec::new(),
+            origins: None,
+            operation: Some(operation),
+            id,
+            kind,
+            source,
+            revision: 0,
+            replacement_revision: 0,
+            outcome: None,
+            cache: None,
+        });
     }
 
     pub(super) fn apply(&mut self, envelope: BackendEvent) -> bool {
@@ -250,27 +295,18 @@ impl OutputDocument {
                     self.rejected_events += 1;
                     return false;
                 }
-                self.next_identity += 1;
-                self.blocks.push(Block {
-                    identity: self.next_identity,
-                    groups: Vec::new(),
-                    origins: None,
-                    operation: Some(operation),
-                    id,
-                    kind,
-                    source: if matches!(kind, BlockKind::ToolOutput | BlockKind::ToolPreview) {
-                        Source::Ansi(AnsiDecoder::default())
-                    } else {
-                        Source::Text {
-                            text: String::new(),
-                            visible_from: 0,
-                        }
-                    },
-                    revision: 0,
-                    replacement_revision: 0,
-                    outcome: None,
-                    cache: None,
-                });
+                if matches!(kind, BlockKind::Markdown | BlockKind::Reasoning) {
+                    self.split_tool_previews(operation);
+                }
+                let source = if matches!(kind, BlockKind::ToolOutput | BlockKind::ToolPreview) {
+                    Source::Ansi(AnsiDecoder::default())
+                } else {
+                    Source::Text {
+                        text: String::new(),
+                        visible_from: 0,
+                    }
+                };
+                self.start_block(operation, id, kind, source);
             }
             event => {
                 let id = match &event {
@@ -280,6 +316,9 @@ impl OutputDocument {
                     | OutputEvent::BlockFinished { id, .. } => *id,
                     _ => unreachable!(),
                 };
+                if let Some(decoder) = state.paused.remove(&id) {
+                    self.start_block(operation, id, BlockKind::ToolOutput, Source::Ansi(decoder));
+                }
                 let Some(block) = self
                     .blocks
                     .iter_mut()
@@ -338,6 +377,11 @@ impl OutputDocument {
         self.version += 1;
         self.generation += 1;
         self.operations.retain(|_, operation| !operation.finished);
+        for state in self.operations.values_mut() {
+            for decoder in state.paused.values_mut() {
+                decoder.clear_visible();
+            }
+        }
         self.blocks.retain(|b| b.outcome.is_none());
         for block in &mut self.blocks {
             match &mut block.source {

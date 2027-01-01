@@ -144,6 +144,10 @@ impl Application {
         };
         let elapsed = active.started.elapsed();
         let spinner = common::progress::spinner_frame(elapsed);
+        let queued = active.inbox.count();
+        if queued > 0 && !active.cancellation.is_cancelled() {
+            return Some(format!("{spinner} Queued: {queued}"));
+        }
         Some(if matches!(phase, "" | "Waiting for response") {
             spinner.to_string()
         } else {

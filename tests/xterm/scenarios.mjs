@@ -48,6 +48,12 @@ const preview = {
 const noPreview = { normalExcludes: suggestionChars, normalOnce: [previousOutput] };
 
 export const scenarios = {
+  'followup-notify': {
+    final: {
+      normalOnce: ['JOB_READY', 'echo tests running', 'another question', 'ANSWER_DURING_JOB', '<JOB_DONE>', 'ALL_FINISHED'],
+      spinner: false,
+    },
+  },
   'inline-suggestion-resize': {
     preview,
     narrow: {

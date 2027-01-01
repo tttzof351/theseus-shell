@@ -4,6 +4,8 @@ mod compact;
 mod completion_output;
 pub(crate) mod config;
 mod core;
+mod inbox;
+mod jobs;
 mod llm;
 mod loops;
 mod mcp;

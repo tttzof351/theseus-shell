@@ -26,6 +26,7 @@ use crate::common::events::EventSink;
 
 #[derive(Clone)]
 pub struct Agent {
+    pub(crate) job_scope: uuid::Uuid,
     pub(super) skills: super::skills::Skills,
     pub(super) provider: super::config::Provider,
     pub(super) chatgpt: Option<super::chatgpt::Session>,
@@ -63,6 +64,8 @@ pub struct AgentRunContext {
     pub shell: PathBuf,
     #[cfg(unix)]
     pub(crate) shell_session: Option<crate::shell::pty::SharedShell>,
+    pub(crate) job_scope: uuid::Uuid,
+    pub(crate) inbox: super::inbox::Inbox,
     pub(crate) background: super::background::Jobs,
     pub shell_prompt: String,
     pub shell_highlight: ShellHighlightPalette,
@@ -148,6 +151,7 @@ impl Agent {
         );
 
         Self {
+            job_scope: uuid::Uuid::new_v4(),
             provider: settings.provider,
             chatgpt,
             base_url: request.base_url,
@@ -192,6 +196,7 @@ impl Agent {
     }
 
     pub fn reset_context(&mut self) {
+        self.job_scope = uuid::Uuid::new_v4();
         self.skills.reset();
         self.saved_messages = 0;
         self.trajectory = initial_trajectory(self.model_name(), self.system_prompt.clone());
@@ -274,9 +279,37 @@ impl Agent {
         if cancellation.cancel_if_interrupted() {
             return Err(io::ErrorKind::Interrupted.into());
         }
+        self.job_scope = uuid::Uuid::new_v4();
         self.skills.reset();
         self.saved_messages = 0;
         self.trajectory = messages;
+        // A snapshot may have been saved between committing a tool batch
+        // and receiving its last result. Close only missing pairs, in order.
+        let mut tail = self
+            .trajectory
+            .iter()
+            .rev()
+            .filter_map(TrajectoryMessage::message)
+            .peekable();
+        let mut answered = std::collections::HashSet::new();
+        while let Some(reply) = tail.next_if(|message| message.role == "tool") {
+            if let Some(id) = &reply.tool_call_id {
+                answered.insert(id);
+            }
+        }
+        if let Some(calls) = tail.next().and_then(|message| message.tool_calls.as_ref()) {
+            let missing = calls
+                .iter()
+                .filter(|call| !answered.contains(&call.id))
+                .map(|call| {
+                    TrajectoryMessage::new(ChatMessage::tool(
+                        &call.id,
+                        "Outcome unknown after resume. Check for side effects before retrying.",
+                    ))
+                })
+                .collect::<Vec<_>>();
+            self.trajectory.extend(missing);
+        }
         let latest = self.trajectory.iter().rev().find(|entry| {
             entry
                 .message()
@@ -406,6 +439,8 @@ impl Default for AgentRunContext {
             shell: default_shell(),
             #[cfg(unix)]
             shell_session: None,
+            job_scope: uuid::Uuid::new_v4(),
+            inbox: Default::default(),
             background: Default::default(),
             shell_prompt: String::new(),
             shell_highlight: default_shell_highlight_palette(),
@@ -521,6 +556,37 @@ mod tests {
             );
             assert_eq!(input[4]["content"], prompt);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn resume_repairs_only_open_calls_and_keeps_completed_jobs() -> io::Result<()> {
+        use serde_json::json;
+        let mut agent = Agent::new(AgentConfig::default_empty());
+        let scope = agent.job_scope;
+        let mut messages = agent.trajectory.clone();
+        let response = json!({"role":"assistant","tool_calls":[
+            {"id":"first","type":"function","function":{"name":"bash","arguments":"{}"}},
+            {"id":"second","type":"function","function":{"name":"bash","arguments":"{}"}}
+        ]});
+        messages.push(serde_json::from_value(response)?);
+        messages.push(TrajectoryMessage::new(ChatMessage::tool(
+            "first",
+            "saved result",
+        )));
+        agent.install_snapshot(messages, "test", &CancellationEvent::new())?;
+        assert_ne!(agent.job_scope, scope);
+        let count = agent.trajectory.len();
+        agent.install_snapshot(agent.trajectory.clone(), "test", &CancellationEvent::new())?;
+        assert_eq!(agent.trajectory.len(), count);
+        let chat = agent.completion_messages();
+        assert_eq!(
+            chat[chat.len() - 2].content_text().as_deref(),
+            Some("saved result")
+        );
+        let repaired = chat.last().unwrap();
+        assert_eq!(repaired.tool_call_id.as_deref(), Some("second"));
+        assert!(repaired.content_text().unwrap().contains("Outcome unknown"));
         Ok(())
     }
 

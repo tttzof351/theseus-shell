@@ -9,7 +9,7 @@ use std::{
     os::unix::process::{CommandExt, ExitStatusExt},
     path::PathBuf,
     process::{Child, Command, ExitStatus},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -32,6 +32,8 @@ impl std::fmt::Debug for Jobs {
 struct Registry(Vec<Job>);
 
 struct Job {
+    task: super::jobs::Job,
+    scope: uuid::Uuid,
     pid: u32,
     command: String,
     started: Instant,
@@ -84,6 +86,7 @@ pub(crate) struct RunningJob {
 }
 
 pub(super) struct Started {
+    pub job_id: String,
     pub pid: u32,
     pub status: String,
     pub path: PathBuf,
@@ -91,6 +94,24 @@ pub(super) struct Started {
 }
 
 impl Jobs {
+    pub(super) fn has_jobs(&self, c: &super::AgentRunContext) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .0
+            .iter()
+            .any(|job| job.scope == c.job_scope)
+    }
+    pub(super) fn lookup(&self, c: &super::AgentRunContext, id: &str) -> Option<super::jobs::Job> {
+        self.0
+            .lock()
+            .unwrap()
+            .0
+            .iter()
+            .find(|job| job.scope == c.job_scope && job.task.id == id)
+            .map(|job| job.task.clone())
+    }
+
     pub(super) fn launch(
         &self,
         mut cmd: Command,
@@ -130,9 +151,13 @@ impl Jobs {
             finished: None,
         }));
         let stop = CancellationEvent::new();
-        let (tx, rx) = mpsc::channel();
+        let task = super::jobs::Job::new("bash", None);
+        let limit = context.max_tool_bash_bytes.min(LOG_BYTES);
+        let inbox = context.inbox.clone();
         let worker = {
             let state = state.clone();
+            let task = task.clone();
+            let path = path.clone();
             let stop = stop.clone();
             let history = context.shell_history.clone();
             let logger = context.logger.clone();
@@ -150,14 +175,26 @@ impl Jobs {
                     };
                     let result = supervisor.run(history.as_ref(), &command, logger.as_ref());
                     drop(supervisor); // Reap on I/O errors before announcing completion.
-                    state.lock().unwrap().finished = Some(match result {
+                    let status = match result {
                         Ok(code) => format!("exited {code}"),
                         Err(e) => format!("failed ({e})"),
-                    });
-                    let _ = tx.send(());
+                    };
+                    // Read only the final bounded segment after the process has
+                    // been reaped. A rotated log may omit older output.
+                    let tail =
+                        read_tail(&path, limit).unwrap_or_else(|e| format!("Log unavailable: {e}"));
+                    let header = format!(
+                        "Background PID {pid} ({status})\nCommand output log: {}\nLast output:\n",
+                        path.display()
+                    );
+                    task.complete(Ok(super::tools::ToolOutput::receipt(header, &tail)));
+                    state.lock().unwrap().finished = Some(status);
+                    inbox.wake();
                 })?
         };
         jobs.push(Job {
+            scope: context.job_scope,
+            task: task.clone(),
             pid,
             command: command.to_owned(),
             started,
@@ -173,18 +210,22 @@ impl Jobs {
                 self.stop(pid);
                 return Err(io::ErrorKind::Interrupted.into());
             }
+            let rev = context.inbox.revision();
             let left = wait.saturating_sub(started.elapsed());
             if left.is_zero()
-                || !matches!(
-                    rx.recv_timeout(left.min(TICK)),
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                )
+                || context.inbox.has_input()
+                || state.lock().unwrap().finished.is_some()
             {
                 break;
             }
+            context.inbox.wait(rev, &context.cancellation, left);
         }
         let mut state = state.lock().unwrap();
+        if state.finished.is_some() {
+            task.mark_delivered();
+        }
         Ok(Started {
+            job_id: task.id,
             pid,
             path,
             status: state.status(&stop).to_owned(),
@@ -378,6 +419,16 @@ impl Supervisor<'_> {
             }
         }
     }
+}
+
+fn read_tail(path: &std::path::Path, limit: usize) -> io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(path)?;
+    let offset = file.metadata()?.len().saturating_sub(limit as u64);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 struct Log {

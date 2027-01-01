@@ -94,6 +94,7 @@ fn install_channel_fault(
     app.active_operation = Some(ActiveOperation {
         show_progress: true,
         ran_agent: true,
+        inbox: Default::default(),
         id,
         events,
         completion,

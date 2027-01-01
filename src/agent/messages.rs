@@ -226,6 +226,14 @@ impl ChatMessage {
     ) -> Self {
         Self {
             role: "tool".to_string(),
+            tool_call_id: Some(tool_call_id.into()),
+            ..Self::user_multimodal(text, image_url)
+        }
+    }
+
+    pub(super) fn user_multimodal(text: impl Into<String>, image_url: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_string(),
             content: Some(MessageContent::Multipart(vec![
                 MessageContentPart::Text { text: text.into() },
                 MessageContentPart::ImageUrl {
@@ -238,7 +246,7 @@ impl ChatMessage {
             responses_output: None,
             reasoning_details: None,
             tool_calls: None,
-            tool_call_id: Some(tool_call_id.into()),
+            tool_call_id: None,
         }
     }
 

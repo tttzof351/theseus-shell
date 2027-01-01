@@ -221,6 +221,8 @@ fn read_image_file(path: &Path, image_input: &ImageInputSettings) -> io::Result<
     let data_url = format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(encoded));
 
     Ok(ToolOutput {
+        exit_code: None,
+        header_bytes: 0,
         read_content: false,
         skill_read: None,
         text: format!(
