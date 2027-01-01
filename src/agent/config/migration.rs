@@ -1,6 +1,6 @@
 //! Upgrade config sections without reserializing credentials, opaque request
 //! bodies, or unrelated sections of the file.
-use super::{AgentConfig, ConfigUpdate, jsonc_parse_options, models};
+use super::{AgentConfig, ConfigUpdate, jsonc_parse_options, models, palette::Palette};
 use jsonc_parser::{CollectOptions, ast::Object, common::Ranged, parse_to_ast, tokens::Token};
 use std::{
     borrow::Cow,
@@ -48,6 +48,7 @@ struct SectionUpdates {
     add_tool_output_lines: bool,
     add_message_backgrounds: bool,
     add_message_palette: bool,
+    add_palette: bool,
     add_auto_compact: bool,
     add_history_settings: bool,
 }
@@ -62,6 +63,7 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
         && !updates.add_tool_output_lines
         && !updates.add_message_backgrounds
         && !updates.add_message_palette
+        && !updates.add_palette
         && !updates.add_auto_compact
         && !updates.add_history_settings
     {
@@ -121,13 +123,27 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
             .ok_or_else(|| invalid("Expected shell_settings object"))?
             .append("message_backgrounds", true.into());
     }
+    if updates.add_palette {
+        migrate_colors(&object);
+    }
     if updates.add_message_palette {
+        let colors = if updates.add_palette {
+            Palette::default()
+        } else {
+            // Do not emit references to missing or redefined default colors.
+            let value = jsonc_parser::parse_to_serde_value::<serde_json::Value>(
+                &providers,
+                &jsonc_parse_options(),
+            )
+            .map_err(|e| invalid(e.to_string()))?;
+            Palette::read(value.as_object().expect("validated config object"))?
+        };
         object
             .object_value("shell_settings")
             .ok_or_else(|| invalid("Expected shell_settings object"))?
             .append(
                 "message_palette",
-                super::config_input(super::MessagePalette::default().to_json()),
+                super::config_input(super::MessagePalette::default().to_json(&colors)),
             );
     }
     if updates.add_tool_output_lines {
@@ -140,6 +156,36 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
             );
     }
     Ok((Cow::Owned(root.to_string()), upgraded_providers))
+}
+
+fn migrate_colors(object: &jsonc_parser::cst::CstObject) {
+    let colors = Palette::default();
+    object.insert(1, "palette", super::config_input(colors.to_json()));
+    let Some(shell) = object.object_value("shell_settings") else {
+        return;
+    };
+    // Edit only individual string literals, retaining array comments and spacing.
+    let replace = |node: jsonc_parser::cst::CstNode| {
+        if let Some(literal) = node.as_string_lit()
+            && let Ok(old) = literal.decoded_value()
+            && let Some(reference) = colors.legacy_reference(&old)
+        {
+            literal.set_raw_value(serde_json::json!(reference).to_string());
+        }
+    };
+    for key in ["shell_highlight", "message_palette"] {
+        if let Some(section) = shell.object_value(key) {
+            for value in section.properties().iter().filter_map(|p| p.value()) {
+                if let Some(array) = value.as_array() {
+                    for item in array.elements() {
+                        replace(item);
+                    }
+                } else {
+                    replace(value);
+                }
+            }
+        }
+    }
 }
 
 fn migrate_logging_limit(object: &jsonc_parser::cst::CstObject, limit: usize) -> io::Result<()> {
@@ -201,6 +247,7 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
     for key in [
         "agent_settings",
         "logging_settings",
+        "palette",
         "history_settings",
         "shell_settings",
     ] {
@@ -233,6 +280,7 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
                     })
             });
     let updates = SectionUpdates {
+        add_palette: root.get("palette").is_none(),
         add_auto_compact: root
             .get_object("agent_settings")
             .is_some_and(|s| s.get("auto_compact").is_none()),
@@ -480,6 +528,157 @@ mod tests {
     }
 
     #[test]
+    fn generated_palette_uses_fixed_rgb_and_existing_palettes_stay_intact() {
+        let original = AgentConfig::default_empty();
+        let mut value: Value = serde_json::from_str(&original.to_jsonc()).unwrap();
+        let palette = value["palette"].as_object_mut().unwrap();
+        assert_eq!(palette.len(), 20);
+        assert!(
+            palette
+                .values()
+                .all(|v| v.as_str().unwrap().starts_with('#'))
+        );
+        assert_eq!(palette["orange"], "#FF8700");
+        assert_eq!(palette["bright-magenta"], "#BF5AF2");
+        assert_eq!(
+            value["shell_settings"]["shell_highlight"]["keyword"],
+            "#palette:bright-magenta"
+        );
+        assert_eq!(
+            original.shell_settings.shell_highlight["keyword"]
+                .as_ref()
+                .unwrap()
+                .tags_slice(),
+            ["#bf5af2"]
+        );
+        for (key, color) in value["palette"].as_object_mut().unwrap() {
+            if !key.starts_with("pale-") {
+                *color = key.clone().into();
+            }
+        }
+        let source = value.to_string();
+        assert!(matches!(normalize(&source).unwrap(), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn palette_migration_only_replaces_matching_colors_in_shell_settings() {
+        let source = LEGACY.replace(
+            r#""skills":"#,
+            r##"
+          "shell_settings": {
+            "shell_highlight": {
+              "command": null,
+              "keyword": ["bold", /* important */ "Bright-Magenta"],
+              "comment": "dim",
+              "string": "green"
+            },
+            "message_palette": {
+              "tool_output": "#eaf3ff",
+              "llm_reasoning": "#AB09cD",
+              "llm_content": null
+            }
+          },
+          "unrelated": "green",
+          "skills":"##,
+        );
+        let file = File::new(&source);
+        let before = load(&file.0).unwrap();
+        let text = fs::read_to_string(&file.0).unwrap();
+        assert!(text.contains(r##"["bold", /* important */ "#palette:bright-magenta"]"##));
+        assert!(text.contains(r#""unrelated": "green""#));
+        let parsed =
+            jsonc_parser::parse_to_serde_value::<Value>(&text, &jsonc_parse_options()).unwrap();
+        assert_eq!(parsed["palette"]["green"], "#26A439");
+        assert_eq!(parsed["palette"]["pale-blue"], "#EAF3FF");
+        let shell = &parsed["shell_settings"];
+        assert_eq!(shell["shell_highlight"]["string"], "#palette:green");
+        assert_eq!(shell["shell_highlight"]["comment"], "dim");
+        assert_eq!(shell["shell_highlight"]["command"], Value::Null);
+        assert_eq!(
+            shell["message_palette"]["tool_output"],
+            "#palette:pale-blue"
+        );
+        assert_eq!(shell["message_palette"]["llm_reasoning"], "#AB09cD");
+        assert_eq!(shell["message_palette"]["llm_content"], Value::Null);
+        assert!(matches!(normalize(&text).unwrap(), Cow::Borrowed(_)));
+        assert_eq!(load(&file.0).unwrap(), before);
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), text);
+    }
+
+    #[test]
+    fn palette_references_resolve_in_styles_and_backgrounds_and_survive_save() {
+        use crate::terminal_renderer::TerminalColor;
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        root["palette"] =
+            serde_json::json!({"Accent": "#ab12Cd", "Another": "#ab12cd", "muted": "bright-black"});
+        root["shell_settings"]["shell_highlight"] = serde_json::json!({
+            "keyword":["bold", "#palette:Accent"], "string":"#C678DD", "comment":"#palette:muted"
+        });
+        root["shell_settings"]["message_palette"] = serde_json::json!({
+            "tool_call":"#palette:Another", "tool_output":"blue", "llm_content":"#palette:muted", "llm_reasoning": "#AB12CD"
+        });
+        let file = File::new(&root.to_string());
+        let config = load(&file.0).unwrap();
+        let shell = &config.shell_settings;
+        assert_eq!(
+            shell.shell_highlight["keyword"]
+                .as_ref()
+                .unwrap()
+                .tags_slice(),
+            ["bold", "#ab12cd"]
+        );
+        assert_eq!(
+            shell.message_palette.tool_call,
+            Some(TerminalColor::Rgb(171, 18, 205))
+        );
+        assert_eq!(shell.message_palette.tool_output, Some(TerminalColor::Blue));
+        assert_eq!(
+            shell.message_palette.llm_content,
+            Some(TerminalColor::BrightBlack)
+        );
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), root.to_string());
+        config.save_at(&file.0).unwrap();
+        assert_eq!(load(&file.0).unwrap(), config);
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&file.0).unwrap()).unwrap();
+        assert_eq!(saved["palette"], root["palette"]);
+        assert_eq!(
+            saved["shell_settings"]["message_palette"],
+            root["shell_settings"]["message_palette"]
+        );
+        assert_eq!(
+            saved["shell_settings"]["shell_highlight"]["keyword"][1],
+            "#palette:Accent"
+        );
+    }
+
+    #[test]
+    fn invalid_palette_or_reference_never_writes_partial_migrations() {
+        for (fragment, field) in [
+            (r#""palette":null"#, "palette"),
+            (r#""palette":{"a":"red","a":"blue"}"#, "palette"),
+            (r##""palette":{"a":"#palette:b","b":"red"}"##, "palette.a"),
+            (r##""palette":{"a":"#00ZZ00"}"##, "palette.a"),
+            (r##""palette":{"a":"bold"}"##, "palette.a"),
+            (
+                r##""shell_settings":{"shell_highlight":{"keyword":["bold","#palette:missing"]}}"##,
+                "shell_highlight.keyword[1]",
+            ),
+            (
+                r##""shell_settings":{"message_palette":{"tool_call":"#palette:missing"}}"##,
+                "message_palette.tool_call",
+            ),
+        ] {
+            let source = LEGACY.replacen('{', &format!("{{{fragment},"), 1);
+            let file = File::new(&source);
+            let err = load(&file.0).unwrap_err();
+            assert!(err.to_string().contains(field), "{err}");
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), source);
+            assert!(!file.backup().exists());
+        }
+    }
+
+    #[test]
     fn message_palette_migrates_once_and_supports_partial_overrides() {
         let mut value: Value =
             serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
@@ -488,8 +687,8 @@ mod tests {
         assert_eq!(
             defaults,
             serde_json::json!({
-                "tool_call": "#FFF0DF", "tool_output": "#EAF3FF",
-                "llm_content": "#EAF8EE", "llm_reasoning": "#EAF8EE"
+                "tool_call": "#palette:pale-orange", "tool_output": "#palette:pale-blue",
+                "llm_content": "#palette:pale-green", "llm_reasoning": "#palette:pale-green"
             })
         );
         shell.insert("message_backgrounds".into(), false.into());
@@ -510,9 +709,18 @@ mod tests {
         let config = load(&file.0).unwrap();
         let palette = config.shell_settings.message_palette;
         assert_eq!(palette.tool_call, None);
-        assert_eq!(palette.tool_output, Some([234, 243, 255]));
-        assert_eq!(palette.llm_content, Some([171, 1, 205]));
-        assert_eq!(palette.llm_reasoning, Some([234, 248, 238]));
+        assert_eq!(
+            palette.tool_output,
+            Some(crate::terminal_renderer::TerminalColor::Rgb(234, 243, 255))
+        );
+        assert_eq!(
+            palette.llm_content,
+            Some(crate::terminal_renderer::TerminalColor::Rgb(171, 1, 205))
+        );
+        assert_eq!(
+            palette.llm_reasoning,
+            Some(crate::terminal_renderer::TerminalColor::Rgb(234, 248, 238))
+        );
         assert_eq!(fs::read_to_string(&file.0).unwrap(), value.to_string());
         assert_eq!(
             AgentConfig::from_jsonc(&config.to_jsonc())
@@ -866,7 +1074,7 @@ mod tests {
             value["shell_settings"]["tool_output_lines"] = Value::Null;
             value["shell_settings"]["message_backgrounds"] = true.into();
             value["shell_settings"]["message_palette"] =
-                super::super::MessagePalette::default().to_json();
+                super::super::MessagePalette::default().to_json(&Palette::default());
             assert_eq!(parsed, value);
             if source.contains("/* keep this comment */") {
                 assert!(migrated.contains("/* keep this comment */"));

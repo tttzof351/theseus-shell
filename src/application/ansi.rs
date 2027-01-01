@@ -485,23 +485,17 @@ pub(super) fn palette_style(
             "dim" => style.dim = true,
             "italic" => style.italic = true,
             "underline" => style.underline = true,
-            "black" => style.foreground = Some(TerminalColor::Black),
-            "red" => style.foreground = Some(TerminalColor::Red),
-            "green" => style.foreground = Some(TerminalColor::Green),
-            "yellow" | "orange" => style.foreground = Some(TerminalColor::Yellow),
-            "blue" => style.foreground = Some(TerminalColor::Blue),
-            "magenta" => style.foreground = Some(TerminalColor::Magenta),
-            "cyan" => style.foreground = Some(TerminalColor::Cyan),
-            "white" => style.foreground = Some(TerminalColor::White),
-            "bright-black" => style.foreground = Some(TerminalColor::BrightBlack),
-            "bright-red" => style.foreground = Some(TerminalColor::BrightRed),
-            "bright-green" => style.foreground = Some(TerminalColor::BrightGreen),
-            "bright-yellow" => style.foreground = Some(TerminalColor::BrightYellow),
-            "bright-blue" => style.foreground = Some(TerminalColor::BrightBlue),
-            "bright-magenta" => style.foreground = Some(TerminalColor::BrightMagenta),
-            "bright-cyan" => style.foreground = Some(TerminalColor::BrightCyan),
-            "bright-white" => style.foreground = Some(TerminalColor::BrightWhite),
-            _ => {}
+            "blink" => style.blink = true,
+            "reverse" => style.reverse = true,
+            "strikethrough" => style.strikethrough = true,
+            "reset" => style = CellStyle::default(),
+            tag => {
+                if let Some(bg) = tag.strip_prefix("bg-") {
+                    style.background = TerminalColor::parse(bg);
+                } else {
+                    style.foreground = TerminalColor::parse(tag);
+                }
+            }
         }
     }
     Some(style)
@@ -842,6 +836,32 @@ mod tests {
             matches!(operation, PhysicalOperation::Write(text) if text.contains("\x1b[31m") && text.contains('x'))
         }));
         assert!(!diff.operations.contains(&PhysicalOperation::ClearAll));
+    }
+
+    #[test]
+    fn editor_and_tool_preview_agree_on_rgb_and_named_colors() {
+        for (name, expected) in [
+            ("#C678DD", TerminalColor::Rgb(198, 120, 221)),
+            ("orange", TerminalColor::Indexed(208)),
+            ("bright-cyan", TerminalColor::BrightCyan),
+        ] {
+            let mut palette = input::default_shell_highlight_palette();
+            palette.insert(
+                "keyword".into(),
+                Some(input::ShellHighlightStyle::tags(vec![
+                    "italic".into(),
+                    name.into(),
+                ])),
+            );
+            let source = "if true; then";
+            let mut editor = vec![RenderLine::plain(source)];
+            style_shell_lines(&mut editor, source, &palette);
+            let preview = input::highlight_shell_command_with_palette(source, &palette);
+            let rendered = ansi_render_lines(&preview[0]);
+            assert_eq!(editor[0].styles[0].foreground, Some(expected));
+            assert!(editor[0].styles[0].italic);
+            assert_eq!(editor[0].styles[0], rendered[0].styles[0]);
+        }
     }
 
     #[test]

@@ -269,8 +269,9 @@ fn edit_preview_separates_the_call_from_the_colored_diff() -> io::Result<()> {
     let config_path = home.join(".theseus/config.jsonc");
     let mut config: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
     config["agent_settings"]["build_in_tools"] = json!(["edit_file"]);
+    config["palette"] = json!({"diff": "#DEEFFA", "answer": "#162032"});
     config["shell_settings"] = json!({"message_palette": {
-        "tool_call": "#ffddcc", "tool_output": "#DEEFFA", "llm_content": "#162032", "llm_reasoning": "#302140"
+        "tool_call": "#ffddcc", "tool_output": "#palette:diff", "llm_content": "#palette:answer", "llm_reasoning": "#302140"
     }});
     fs::write(config_path, serde_json::to_vec(&config)?)?;
     let cwd = home.join("theseus-shell");

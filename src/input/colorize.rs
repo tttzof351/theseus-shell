@@ -1,8 +1,9 @@
+use crate::terminal_renderer::{TerminalColor, push_color_escape};
 use unicode_width::UnicodeWidthStr;
 
 pub fn colorize_nested(text: &str) -> String {
     let mut stack: Vec<String> = Vec::new();
-    let mut codes: Vec<&'static str> = Vec::new();
+    let mut codes: Vec<String> = Vec::new();
     let mut result = String::new();
     let mut index = 0;
 
@@ -27,8 +28,8 @@ pub fn colorize_nested(text: &str) -> String {
             let name = tag.name.to_lowercase();
             if let Some(code) = ansi_code(&name) {
                 stack.push(name);
+                result.push_str(&code);
                 codes.push(code);
-                result.push_str(code);
             }
             index += tag.bytes_read;
             continue;
@@ -145,33 +146,8 @@ fn read_closing_tag(text: &str) -> Option<Tag> {
     })
 }
 
-fn ansi_code(name: &str) -> Option<&'static str> {
-    match name {
-        "black" => Some("\x1b[30m"),
-        "red" => Some("\x1b[31m"),
-        "green" => Some("\x1b[32m"),
-        "yellow" => Some("\x1b[33m"),
-        "orange" => Some("\x1b[38;5;208m"),
-        "blue" => Some("\x1b[34m"),
-        "magenta" => Some("\x1b[35m"),
-        "cyan" => Some("\x1b[36m"),
-        "white" => Some("\x1b[37m"),
-        "bright-black" => Some("\x1b[90m"),
-        "bright-red" => Some("\x1b[91m"),
-        "bright-green" => Some("\x1b[92m"),
-        "bright-yellow" => Some("\x1b[93m"),
-        "bright-blue" => Some("\x1b[94m"),
-        "bright-magenta" => Some("\x1b[95m"),
-        "bright-cyan" => Some("\x1b[96m"),
-        "bright-white" => Some("\x1b[97m"),
-        "bg-black" => Some("\x1b[40m"),
-        "bg-red" => Some("\x1b[41m"),
-        "bg-green" => Some("\x1b[42m"),
-        "bg-yellow" => Some("\x1b[43m"),
-        "bg-blue" => Some("\x1b[44m"),
-        "bg-magenta" => Some("\x1b[45m"),
-        "bg-cyan" => Some("\x1b[46m"),
-        "bg-white" => Some("\x1b[47m"),
+fn ansi_code(name: &str) -> Option<String> {
+    let attr = match name {
         "bold" => Some("\x1b[1m"),
         "dim" => Some("\x1b[2m"),
         "italic" => Some("\x1b[3m"),
@@ -181,7 +157,15 @@ fn ansi_code(name: &str) -> Option<&'static str> {
         "strikethrough" => Some("\x1b[9m"),
         "reset" => Some("\x1b[0m"),
         _ => None,
+    };
+    if let Some(code) = attr {
+        return Some(code.to_owned());
     }
+    let bg = name.strip_prefix("bg-");
+    let color = TerminalColor::parse(bg.unwrap_or(name))?;
+    let mut result = String::new();
+    push_color_escape(&mut result, color, bg.is_none());
+    Some(result)
 }
 
 #[cfg(test)]

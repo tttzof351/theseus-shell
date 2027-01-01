@@ -2,10 +2,11 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::input::{ShellHighlightPalette, default_shell_highlight_palette};
-
+use crate::input::ShellHighlightPalette;
+use crate::terminal_renderer::TerminalColor;
 mod jsonc;
 mod migration;
+mod palette;
 use migration::normalize;
 mod key_provider;
 pub(crate) mod model_catalog;
@@ -17,6 +18,7 @@ pub(crate) use store::{ConfigUpdate, default_config_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
+    pub palette: palette::Palette,
     pub history_settings: crate::common::shell_history::HistorySettings,
     pub logging_settings: crate::logging::LoggingSettings,
     pub agent_settings: AgentSettings,
@@ -109,19 +111,19 @@ pub struct ShellSettings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessagePalette {
-    pub tool_call: Option<[u8; 3]>,
-    pub tool_output: Option<[u8; 3]>,
-    pub llm_content: Option<[u8; 3]>,
-    pub llm_reasoning: Option<[u8; 3]>,
+    pub tool_call: Option<TerminalColor>,
+    pub tool_output: Option<TerminalColor>,
+    pub llm_content: Option<TerminalColor>,
+    pub llm_reasoning: Option<TerminalColor>,
 }
 
 impl Default for MessagePalette {
     fn default() -> Self {
         Self {
-            tool_call: Some([255, 240, 223]),
-            tool_output: Some([234, 243, 255]),
-            llm_content: Some([234, 248, 238]),
-            llm_reasoning: Some([234, 248, 238]),
+            tool_call: Some(palette::PALE_ORANGE),
+            tool_output: Some(palette::PALE_BLUE),
+            llm_content: Some(palette::PALE_GREEN),
+            llm_reasoning: Some(palette::PALE_GREEN),
         }
     }
 }
@@ -316,6 +318,7 @@ impl AgentConfig {
         header.insert("Content-Type".to_string(), "application/json".to_string());
 
         Self {
+            palette: Default::default(),
             history_settings: Default::default(),
             logging_settings: Default::default(),
             agent_settings: AgentSettings {
@@ -372,7 +375,7 @@ impl Default for ShellSettings {
             tool_output_lines: None,
             prompt: PromptSettings::default(),
             completion: CompletionSettings::default(),
-            shell_highlight: default_shell_highlight_palette(),
+            shell_highlight: palette::default_highlights(),
         }
     }
 }
@@ -856,13 +859,13 @@ mod tests {
         );
         assert_eq!(
             config.shell_settings.shell_highlight.get("command"),
-            Some(&Some(ShellHighlightStyle::single("yellow")))
+            Some(&Some(ShellHighlightStyle::single("#cdac08")))
         );
         assert_eq!(
             config.shell_settings.shell_highlight.get("keyword"),
             Some(&Some(ShellHighlightStyle::tags(vec![
                 "bold".to_string(),
-                "green".to_string()
+                "#26a439".to_string()
             ])))
         );
         assert_eq!(
@@ -1254,12 +1257,12 @@ mod tests {
             config.shell_settings.shell_highlight.get("command"),
             Some(&Some(ShellHighlightStyle::tags(vec![
                 "bold".to_string(),
-                "green".to_string()
+                "#26a439".to_string()
             ])))
         );
         assert_eq!(
             config.shell_settings.shell_highlight.get("keyword"),
-            Some(&Some(ShellHighlightStyle::single("bright-magenta")))
+            Some(&Some(ShellHighlightStyle::single("#bf5af2")))
         );
     }
 
@@ -1301,7 +1304,7 @@ mod tests {
                 .get("multiline_submit"),
             Some(&Some(ShellHighlightStyle::tags(vec![
                 "bold".to_string(),
-                "bright-cyan".to_string()
+                "#69c9f2".to_string()
             ])))
         );
     }
@@ -1449,6 +1452,7 @@ mod tests {
             env::temp_dir().join(format!("theseus-config-save-{}.jsonc", std::process::id()));
         let _ = fs::remove_file(&path);
         let config = AgentConfig {
+            palette: Default::default(),
             history_settings: Default::default(),
             logging_settings: crate::logging::LoggingSettings {
                 max_trajectories: 24,

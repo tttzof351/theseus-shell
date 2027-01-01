@@ -194,6 +194,54 @@ pub enum TerminalColor {
     Rgb(u8, u8, u8),
 }
 
+impl TerminalColor {
+    const NAMED: &[(&str, Self)] = &[
+        ("black", Self::Black),
+        ("red", Self::Red),
+        ("green", Self::Green),
+        ("yellow", Self::Yellow),
+        ("blue", Self::Blue),
+        ("magenta", Self::Magenta),
+        ("cyan", Self::Cyan),
+        ("white", Self::White),
+        ("bright-black", Self::BrightBlack),
+        ("bright-red", Self::BrightRed),
+        ("bright-green", Self::BrightGreen),
+        ("bright-yellow", Self::BrightYellow),
+        ("bright-blue", Self::BrightBlue),
+        ("bright-magenta", Self::BrightMagenta),
+        ("bright-cyan", Self::BrightCyan),
+        ("bright-white", Self::BrightWhite),
+        ("orange", Self::Indexed(208)),
+    ];
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        if let Some(hex) = value.strip_prefix('#') {
+            if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+            return Some(Self::Rgb(r, g, b));
+        }
+        Self::NAMED
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(value))
+            .map(|(_, color)| *color)
+    }
+
+    pub(crate) fn literal(self) -> String {
+        if let Self::Rgb(r, g, b) = self {
+            return format!("#{r:02X}{g:02X}{b:02X}");
+        }
+        Self::NAMED
+            .iter()
+            .find(|(_, color)| *color == self)
+            .expect("configured terminal color")
+            .0
+            .to_owned()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalSize {
     pub width: usize,

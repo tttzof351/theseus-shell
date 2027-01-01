@@ -293,34 +293,67 @@ This setting only affects display. Commands you run yourself, the result sent
 to the model, log files and [shell history](#agent-access-to-shell-history)
 keep their own settings.
 
-## Message backgrounds
+## Color palette
 
-Interactive sessions use full-width backgrounds for agent messages. Your
-input and shell commands keep the terminal background. Theseus adds these
-defaults to older configs when the palette is missing.
+Define colors in the top-level `palette` object. Use `#palette:name` in
+`shell_settings.shell_highlight` and `shell_settings.message_palette` to share
+one color across several settings. This example shows a subset of the defaults
+and a custom `accent` color.
 
 ```jsonc
 {
+  "palette": {
+    "accent": "#C678DD",
+    "bright-black": "#464646",
+    "pale-orange": "#FFF0DF",
+    "pale-blue": "#EAF3FF",
+    "pale-green": "#EAF8EE"
+  },
   "shell_settings": {
+    "shell_highlight": {
+      "keyword": ["bold", "#palette:accent"],
+      "comment": "#palette:bright-black",
+      "string": "green",
+      "error": "#E06C75",
+      "command": null
+    },
     "message_backgrounds": true,
     "message_palette": {
-      "tool_call": "#FFF0DF",
-      "tool_output": "#EAF3FF",
-      "llm_content": "#EAF8EE",
-      "llm_reasoning": "#EAF8EE"
+      "tool_call": "#palette:pale-orange",
+      "tool_output": "#palette:pale-blue",
+      "llm_content": "#palette:pale-green",
+      "llm_reasoning": "#palette:pale-green"
     }
   }
 }
 ```
 
-Use `#RRGGBB` or set an individual color to `null` to keep the terminal
-background for that message type. Omitted colors use the defaults above.
-Plain text switches to white on dark backgrounds. Explicit ANSI colors
-and syntax highlighting take precedence.
+- Use an ANSI name such as `bright-black` to follow the terminal theme, or
+  `#RRGGBB` for a fixed color on truecolor terminals. Both work directly in
+  either section as well as in `palette`.
+- Palette keys are case-sensitive. References resolve at startup. Unknown
+  references and references inside `palette` are invalid.
+- Use `null` to turn off an individual highlight or background. Shell highlights
+  also accept styles such as `dim` or a list combining styles and a color.
+
+On first load of an older config without `palette`, Theseus adds the default
+palette and replaces matching color values in both sections with references.
+It keeps unmatched colors, styles, comments and `null` values.
+
+All 20 default colors use fixed RGB values so the same palette works across
+truecolor terminals. The 16 ANSI shades match Ghostty’s Apple System Colors
+Light theme. Theseus leaves an existing `palette` object unchanged.
+
+## Message backgrounds
+
+Interactive sessions use full-width backgrounds for agent messages. Your
+input and shell commands keep the terminal background. Omitted message colors
+use the default fills shown above. Theseus chooses contrasting text for RGB
+backgrounds. Explicit ANSI colors and syntax highlighting take precedence.
 
 Set `message_backgrounds` to `false` to disable all fills without losing your
-palette. A nonempty `NO_COLOR` or `TERM=dumb` also disables them. The colors
-require a truecolor terminal and do not affect `theseus -p`.
+palette. A nonempty `NO_COLOR` or `TERM=dumb` also disables them. These
+backgrounds do not affect `theseus -p`.
 
 ## Shell prompt
 

@@ -23,7 +23,7 @@ struct Block {
     operation: Option<OperationId>,
     id: BlockId,
     kind: BlockKind,
-    background: Option<[u8; 3]>,
+    background: Option<TerminalColor>,
     source: Source,
     // Source revision only: lifecycle changes don't reformat unchanged text.
     revision: u64,
@@ -32,7 +32,7 @@ struct Block {
     cache: Option<(u64, usize, Arc<[RenderLine]>)>,
 }
 
-fn message_background(kind: BlockKind, palette: MessagePalette) -> Option<[u8; 3]> {
+fn message_background(kind: BlockKind, palette: MessagePalette) -> Option<TerminalColor> {
     match kind {
         BlockKind::ToolPreview => palette.tool_call,
         BlockKind::ToolOutput => palette.tool_output,
@@ -123,10 +123,19 @@ impl Block {
                 }
             }
             let reasoning = self.kind == BlockKind::Reasoning;
-            let background = self.background.map(|[r, g, b]| TerminalColor::Rgb(r, g, b));
+            let background = self.background;
             let foreground = self
                 .background
-                .map(|rgb| message_foreground(rgb, reasoning))
+                .map(|color| match color {
+                    TerminalColor::Rgb(r, g, b) => message_foreground([r, g, b], reasoning),
+                    // ANSI shades are theme-dependent. Use a contrasting terminal color.
+                    TerminalColor::Black
+                    | TerminalColor::Blue
+                    | TerminalColor::Red
+                    | TerminalColor::Magenta
+                    | TerminalColor::BrightBlack => TerminalColor::BrightWhite,
+                    _ => TerminalColor::Black,
+                })
                 .or_else(|| reasoning.then_some(TerminalColor::BrightBlack));
             if reasoning || background.is_some() {
                 for line in &mut lines {

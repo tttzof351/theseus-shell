@@ -6,23 +6,26 @@ use serde_json::{Map, Value, json};
 
 use crate::input::{ShellHighlightStyle, is_known_color_tag};
 
+use super::palette::Palette;
 use super::{
     AgentConfig, AgentSettings, ChatGptSettings, ImageInputSettings, LlmRequestSettings,
     McpServerConfig, McpTransport, MessagePalette, RequestSettings, ShellSettings,
     WebSearchSettings, default_compact_prompt, models,
 };
+use crate::terminal_renderer::TerminalColor;
 
 const DEFAULT_MCP_TIMEOUT_SECONDS: usize = 60;
 
 impl AgentConfig {
     pub(super) fn to_jsonc(&self) -> String {
         format!(
-            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"logging_settings\": {},\n  \"history_settings\": {},\n  \"shell_settings\": {},\n  \"skills\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
+            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"logging_settings\": {},\n  \"history_settings\": {},\n  \"palette\": {},\n  \"shell_settings\": {},\n  \"skills\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
             llm_request_settings_jsonc(&self.llm_request_settings),
             agent_settings_jsonc(&self.agent_settings),
             pretty_json_indented(&json!(self.logging_settings), "  "),
             pretty_json_indented(&json!(self.history_settings), "  "),
-            shell_settings_jsonc(&self.shell_settings),
+            pretty_json_indented(&self.palette.to_json(), "  "),
+            shell_settings_jsonc(&self.shell_settings, &self.palette),
             pretty_json_indented(&json!(self.skills), "  "),
             pretty_json_indented(&json!(self.web_search), "  "),
             mcp_servers_jsonc(&self.mcp_servers),
@@ -45,7 +48,10 @@ impl AgentConfig {
             io::Error::new(io::ErrorKind::InvalidData, "config root must be an object")
         })?;
 
+        let mut palette = Palette::read(object)?;
         Ok(Self {
+            shell_settings: read_shell_settings(object, &mut palette)?,
+            palette,
             history_settings: if object.contains_key("history_settings") {
                 read_object_ref(object, "history_settings")?;
                 serde_json::from_value(object["history_settings"].clone()).map_err(|err| {
@@ -69,7 +75,6 @@ impl AgentConfig {
                 })?
                 .unwrap_or_default(),
             agent_settings: read_agent_settings(object)?,
-            shell_settings: read_shell_settings(object)?,
             llm_request_settings: read_llm_request_settings(object)?,
             skills: read_skills(object)?,
             web_search: if object.contains_key("web_search") {
@@ -183,35 +188,42 @@ fn image_input_settings_jsonc(settings: &ImageInputSettings) -> String {
     )
 }
 
-fn shell_settings_jsonc(settings: &ShellSettings) -> String {
+fn shell_settings_jsonc(settings: &ShellSettings, colors: &Palette) -> String {
     format!(
         "{{\n    \"autosuggestions\": {},\n    \"save_command_output\": {},\n    \"tool_output_lines\": {},\n    \"message_backgrounds\": {},\n    \"message_palette\": {},\n    \"prompt\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
         settings.autosuggestions,
         settings.save_command_output,
         json!(settings.tool_output_lines),
         settings.message_backgrounds,
-        pretty_json_indented(&settings.message_palette.to_json(), "    "),
+        pretty_json_indented(&settings.message_palette.to_json(colors), "    "),
         pretty_json_indented(&json!(settings.prompt), "    "),
         pretty_json_indented(&json!(settings.completion), "    "),
         pretty_json_indented(
-            &shell_highlight_palette_json(&settings.shell_highlight),
+            &shell_highlight_palette_json(&settings.shell_highlight, colors),
             "      "
         ),
     )
 }
 
 impl MessagePalette {
-    pub(super) fn to_json(self) -> Value {
-        let hex = |[r, g, b]: [u8; 3]| format!("#{r:02X}{g:02X}{b:02X}");
+    pub(super) fn to_json(self, colors: &Palette) -> Value {
+        let encode = |field: &str, color: Option<TerminalColor>| {
+            color.map(|color| {
+                colors.encode(
+                    &format!("shell_settings.message_palette.{field}"),
+                    &color.literal(),
+                )
+            })
+        };
         json!({
-            "tool_call": self.tool_call.map(hex),
-            "tool_output": self.tool_output.map(hex),
-            "llm_content": self.llm_content.map(hex),
-            "llm_reasoning": self.llm_reasoning.map(hex),
+            "tool_call": encode("tool_call", self.tool_call),
+            "tool_output": encode("tool_output", self.tool_output),
+            "llm_content": encode("llm_content", self.llm_content),
+            "llm_reasoning": encode("llm_reasoning", self.llm_reasoning),
         })
     }
 
-    fn read(settings: &Map<String, Value>) -> io::Result<Self> {
+    fn read(settings: &Map<String, Value>, colors: &mut Palette) -> io::Result<Self> {
         let mut palette = Self::default();
         let Some(value) = settings.get("message_palette") else {
             return Ok(palette);
@@ -239,27 +251,40 @@ impl MessagePalette {
             *color = if value.is_null() {
                 None
             } else {
-                let rgb = value
+                let literal = value
                     .as_str()
-                    .and_then(|s| s.strip_prefix('#'))
-                    .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                    .and_then(|s| u32::from_str_radix(s, 16).ok())
-                    .ok_or_else(|| invalid("must be #RRGGBB or null"))?;
-                let [_, r, g, b] = rgb.to_be_bytes();
-                Some([r, g, b])
+                    .ok_or_else(|| invalid("must be a color or null"))?;
+                let resolved =
+                    colors.resolve(literal, &format!("shell_settings.message_palette.{name}"))?;
+                Some(TerminalColor::parse(&resolved).ok_or_else(|| {
+                    invalid("must be a terminal color, #RRGGBB, #palette:name or null")
+                })?)
             };
         }
         Ok(palette)
     }
 }
 
-fn shell_highlight_palette_json(palette: &BTreeMap<String, Option<ShellHighlightStyle>>) -> Value {
+fn shell_highlight_palette_json(
+    palette: &BTreeMap<String, Option<ShellHighlightStyle>>,
+    colors: &Palette,
+) -> Value {
     let values = palette
         .iter()
         .map(|(key, style)| {
+            let field = format!("shell_settings.shell_highlight.{key}");
             let value = match style {
-                Some(ShellHighlightStyle::Tags(tags)) if tags.len() == 1 => json!(tags[0]),
-                Some(ShellHighlightStyle::Tags(tags)) => json!(tags),
+                Some(ShellHighlightStyle::Tags(tags)) if tags.len() == 1 => {
+                    json!(colors.encode(&field, &tags[0]))
+                }
+                Some(ShellHighlightStyle::Tags(tags)) => {
+                    json!(
+                        tags.iter()
+                            .enumerate()
+                            .map(|(index, tag)| colors.encode(&format!("{field}[{index}]"), tag))
+                            .collect::<Vec<_>>()
+                    )
+                }
                 None => Value::Null,
             };
             (key.clone(), value)
@@ -431,7 +456,10 @@ fn read_image_input_settings(settings: &Map<String, Value>) -> io::Result<ImageI
     Ok(image_input)
 }
 
-fn read_shell_settings(object: &Map<String, Value>) -> io::Result<ShellSettings> {
+fn read_shell_settings(
+    object: &Map<String, Value>,
+    colors: &mut Palette,
+) -> io::Result<ShellSettings> {
     let Some(value) = object.get("shell_settings") else {
         return Ok(ShellSettings::default());
     };
@@ -442,7 +470,7 @@ fn read_shell_settings(object: &Map<String, Value>) -> io::Result<ShellSettings>
         )
     })?;
     let mut shell_highlight = ShellSettings::default().shell_highlight;
-    if let Some(overrides) = read_optional_nullable_string_map_field(settings, "shell_highlight")? {
+    if let Some(overrides) = read_shell_highlight(settings, colors)? {
         validate_shell_highlight_palette(&overrides, &shell_highlight)?;
         shell_highlight.extend(overrides);
     }
@@ -488,7 +516,7 @@ fn read_shell_settings(object: &Map<String, Value>) -> io::Result<ShellSettings>
         prompt,
         save_command_output: read_optional_bool_field(settings, "save_command_output")?
             .unwrap_or(true),
-        message_palette: MessagePalette::read(settings)?,
+        message_palette: MessagePalette::read(settings, colors)?,
         message_backgrounds: read_optional_bool_field(settings, "message_backgrounds")?
             .unwrap_or(true),
         tool_output_lines: match settings.get("tool_output_lines") {
@@ -1061,10 +1089,11 @@ fn read_optional_string_map_field(
     }
 }
 
-fn read_optional_nullable_string_map_field(
+fn read_shell_highlight(
     object: &Map<String, Value>,
-    key: &str,
+    colors: &mut Palette,
 ) -> io::Result<Option<BTreeMap<String, Option<ShellHighlightStyle>>>> {
+    let key = "shell_highlight";
     let Some(value) = object.get(key) else {
         return Ok(None);
     };
@@ -1080,18 +1109,28 @@ fn read_optional_nullable_string_map_field(
         .map(|(name, value)| match value {
             Value::String(style) => Ok((
                 name.clone(),
-                Some(ShellHighlightStyle::single(style.as_str())),
+                Some(ShellHighlightStyle::single(
+                    colors.resolve(style, &format!("shell_settings.{key}.{name}"))?,
+                )),
             )),
             Value::Array(styles) => styles
                 .iter()
                 .enumerate()
                 .map(|(index, style)| {
-                    style.as_str().map(str::to_string).ok_or_else(|| {
+                    let tag = style.as_str().ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::InvalidData,
                             format!("config field `{key}.{name}[{index}]` must be a string"),
                         )
-                    })
+                    })?;
+                    colors.resolve(
+                        tag,
+                        &if styles.len() == 1 {
+                            format!("shell_settings.{key}.{name}")
+                        } else {
+                            format!("shell_settings.{key}.{name}[{index}]")
+                        },
+                    )
                 })
                 .collect::<io::Result<Vec<_>>>()
                 .map(ShellHighlightStyle::tags)
