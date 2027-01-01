@@ -68,7 +68,7 @@ impl ApplicationPty {
         args: &[&str],
         path: Option<&std::ffi::OsStr>,
     ) -> io::Result<Self> {
-        Self::start_configured(home, cwd, shell, args, path, false)
+        Self::start_configured(home, cwd, shell, args, path, false, "xterm-256color")
     }
 
     pub(crate) fn start_without_color() -> io::Result<Self> {
@@ -79,6 +79,31 @@ impl ApplicationPty {
             &[],
             None,
             true,
+            "xterm-256color",
+        )
+    }
+
+    pub(crate) fn start_ghostty() -> io::Result<Self> {
+        Self::start_configured(
+            temp_home()?,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
+            &[],
+            None,
+            false,
+            "xterm-ghostty",
+        )
+    }
+
+    pub(crate) fn start_dumb() -> io::Result<Self> {
+        Self::start_configured(
+            temp_home()?,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
+            &[],
+            None,
+            false,
+            "dumb",
         )
     }
 
@@ -89,6 +114,7 @@ impl ApplicationPty {
         args: &[&str],
         path: Option<&std::ffi::OsStr>,
         no_color: bool,
+        term: &str,
     ) -> io::Result<Self> {
         let pair = native_pty_system()
             .openpty(SIZE)
@@ -101,7 +127,8 @@ impl ApplicationPty {
         command.cwd(cwd);
         command.env("HOME", &home);
         command.env("USER", "tester");
-        command.env("TERM", "xterm-256color");
+        command.env("TERM", term);
+        command.env_remove("TERM_PROGRAM");
         if no_color {
             command.env("NO_COLOR", "1");
         } else {

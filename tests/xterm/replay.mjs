@@ -126,6 +126,16 @@ export async function replay(trace, bytes, expected, options) {
   });
   terminal.loadAddon(new Unicode11Addon());
   terminal.unicode.activeVersion = '11'; // VS Code's default, including emoji width.
+  const marks = [];
+  terminal.parser.registerOscHandler(133, value => {
+    const buffer = terminal.buffer.active;
+    const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+    marks.push({
+      value, buffer: buffer.type, column: buffer.cursorX, row: buffer.baseY + buffer.cursorY,
+      before: line.translateToString(false, 0, buffer.cursorX),
+    });
+    return true;
+  });
   let checkpoint = 'initial';
   let mutations = 0;
   const process = async data => {
@@ -154,6 +164,27 @@ export async function replay(trace, bytes, expected, options) {
         assert.ok(Object.hasOwn(expected, checkpoint), `unknown checkpoint ${checkpoint}`);
         seen.push(checkpoint);
         check(terminal, expected[checkpoint], checkpoint);
+        const { osc133, promptOutput } = expected[checkpoint];
+        if (promptOutput) {
+          // Inspect the painted rows between the most recent prompt marks.
+          // A correct sequence alone can still mark the wrong lines.
+          const prompts = marks.filter(m => m.value === 'A' || m.value === 'P;k=i')
+            .slice(-promptOutput.length - 1);
+          assert.equal(prompts.length, promptOutput.length + 1, checkpoint + ': missing prompt');
+          for (const [i, output] of promptOutput.entries()) {
+            const actual = lines(terminal.buffer.normal, prompts[i].row + 1, prompts[i + 1].row);
+            assert.equal(actual, output, checkpoint + ': output between prompts');
+          }
+        }
+        if (osc133) {
+          assert.deepEqual(marks.map(m => m.value), osc133, checkpoint + ': OSC 133 sequence');
+          for (const { value, buffer, column, before } of marks) {
+            assert.equal(buffer, 'normal', checkpoint + ': marker in alternate screen');
+            if (value === 'B' || value === 'I') assert.match(before, /> $/u, checkpoint + ': input after prompt');
+            else if (value === 'C') assert.ok(column > 0, checkpoint + ': output after command');
+            else assert.equal(column, 0, checkpoint + ': prompt boundary');
+          }
+        }
       }
     }
     assert.deepEqual(seen, Object.keys(expected), 'missing or reordered checkpoints');
@@ -162,7 +193,7 @@ export async function replay(trace, bytes, expected, options) {
     if (options.mutation) assert.ok(mutations > 0, 'regression mutation did not match the trace');
     return snapshot(terminal);
   } catch (error) {
-    error.terminalState = { checkpoint, mutations, ...snapshot(terminal) };
+    error.terminalState = { checkpoint, mutations, marks, ...snapshot(terminal) };
     throw error;
   } finally {
     terminal.dispose();

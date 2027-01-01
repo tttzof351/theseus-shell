@@ -6,13 +6,13 @@ use super::{
     interaction::{interaction_needs_input, is_key_action},
     terminal,
 };
-use crate::terminal_renderer::managed::{ExternalPublication, ManagedRenderer};
+use crate::terminal_renderer::managed::{ExternalPublication, ManagedRenderer, PromptMark};
 use crate::terminal_renderer::{RenderLine, TerminalSize, VirtualCursor, VirtualScreen};
 use crossterm::{
-    event::{Event, KeyCode},
+    event::{Event, KeyCode, KeyModifiers},
     terminal::size,
 };
-use std::io;
+use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
@@ -35,6 +35,16 @@ pub(super) fn run_interactive_application(
         terminal::report_working_directory(&mut stdout, path)?;
     }
     let mut renderer = ManagedRenderer::default();
+    let integration = !exit_when_command_editor_returns
+        && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
+    if integration
+        && (std::env::var_os("TERM_PROGRAM").is_some_and(|term| term == "ghostty")
+            || std::env::var_os("TERM").is_some_and(|term| term == "xterm-ghostty"))
+    {
+        renderer.enable_ghostty_redraw();
+    }
+    app.prompt_due = integration;
+    let mut next_prompt = None;
     let mut last_frame = Instant::now() - FRAME_INTERVAL;
     let mut pending_input = None;
     let mut dirty = true;
@@ -46,6 +56,9 @@ pub(super) fn run_interactive_application(
         // Stop on a pending shell command before decoding its stdin, then
         // commit the submission frame and transfer the raw byte lease below.
         for _ in 0..32 {
+            if last_size.is_none() && integration {
+                break;
+            }
             let event = match pending_input.take() {
                 Some(event) => Some(event),
                 None => app.terminal.as_ref().unwrap().next_event(Duration::ZERO)?,
@@ -53,8 +66,26 @@ pub(super) fn run_interactive_application(
             let Some(event) = event else {
                 break;
             };
+            // While the final layout catches up, keep accepting draft text.
+            // A new submission or menu must not overtake the previous prompt.
+            if next_prompt.is_some() && !is_draft_text(&event) {
+                pending_input = Some(event);
+                break;
+            }
+            let idle = app.active_operation.is_none();
             dirty |= handle_event(&mut app, &mut renderer, event)?;
-            if app.exit_requested || app.pending_shell.is_some() {
+            if integration && idle && app.active_operation.as_ref().is_some_and(|op| op.ran_agent) {
+                // No agent output has been polled yet, even for an immediate reply.
+                render_submission(&mut app, &mut renderer, &mut stdout, false)?;
+                terminal::start_output(&mut stdout)?;
+            }
+            if app.exit_requested
+                || app.pending_shell.is_some()
+                || (integration
+                    && app.prompt_due
+                    && app.active_operation.is_none()
+                    && !interaction_needs_input(&app.interaction))
+            {
                 break;
             }
         }
@@ -72,39 +103,22 @@ pub(super) fn run_interactive_application(
             return Ok(app.last_command_status);
         }
         if let Some(action) = app.pending_shell.take() {
-            let (width, height) = size()?;
-            let size = TerminalSize::new(width, height);
-            app.prepare_document(size.width)?;
-            if let Some(layout) = app.prepared_layout.take() {
-                renderer.install_layout(layout);
-            }
-            let publication = app.publication.clone();
-            let committed_lines = app.transcript.len();
-            // Commit the complete submission frame before handing over the byte
-            // lease. Do not show the next empty editor during passthrough.
-            let screen = committed_screen(&mut app, size);
-            renderer.follow_output();
-            loop {
-                renderer.render(
-                    &mut stdout,
-                    &screen,
-                    &publication,
-                    committed_lines,
-                    false,
-                    size,
-                )?;
-                if !renderer.publication_pending() {
-                    break;
-                }
-            }
+            render_submission(&mut app, &mut renderer, &mut stdout, true)?;
             let presentation = match action {
                 TerminalAction::Command(command) => {
                     let previous_dir = app.working_dir.clone();
+                    if integration {
+                        terminal::start_output(&mut stdout)?;
+                    }
                     let result = app.run_shell_now(&command);
                     if let Some(input) = app.pending_command_log.take() {
                         app.log_command_finish(&input, result.as_ref().err());
                     }
                     let presentation = result?.expect("managed command has a terminal lease");
+                    if integration {
+                        app.prompt_due = false;
+                        next_prompt = Some(PromptMark::Completed(app.last_command_status));
+                    }
                     if let Some(path) = &app.working_dir
                         && Some(path) != previous_dir.as_ref()
                     {
@@ -144,19 +158,33 @@ pub(super) fn run_interactive_application(
         if dirty {
             app.sync_multiline_draft();
         }
+        let running = app.active_operation.as_ref().is_some_and(|op| op.ran_agent);
         dirty |= app.poll_operation()?;
+        if integration && running && app.active_operation.is_none() {
+            app.prompt_due = false;
+            next_prompt = Some(PromptMark::Completed(app.last_command_status));
+        } else if integration
+            && app.prompt_due
+            && app.active_operation.is_none()
+            && !interaction_needs_input(&app.interaction)
+        {
+            app.prompt_due = false;
+            next_prompt = Some(PromptMark::Fresh);
+        }
         let (width, height) = size()?;
         let terminal_size = TerminalSize::new(width, height);
         let status = app.operation_status_line();
         let status_changed = status != last_status;
         dirty |= last_size != Some(terminal_size);
-        if frame_due(
-            last_frame.elapsed(),
-            dirty,
-            status_changed,
-            renderer.publication_pending(),
-            app.layout_pending(terminal_size.width),
-        ) {
+        if (next_prompt.is_some() && (dirty || pending_input.is_some()))
+            || frame_due(
+                last_frame.elapsed(),
+                dirty,
+                status_changed,
+                renderer.publication_pending(),
+                app.layout_pending(terminal_size.width),
+            )
+        {
             // Only changed content/animation, resize, or unfinished publication/layout
             // needs a frame. Input remains interruptible during the wait below.
             app.refresh_document(terminal_size.width)?;
@@ -169,8 +197,32 @@ pub(super) fn run_interactive_application(
             // the prompt was already at the bottom of an idle terminal.
             let pin_footer = app.active_operation.is_some()
                 || matches!(&app.interaction, Interaction::Editor(editor) if editor.completion.is_some());
-            if app.layout_pending(terminal_size.width) && renderer.needs_reflow(terminal_size.width)
+            // A completed reply can still be waiting for its final Markdown
+            // frame. Cancellation already has visible feedback. Never stall
+            // the next input action on background reflow.
+            let pending_layout = app.layout_pending(terminal_size.width);
+            if let Some(mark) = next_prompt
+                && (!pending_layout
+                    || matches!(mark, PromptMark::Fresh)
+                    || app.layout_feedback.is_some()
+                    || pending_input.is_some())
             {
+                renderer.mark_next_prompt(
+                    mark,
+                    app.committed_lines() + usize::from(app.layout_feedback.is_some()),
+                );
+                next_prompt = None;
+            } else if next_prompt.is_none()
+                && app.active_operation.is_none()
+                && !interaction_needs_input(&app.interaction)
+                && renderer.should_restore_prompt(terminal_size)
+            {
+                renderer.mark_next_prompt(
+                    PromptMark::Redraw,
+                    app.committed_lines() + usize::from(app.layout_feedback.is_some()),
+                );
+            }
+            if pending_layout && renderer.needs_reflow(terminal_size.width) {
                 renderer.render_pending_resize(
                     &mut stdout,
                     app.screen(terminal_size),
@@ -208,8 +260,16 @@ pub(super) fn run_interactive_application(
             app.layout_pending(terminal_size.width),
             renderer.publication_pending(),
         );
-        pending_input = app.terminal.as_ref().unwrap().next_event(wait)?;
+        if pending_input.is_none() {
+            pending_input = app.terminal.as_ref().unwrap().next_event(wait)?;
+        }
     }
+}
+
+fn is_draft_text(event: &Event) -> bool {
+    matches!(event, Event::Paste(text) if !text.ends_with(['\r', '\n']))
+        || matches!(event, Event::Key(key) if matches!(key.code, KeyCode::Char(_))
+            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT))
 }
 
 // Kept separate so scheduling budgets can be checked without wall-clock timing.
@@ -243,10 +303,45 @@ fn event_wait(
     }
 }
 
+/// A PTY lease requires the entire document to be published. An agent
+/// submission can use the pending input lines while Markdown reflows.
+fn render_submission(
+    app: &mut Application,
+    renderer: &mut ManagedRenderer,
+    output: &mut impl Write,
+    lease: bool,
+) -> io::Result<()> {
+    let (width, height) = size()?;
+    let size = TerminalSize::new(width, height);
+    if lease {
+        app.prepare_document(size.width)?;
+    } else {
+        app.refresh_document(size.width)?;
+    }
+    if let Some(layout) = app.prepared_layout.take() {
+        renderer.install_layout(layout);
+    }
+    let screen = committed_screen(app, size);
+    renderer.follow_output();
+    loop {
+        renderer.render(
+            output,
+            &screen,
+            &app.publication,
+            screen.lines.len(),
+            false,
+            size,
+        )?;
+        if !lease || !renderer.publication_pending() {
+            return Ok(());
+        }
+    }
+}
+
 /// At exit or shell hand-off the submitted command already belongs to the
 /// document. An editor/footer would be a second visible copy of that command.
 fn committed_screen(app: &mut Application, size: TerminalSize) -> VirtualScreen {
-    let length = app.transcript.len();
+    let length = app.committed_lines();
     let mut screen = app.screen(size).clone();
     screen.truncate(length);
     if screen.lines.is_empty() {

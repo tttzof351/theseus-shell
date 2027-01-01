@@ -1,3 +1,6 @@
+const commands = (...codes) => ['A', 'B', ...codes.flatMap(code => ['C', `D;${code}`, 'A', 'B'])];
+const running = [...commands(), 'C'];
+
 const bashRows = Array.from({ length: 180 }, (_, i) => `BASH_ROW_${String(i).padStart(3, '0')}`);
 const tableRows = Array.from({ length: 36 }, (_, i) => `TABLE_ROW_${String(i).padStart(3, '0')}`);
 const tableOutput = [...bashRows, 'TABLE_REASONING', 'TABLE_INTRO', ...tableRows, 'TABLE_SUMMARY'];
@@ -26,14 +29,31 @@ function download(half, full, interrupted = false) {
   };
 }
 
+const numbers = '1\n2\n3\n4\n5\n6\n7\n8\n9\n10';
+const ten = `seq 1 10\n${numbers}\n`;
+const restoredInput = ['P;k=i', 'I'];
+const afterSeq = [...running, ...restoredInput, 'D;0', 'A', 'B'];
+const afterEcho = [...afterSeq, 'C', ...restoredInput, ...restoredInput, 'D;0', 'A', 'B'];
+const afterResize = [...afterEcho, ...restoredInput, ...restoredInput, ...restoredInput];
+
 export const scenarios = {
+  'osc133-selection': {
+    returned: { normalOnce: [ten], promptOutput: [numbers], osc133: afterSeq, cursorAfter: 'tester theseus-shell> ' },
+    next: { normalOnce: [ten, 'echo AFTER\nAFTER'], promptOutput: [numbers, 'AFTER'], osc133: afterEcho, cursorAfter: 'tester theseus-shell> ' },
+    resized: { size: [72, 20], normalOnce: [ten, 'echo AFTER\nAFTER'], promptOutput: [numbers, 'AFTER'], osc133: afterResize },
+    history: {
+      normalOnce: [ten, 'echo AFTER\nAFTER', 'seq 101 150\n101', '\n150\n'],
+      promptOutput: [numbers, 'AFTER', Array.from({ length: 50 }, (_, i) => i + 101).join('\n')],
+      osc133: [...afterResize, 'C', 'D;0', 'A', 'B'], cursorAfter: 'tester theseus-shell> ',
+    },
+  },
   curl: download('50.0%', '100.0%'),
   wget: download('50%', '100%'),
   'curl-interrupt': download('50.0%', '100.0%', true),
   'wget-interrupt': download('50%', '100%', true),
   'shell-interrupt': {
-    interrupted: { cursorAfter: 'tester theseus-shell> ', screenContains: ['y\ny'] },
-    recovered: { cursorAfter: 'tester theseus-shell> ', normalOnce: ['SHELL_RECOVERED'] },
+    interrupted: { osc133: commands(130), cursorAfter: 'tester theseus-shell> ', screenContains: ['y\ny'] },
+    recovered: { osc133: commands(130, 0), cursorAfter: 'tester theseus-shell> ', normalOnce: ['SHELL_RECOVERED'] },
   },
   'command-routing': {
     shell: { cursorAfter: 'tester theseus-shell> echo hello', route: 'shell' },
@@ -67,8 +87,9 @@ export const scenarios = {
     final: { cursorAfter: 'tester theseus-shell> ' },
   },
   'external-editor': {
-    opened: { alternate: true, screenContains: ['echo ORIGINAL'] },
+    opened: { osc133: commands(0), alternate: true, screenContains: ['echo ORIGINAL'] },
     edited: {
+      osc133: commands(0),
       cursorAfter: "tester theseus-shell> printf 'EDITED_%s\\n' TEXT",
       normalExcludes: ['EDITED_TEXT', 'draft.txt', 'echo ORIGINAL'],
     },
@@ -374,14 +395,16 @@ export const scenarios = {
   'long-bash-table': {
     // The tail can be visible before the UI consumes BlockFinished. Earlier
     // rows are still a mutable preview then; check their publication below.
-    'tool-tail': { screenContains: ['BASH_ROW_179'], normalOnce: ['BASH_ROW_179'], spinner: true },
+    'tool-tail': { osc133: running, screenContains: ['BASH_ROW_179'], normalOnce: ['BASH_ROW_179'], spinner: true },
     'table-preview-18': tablePreview(18),
     'table-preview-35': tablePreview(35),
     'table-complete': {
+      osc133: commands(0),
       screenContains: ['TABLE_SUMMARY', 'KEPT_DRAFT'], normalOnce: tableOutput,
       historyExcludes: ['KEPT_DRAFT'], cursorAfter: 'tester theseus-shell> KEPT_DRAFT', spinner: false,
     },
     final: {
+      osc133: commands(0, 0),
       normalOnce: [...tableOutput, 'AFTER_TABLE'], normalExcludes: ['KEPT_DRAFT'],
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
@@ -393,6 +416,7 @@ export const scenarios = {
       screenExcludes: ['[doc]'], spinner: true,
     },
     'narrow-preview': {
+      osc133: running,
       size: [60, 18], screenContains: ['UNICODE_界🙂', 'RESIZE_DRAFT'],
       historyExcludes: ['RESIZE_DRAFT', 'UNICODE_'], bold: ['UNICODE_界🙂'],
       cursorAfter: 'tester theseus-shell> RESIZE_DRAFT', spinner: true,
@@ -405,11 +429,13 @@ export const scenarios = {
     },
   },
   'vim-handoff': {
-    'vim-edit': { alternate: true, size: [60, 18], screenContains: ['VIM_SSE_TEXT'], spinner: false },
+    'vim-edit': { osc133: [...commands(0, 0, 0), 'C'], alternate: true, size: [60, 18], screenContains: ['VIM_SSE_TEXT'], spinner: false },
     'after-vim': {
+      osc133: commands(0, 0, 0, 0),
       size: [90, 18], normalExcludes: ['VIM_SSE_TEXT'], cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
     final: {
+      osc133: commands(0, 0, 0, 0, 0, 0),
       normalOnce: ['SSE_BEFORE_LEASES', 'INPUT_IMMEDIATE', 'WRAPPED_START', 'WRAPPED_END', 'AFTER_VIM', 'SSE_AFTER_LEASES'],
       normalExcludes: ['VIM_SSE_TEXT'], bold: ['SSE_AFTER_LEASES'],
       cursorAfter: 'tester theseus-shell> ', spinner: false,
@@ -417,6 +443,7 @@ export const scenarios = {
   },
   ...Object.fromEntries(['cancel', 'provider', 'eof'].map(outcome => [`interruption-${outcome}`, {
     busy: {
+      osc133: running,
       screenContains: ['PRESERVED_PREFIX', 'KEPT_DRAFT'], bold: ['PRESERVED_PREFIX'],
       historyExcludes: ['PRESERVED_PREFIX', 'KEPT_DRAFT'],
       cursorAfter: 'tester theseus-shell> KEPT_DRAFT', spinner: true,
@@ -427,6 +454,8 @@ export const scenarios = {
       cursorAfter: 'tester theseus-shell> KEPT_DRAFT', spinner: false,
     },
     final: {
+      // Discarding the retained draft starts a fresh prompt without executing it.
+      osc133: [...commands(outcome === 'cancel' ? 130 : 1), ...commands(0)],
       normalOnce: ['PRESERVED_PREFIX', 'NEXT_RESPONSE'], normalExcludes: ['LATE_REJECTED'],
       bold: ['NEXT_RESPONSE'], cursorAfter: 'tester theseus-shell> ', spinner: false,
     },

@@ -106,6 +106,13 @@ impl Ui {
         if std::env::var_os("THESEUS_XTERM_TRACE_DIR").is_none() {
             return Ok(());
         }
+        // The editor can reappear before the final Markdown layout. Capture
+        // the frame that also closes the last command, including its new prompt.
+        self.app.wait_until(|bytes| {
+            let text = String::from_utf8_lossy(bytes);
+            text.rsplit_once("\x1b]133;C\x07")
+                .is_none_or(|(_, tail)| tail.contains("\x1b]133;B\x07"))
+        })?;
         // A shell marker can arrive before the lease returns to the renderer.
         // Record the final checkpoint only once the editable prompt is back.
         self.wait(|screen| {

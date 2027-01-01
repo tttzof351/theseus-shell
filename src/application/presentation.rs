@@ -16,6 +16,15 @@ use crate::{
 use std::io;
 
 impl Application {
+    pub(super) fn committed_lines(&self) -> usize {
+        self.transcript.len()
+            + self
+                .pending_submissions
+                .iter()
+                .map(|s| s.lines.len())
+                .sum::<usize>()
+    }
+
     pub(super) fn screen(&mut self, terminal_size: TerminalSize) -> &VirtualScreen {
         let dirty_from = sync_transcript(
             &mut self.screen_cache,
@@ -143,6 +152,7 @@ impl Application {
     }
 
     pub(super) fn commit_submission(&mut self, submission: &EditorSubmission) {
+        self.prompt_due = true;
         let mut committed: Vec<_> = submission
             .text
             .split('\n')

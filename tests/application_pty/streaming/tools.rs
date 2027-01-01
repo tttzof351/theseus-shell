@@ -121,7 +121,8 @@ fn bash_calls_inherit_the_live_shell_and_leave_it_unchanged() -> io::Result<()> 
     )?;
     ui.wait(|s| s.contents().contains("SESSION_READY"))?;
     ui.app.write("/ask check session\r")?;
-    ui.server.request()?;
+    let request = ui.server.request()?;
+    assert!(!request.to_string().contains("]133;"));
     for (index, command) in [
         "show_state 0; cd /; shell_var=other; export TOOL_ENV=changed; exit 19",
         "show_state 1; test -f Cargo.toml",

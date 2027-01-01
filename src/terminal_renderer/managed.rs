@@ -47,6 +47,9 @@ pub(crate) struct PublicationUnit {
 
 #[derive(Default)]
 pub(crate) struct ManagedRenderer {
+    // One-shot terminal metadata. Never part of a cached row or publication.
+    prompt_mark: Option<(PromptMark, usize)>,
+    ghostty_redraw: bool,
     layout: IndexedPhysicalLayout,
     previous: Option<PhysicalTerminal>,
     published: Option<RowIdentity>,
@@ -60,7 +63,94 @@ pub(crate) struct ManagedRenderer {
     partial: Option<PartialPublication>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PromptMark {
+    Fresh,
+    Completed(i32),
+    Redraw,
+}
+
+// Ghostty stores prompt/input/output on the cells themselves. Erasing the
+// viewport loses that state. P and I restore it without replaying a command
+// start, finish, or a fresh prompt event. I ends at the next line feed.
+#[derive(Clone, Copy)]
+pub(super) struct InputRow {
+    prefix: usize,
+    primary: bool,
+}
+
+impl InputRow {
+    pub(super) fn primary(prefix: usize) -> Self {
+        Self {
+            prefix,
+            primary: true,
+        }
+    }
+
+    fn from_layout(layout: &CachedLogicalLayout, row: usize) -> Option<Self> {
+        // Only editor submissions have a prefix in the committed document.
+        // Tool previews and program output are ordinary unprefixed text.
+        if layout.prefix.is_empty() {
+            return None;
+        }
+        Some(Self {
+            prefix: if row == 0 { layout.prefix_width } else { 0 },
+            primary: row == 0 && layout.prefix.ends_with("> "),
+        })
+    }
+
+    pub(super) fn paint(self, row: &PhysicalRow, end: usize) -> String {
+        let mut text = String::from(if self.primary {
+            "\x1b]133;P;k=i\x07"
+        } else {
+            "\x1b]133;P;k=c\x07"
+        });
+        let prefix = self.prefix.min(end);
+        text.push_str(&row_terminal_text(row, 0, prefix));
+        text.push_str("\x1b]133;I\x07");
+        text.push_str(&row_terminal_text(row, prefix, end));
+        text
+    }
+}
+
 impl ManagedRenderer {
+    pub(crate) fn enable_ghostty_redraw(&mut self) {
+        self.ghostty_redraw = true;
+    }
+
+    pub(crate) fn should_restore_prompt(&self, size: TerminalSize) -> bool {
+        self.ghostty_redraw
+            && self
+                .previous
+                .as_ref()
+                .is_none_or(|previous| previous.size != size)
+    }
+
+    fn restored_inputs(
+        &self,
+        top: usize,
+        height: usize,
+        footer_start: usize,
+    ) -> Vec<(usize, InputRow)> {
+        if !self.ghostty_redraw {
+            return Vec::new();
+        }
+        (0..height)
+            .filter_map(|index| {
+                let (line, row) = self.layout.heights.line_containing_row(top + index)?;
+                if line >= footer_start {
+                    return None;
+                }
+                let input = InputRow::from_layout(&self.layout.logical_lines[line], row)?;
+                Some((index, input))
+            })
+            .collect()
+    }
+
+    pub(crate) fn mark_next_prompt(&mut self, mark: PromptMark, line: usize) {
+        self.prompt_mark = Some((mark, line));
+    }
+
     pub(crate) fn needs_reflow(&self, width: usize) -> bool {
         self.layout.width != width
     }
@@ -187,9 +277,19 @@ impl ManagedRenderer {
             },
             viewport_top: 0,
         };
+        let prompt = self.prompt_mark.take().map(|(mark, line)| {
+            prompt_row(
+                mark,
+                &footer_layout,
+                line - footer_start,
+                footer_frame.viewport_top,
+                footer_top,
+            )
+        });
+        let inputs = self.restored_inputs(top, footer_top, footer_start);
         apply_diff(
             output,
-            &diff_physical_terminal(self.previous.as_ref(), &next),
+            &diff_with_prompt(self.previous.as_ref(), &next, prompt, &inputs),
         )?;
         output.flush()?;
         self.previous = Some(next);
@@ -490,7 +590,12 @@ impl ManagedRenderer {
                             clear_viewport(output)?;
                             wrote = true;
                         }
-                        publish_row(output, &next.row)?;
+                        let input = if self.ghostty_redraw {
+                            InputRow::from_layout(&self.layout.logical_lines[line], row)
+                        } else {
+                            None
+                        };
+                        publish_semantic_row(output, &next.row, input)?;
                         partial.commit(&next);
                         budget -= 1;
                     }
@@ -568,13 +673,49 @@ impl ManagedRenderer {
         // Physical diff is strictly in-place. Publishing above is the only place
         // allowed to scroll the actual terminal; preview growth/shrink is a repaint.
         next.viewport_top = 0;
-        let diff = diff_physical_terminal(self.previous.as_ref(), &next);
+        let prompt = self.prompt_mark.take().map(|(mark, line)| {
+            if pinned {
+                prompt_row(
+                    mark,
+                    &self.layout,
+                    line,
+                    footer_row + footer_clip,
+                    footer_top,
+                )
+            } else {
+                prompt_row(mark, &self.layout, line, viewport_top, 0)
+            }
+        });
+        let inputs = if self.should_restore_prompt(size) {
+            self.restored_inputs(viewport_top, footer_top, footer_start)
+        } else {
+            Vec::new()
+        };
+        let diff = diff_with_prompt(self.previous.as_ref(), &next, prompt, &inputs);
         apply_diff(output, &diff)?;
         output.flush()?;
         self.previous = Some(next);
         self.last_publication = publication.to_vec();
         Ok(())
     }
+}
+
+// A pending resize uses a separate layout for the footer. In either layout
+// the prompt can follow provisional lines or be clipped by a tall draft.
+fn prompt_row(
+    mark: PromptMark,
+    layout: &IndexedPhysicalLayout,
+    line: usize,
+    top: usize,
+    offset: usize,
+) -> PromptRow {
+    let row = layout.heights.prefix_sum(line);
+    let prefix = if row < top {
+        0
+    } else {
+        layout.logical_lines[line].prefix_width
+    };
+    (offset + row.saturating_sub(top), prefix, mark)
 }
 
 /// Crop/pad cached cells without wrapping or leaving half of a wide character.
@@ -598,6 +739,18 @@ fn fit_row(row: &PhysicalRow, width: usize) -> PhysicalRow {
 }
 
 fn publish_row(output: &mut impl Write, row: &PhysicalRow) -> io::Result<()> {
+    publish_semantic_row(output, row, None)
+}
+
+fn publish_semantic_row(
+    output: &mut impl Write,
+    row: &PhysicalRow,
+    input: Option<InputRow>,
+) -> io::Result<()> {
+    let text = match input {
+        Some(input) => input.paint(row, row.cells.len()),
+        None => row_terminal_text(row, 0, row.cells.len()),
+    };
     // A line feed at the bottom margin appends the top row to scrollback.
     // CSI S drops that row without saving it in xterm.js. Move explicitly
     // before LF so a full-width row cannot trigger an extra autowrap scroll.
@@ -607,7 +760,7 @@ fn publish_row(output: &mut impl Write, row: &PhysicalRow) -> io::Result<()> {
         output,
         MoveTo(0, 0),
         Print("\x1b[0m"),
-        Print(row_terminal_text(row, 0, row.cells.len())),
+        Print(text),
         Print("\x1b[0m"),
         MoveTo(0, u16::MAX - 1),
         Print("\n")
@@ -662,6 +815,56 @@ fn publish_row_at_width(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_marks_surround_only_the_visible_prefix_and_are_not_replayed() {
+        let mut renderer = ManagedRenderer::default();
+        let scene = screen(vec![RenderLine::new("目录 abcdef> ", "界")]);
+        let mut bytes = Vec::new();
+        let size = TerminalSize::new(8, 4);
+        renderer.mark_next_prompt(PromptMark::Fresh, 0);
+        renderer
+            .render(&mut bytes, &scene, &[], 0, false, size)
+            .unwrap();
+        let mut terminal = vt100::Parser::new(4, 8, 0);
+        let mut split = bytes.splitn(2, |&b| b == 7);
+        assert!(split.next().unwrap().ends_with(b"\x1b]133;A"));
+        let rest = split.next().unwrap();
+        let boundary = rest.iter().position(|&b| b == 7).unwrap();
+        assert!(rest[..boundary].ends_with(b"\x1b]133;B"));
+        terminal.process(&rest[..=boundary]);
+        assert_eq!(terminal.screen().cursor_position(), (0, 7));
+        assert_eq!(terminal.screen().contents(), "目录…> ");
+        bytes.clear();
+        renderer.mark_next_prompt(PromptMark::Completed(17), 0);
+        renderer
+            .render(&mut bytes, &scene, &[], 0, false, size)
+            .unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("\x1b]133;D;17\x07\x1b]133;A\x07"));
+        bytes.clear();
+        renderer
+            .render(&mut bytes, &scene, &[], 0, false, TerminalSize::new(20, 4))
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("]133;"));
+    }
+
+    #[test]
+    fn cancellation_marks_the_editor_below_feedback_during_pending_resize() {
+        let mut renderer = ManagedRenderer::default();
+        let scene = screen(vec![
+            RenderLine::plain("[interrupted]"),
+            RenderLine::new("test> ", "draft"),
+        ]);
+        let mut bytes = Vec::new();
+        renderer.mark_next_prompt(PromptMark::Completed(130), 1);
+        renderer
+            .render_pending_resize(&mut bytes, &scene, &[], 0, TerminalSize::new(20, 4))
+            .unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        let (before, after) = text.split_once("\x1b]133;D;130\x07").unwrap();
+        assert!(before.contains("[interrupted]"));
+        assert!(after.starts_with("\x1b]133;A\x07test> \x1b]133;B\x07draft"));
+    }
 
     #[test]
     fn full_width_publication_scrolls_once_at_the_actual_terminal_height() {

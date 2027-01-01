@@ -24,6 +24,8 @@ LLM service.
 
 The traces cover the following scenarios.
 
+- OSC 133 marker order, status codes and cursor positions during shell and
+  agent execution, cancellation, tool calls, resize and Vim handoff
 - curl and GNU Wget progress after 10,000 lines, completion and Ctrl+C at 50%
   using a loopback HTTP server
 - Ctrl+C during continuous `yes` output, prompt recovery and reuse of the same shell
@@ -63,6 +65,22 @@ Assertions inspect the terminal's actual buffers and cells: output uniqueness an
 order, native scrollback, intermediate previews, spinner/draft leakage, editor
 cursor position, bold attributes and alternate-screen isolation. They use semantic
 expectations, not screenshots or snapshots computed by `vt100`.
+
+A parser handler records OSC 133 events as xterm.js receives them. The
+`osc133-selection` trace checks the text between prompt rows on return from
+the PTY, after a second command, after resize and in scrollback. xterm.js
+does not exercise Ghostty's native selection logic.
+
+In Ghostty on macOS, run `seq 1 10` and hold Command while triple-clicking
+`5`. Only lines 1 through 10 should be selected. Repeat after `echo AFTER`,
+after resizing the window and after `seq 101 150` moves the first command
+into scrollback.
+
+To check native navigation, run `echo first`, `false` and `seq 1 200` in
+Theseus in Ghostty or WezTerm. Use the terminal's previous and next prompt
+actions. Check that each command has a single stop, then resize the window
+and repeat. Try selecting the output of `echo first` and check that it excludes
+the prompt and the next command.
 
 Two additional negative checks restore each original bug in the captured long
 output (`ED2` repaint and `CSI S` publication). Both mutated replays must fail the

@@ -148,6 +148,21 @@ a repository, or if Git is missing or takes more than one second, the Git
 section disappears. Agent command previews use the prompt from the start of
 the request. Agent tools and slash commands leave the last shell result intact.
 
+## Terminal integration
+
+In an interactive session Theseus reports the working directory via OSC 7.
+It also sends OSC 133 markers for the prompt, input, output and exit status.
+Terminals that support these markers can offer command navigation and output
+selection. A request to the agent counts as one command, including all its
+tool calls. Its status is `0` on success, `1` on failure and `130` on cancellation.
+
+In Ghostty on macOS, hold Command and triple-click a line of output to select
+the command's entire output. Theseus restores prompt and input markers when
+it repaints the screen so the selection excludes the command itself.
+
+Theseus skips OSC 133 for `TERM=dumb`, redirected output and one-shot commands.
+`NO_COLOR` and `shell_settings.prompt.show_route` only affect appearance.
+
 ## Shell or agent
 
 At the main prompt, a green `>` means Enter runs the command in the shell.

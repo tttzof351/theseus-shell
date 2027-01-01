@@ -808,8 +808,21 @@ pub fn diff_physical_terminal(
     previous: Option<&PhysicalTerminal>,
     next: &PhysicalTerminal,
 ) -> DiffPhysicalTerminal {
+    diff_with_prompt(previous, next, None, &[])
+}
+
+fn diff_with_prompt(
+    previous: Option<&PhysicalTerminal>,
+    next: &PhysicalTerminal,
+    prompt: Option<PromptRow>,
+    restored: &[(usize, managed::InputRow)],
+) -> DiffPhysicalTerminal {
     let mut content_operations = if previous.is_none_or(|previous| previous.size != next.size) {
-        full_redraw_operations(next)
+        redraw_rows(next, prompt, restored)
+    } else if prompt.is_some() {
+        // Managed frames already account for scrolling before diffing.
+        debug_assert_eq!(next.viewport_top, 0);
+        changed_rows(previous.unwrap(), next, prompt)
     } else {
         let previous = previous.expect("checked above");
         scrolling_row_operations(previous, next)
@@ -861,9 +874,25 @@ pub fn scrolling_row_operations(
 }
 
 pub fn full_redraw_operations(next: &PhysicalTerminal) -> Vec<PhysicalOperation> {
+    redraw_rows(next, None, &[])
+}
+
+type PromptRow = (usize, usize, managed::PromptMark);
+
+fn redraw_rows(
+    next: &PhysicalTerminal,
+    prompt: Option<PromptRow>,
+    restored: &[(usize, managed::InputRow)],
+) -> Vec<PhysicalOperation> {
+    let mut inputs = restored.iter().peekable();
     let mut operations = vec![PhysicalOperation::ClearAll];
 
     for (row_index, row) in next.rows.iter().enumerate() {
+        let input = inputs.next_if(|(index, _)| *index == row_index);
+        if let Some((_, prefix, mark)) = prompt.filter(|p| p.0 == row_index) {
+            write_prompt_row(&mut operations, row_index, row, prefix, mark);
+            continue;
+        }
         let Some(end) = row_content_end(row) else {
             continue;
         };
@@ -871,7 +900,17 @@ pub fn full_redraw_operations(next: &PhysicalTerminal) -> Vec<PhysicalOperation>
             row: row_index,
             column: 0,
         }));
-        operations.push(PhysicalOperation::Write(row_terminal_text(row, 0, end)));
+        let text = if let Some((_, input)) = input {
+            let mut text = input.paint(row, end);
+            // OSC 133 I ends on LF. Never scroll at the bottom margin.
+            if row_index + 1 < next.size.height {
+                text.push_str("\r\n");
+            }
+            text
+        } else {
+            row_terminal_text(row, 0, end)
+        };
+        operations.push(PhysicalOperation::Write(text));
     }
 
     operations
@@ -888,9 +927,27 @@ pub fn changed_row_operations(
     previous: &PhysicalTerminal,
     next: &PhysicalTerminal,
 ) -> Vec<PhysicalOperation> {
+    changed_rows(previous, next, None)
+}
+
+fn changed_rows(
+    previous: &PhysicalTerminal,
+    next: &PhysicalTerminal,
+    prompt: Option<PromptRow>,
+) -> Vec<PhysicalOperation> {
     let mut operations = Vec::new();
 
     for row_index in 0..next.size.height {
+        if let Some((_, prefix, mark)) = prompt.filter(|p| p.0 == row_index) {
+            write_prompt_row(
+                &mut operations,
+                row_index,
+                &next.rows[row_index],
+                prefix,
+                mark,
+            );
+            continue;
+        }
         let previous_row = &previous.rows[row_index];
         let next_row = &next.rows[row_index];
         if previous_row == next_row {
@@ -918,6 +975,37 @@ pub fn changed_row_operations(
     }
 
     operations
+}
+
+// The idle prompt can replace an identical busy draft. Mark it exactly once,
+// at column zero, and split at the actual (possibly cropped) prefix width.
+fn write_prompt_row(
+    ops: &mut Vec<PhysicalOperation>,
+    row: usize,
+    cells: &PhysicalRow,
+    prefix: usize,
+    mark: managed::PromptMark,
+) {
+    use PhysicalOperation::*;
+    let end = row_content_end(cells).unwrap_or(0).max(prefix);
+    let text = if matches!(mark, managed::PromptMark::Redraw) {
+        managed::InputRow::primary(prefix).paint(cells, end)
+    } else {
+        let mut text = String::new();
+        if let managed::PromptMark::Completed(code) = mark {
+            text.push_str(&format!("\x1b]133;D;{code}\x07"));
+        }
+        text.push_str("\x1b]133;A\x07");
+        text.push_str(&row_terminal_text(cells, 0, prefix));
+        text.push_str("\x1b]133;B\x07");
+        text.push_str(&row_terminal_text(cells, prefix, end));
+        text
+    };
+    ops.extend([
+        MoveCursor(PhysicalPosition { row, column: 0 }),
+        ClearToEndOfLine,
+        Write(text),
+    ]);
 }
 
 pub fn changed_cell_span(previous: &PhysicalRow, next: &PhysicalRow) -> Option<(usize, usize)> {

@@ -22,7 +22,7 @@ try {
     // input, resize and publication. The normal Rust suite still runs in parallel.
     const result = spawnSync('cargo', [
       'test', '--locked', '--test', 'application_pty', '--', 'streaming::', 'completion::', 'external_editor::',
-      'downloads::', 'shell::ctrl_c_stops_flooding_output', '--test-threads=1',
+      'downloads::', 'shell::osc133_command_output_selection', 'shell::ctrl_c_stops_flooding_output', '--test-threads=1',
     ], {
       cwd: root, stdio: 'inherit', timeout: 180_000,
       env: { ...process.env, THESEUS_XTERM_TRACE_DIR: directory },

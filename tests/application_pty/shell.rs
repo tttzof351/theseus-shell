@@ -52,7 +52,108 @@ fn redirected_shell_output_excludes_directory_reports() -> io::Result<()> {
         .output()?;
     assert!(output.status.success(), "{output:?}");
     assert!(find_bytes(&output.stdout, b"\x1b]7;").is_none());
+    assert!(find_bytes(&output.stdout, b"\x1b]133;").is_none());
     fs::remove_dir_all(home)
+}
+
+#[test]
+fn dumb_terminal_runs_commands_without_osc133() -> io::Result<()> {
+    let mut app = ApplicationPty::start_dumb()?;
+    app.write("echo SIMPLE\\ OUTPUT\r")?;
+    let bytes = app.wait_until(|bytes| {
+        screen_rows(bytes).iter().any(|row| row == "SIMPLE OUTPUT")
+            && settled_prompt_is_visible(bytes)
+    })?;
+    assert!(find_bytes(&bytes, b"\x1b]133;").is_none());
+    app.exit()
+}
+
+#[test]
+fn osc133_command_output_selection() -> io::Result<()> {
+    let mut app = ApplicationPty::start_ghostty()?;
+    let trace = xterm::Trace::default();
+    let mut offset = 0;
+    for (name, command) in [("returned", "seq 1 10"), ("next", "echo AFTER")] {
+        app.write(&format!("{command}\r"))?;
+        let bytes = app.wait_until(|bytes| {
+            find_bytes(&bytes[offset..], b"\x1b]133;D;0\x07").is_some()
+                && bytes.ends_with(b"\x1b[?25h")
+                && settled_prompt_is_visible(bytes)
+        })?;
+        // Ghostty selects by the semantic cells that survive the last paint.
+        // Each handoff must restore the original command above its ten rows.
+        let frame = String::from_utf8_lossy(&bytes[offset..]);
+        let repaint = frame.rsplit_once("\x1b[1;1H\x1b[J").unwrap().1;
+        let (_, input) = repaint
+            .split_once("\x1b]133;P;k=i\x07")
+            .expect("lost prompt on redraw");
+        let (_, input) = input
+            .split_once("\x1b]133;I\x07")
+            .expect("missing input tag");
+        let (command, _) = input
+            .split_once('\n')
+            .expect("input must end before output");
+        assert!(command.contains("seq 1 10"));
+        assert!(screen_text(&bytes).contains("seq 1 10\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"));
+        offset = bytes.len();
+        trace.checkpoint(offset, name);
+    }
+
+    trace.resize(offset, 20, 72);
+    app.master
+        .resize(PtySize {
+            rows: 20,
+            cols: 72,
+            ..SIZE
+        })
+        .map_err(io::Error::other)?;
+    let resized = app.wait_until(|bytes| {
+        find_bytes(&bytes[offset..], b"\x1b]133;P;k=i\x07").is_some()
+            && bytes.ends_with(b"\x1b[?25h")
+    })?;
+    let frame = String::from_utf8_lossy(&resized[offset..]);
+    assert_eq!(
+        frame.matches("\x1b]133;P;k=i\x07").count(),
+        3,
+        "resize must restore both commands and the idle prompt"
+    );
+    trace.checkpoint(resized.len(), "resized");
+    app.write("seq 101 150\r")?;
+    let done = app.wait_until(|bytes| {
+        find_bytes(&bytes[resized.len()..], b"\x1b]133;D;0\x07").is_some()
+            && bytes.ends_with(b"\x1b[?25h")
+    })?;
+    trace.checkpoint(done.len(), "history");
+    trace.export("osc133-selection", &done)?;
+    app.exit()
+}
+
+#[test]
+fn osc133_follows_commands_not_editor_frames() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    let marks = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .split("\x1b]133;")
+            .skip(1)
+            .filter_map(|part| part.split_once('\x07').map(|(mark, _)| mark.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marks(&app.transcript()), ["A", "B"]);
+    app.write("echo one")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("echo one"))?;
+    app.write("\x07")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("[agent]"))?;
+    app.write("\x07\r")?;
+    app.wait_until(|bytes| marks(bytes).len() >= 6 && settled_prompt_is_visible(bytes))?;
+    app.write("false\r")?;
+    let bytes =
+        app.wait_until(|bytes| marks(bytes).len() >= 10 && settled_prompt_is_visible(bytes))?;
+    assert_eq!(
+        marks(&bytes),
+        ["A", "B", "C", "D;0", "A", "B", "C", "D;1", "A", "B"]
+    );
+    assert!(screen_rows(&bytes).iter().any(|row| row == "one"));
+    app.exit()
 }
 
 pub(super) fn run_git(repo: &Path, arguments: &[&str]) -> io::Result<()> {

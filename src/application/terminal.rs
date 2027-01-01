@@ -42,6 +42,11 @@ pub(super) fn report_working_directory(output: &mut impl Write, path: &Path) -> 
     Ok(())
 }
 
+pub(super) fn start_output(output: &mut impl Write) -> io::Result<()> {
+    output.write_all(b"\x1b]133;C\x07")?;
+    output.flush()
+}
+
 pub(super) struct TerminalController {
     input: SharedInput,
     leased: Arc<AtomicBool>,
