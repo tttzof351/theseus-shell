@@ -33,6 +33,23 @@ failures or skipped checks.
 | Code, tests or dependencies | [Host](#host-checks) and [Docker with xterm.js](#docker-with-xtermjs) |
 | Input/output, rendering, streaming, PTY or a release | Host, Docker and [host terminal checks](#host-terminal-checks) |
 
+### Terminal input and resource use
+
+- Keep reads nonblocking. Wait for OS readiness or the next UI deadline.
+  Never block the UI on an unbounded read, retry `WouldBlock` in a tight loop,
+  or add a fixed sleep that delays input. Limit zero-timeout probes to bounded batches.
+- Check readiness flags before reading. Handle errors, hangup and EOF explicitly.
+  On macOS, `poll` can immediately return `POLLNVAL` for `/dev/tty`.
+  Use `select` there. A positive event count alone does not mean input is ready.
+- Reproduce regressions in a real PTY before fixing them. Run the
+  [process tests](../tests/application_pty/performance.rs) on both macOS and Linux.
+  Docker covers Linux. xterm.js checks screen output and cannot detect CPU spin.
+- Check idle CPU and input wakeup at startup, during a shell `read`, after large
+  output and while waiting for a provider. Keep CPU within the platform budget
+  (about 3% of one core). RSS growth after 2 MB of output or 100,000 short lines
+  must stay below 50 MiB. The [renderer test](../tests/renderer_memory.rs)
+  separately limits retained heap to 32 MiB for 2 MB of output. Neither measures peak usage.
+
 ### Host checks
 
 Install rustfmt, Clippy, Vim, curl and GNU Wget (`brew install wget` on macOS).
@@ -89,7 +106,9 @@ cargo test --locked --lib
 cargo test --locked --lib application::managed_ui_tests
 cargo test --locked --test application_pty
 cargo test --locked --test application_pty streaming::
-cargo test --locked --test application_pty performance::  # Linux only
+cargo test --locked --lib common::terminal_input::performance_tests
+cargo test --locked --test application_pty performance:: -- --nocapture --test-threads=1
+cargo test --locked --test renderer_memory -- --nocapture
 cargo test --locked --all-targets --all-features -- --list
 ```
 

@@ -44,6 +44,6 @@ mod plain;
 mod support;
 use support::*;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "application_pty/performance.rs"]
 mod performance;

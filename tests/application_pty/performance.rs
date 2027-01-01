@@ -1,13 +1,15 @@
-//! Linux process budgets complement deterministic scheduler/renderer tests.
+//! Measure the real process with a controlling PTY. Socket-based decoder tests
+//! cannot detect platform-specific /dev/tty readiness failures.
 use super::*;
 
-#[derive(Debug)]
+#[cfg(target_os = "linux")]
 struct Sample {
     ticks: u64,
     switches: u64,
     rss_kib: u64,
 }
 
+#[cfg(target_os = "linux")]
 fn sample(pid: u32) -> io::Result<Sample> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let fields = stat[stat.rfind(')').unwrap() + 2..]
@@ -36,6 +38,34 @@ fn sample(pid: u32) -> io::Result<Sample> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn sample(pid: u32) -> io::Result<libc::proc_taskinfo> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = size_of::<libc::proc_taskinfo>() as i32;
+    // SAFETY: the kernel writes PROC_PIDTASKINFO into a matching, sized buffer.
+    let count = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if count != size {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { info.assume_init() })
+}
+
+fn rss_kib(pid: u32) -> io::Result<u64> {
+    let sample = sample(pid)?;
+    #[cfg(target_os = "macos")]
+    return Ok(sample.pti_resident_size / 1024);
+    #[cfg(target_os = "linux")]
+    return Ok(sample.rss_kib);
+}
+
 fn check_idle_budget(app: &mut ApplicationPty, active: bool) -> io::Result<()> {
     assert!(app.child.try_wait()?.is_none());
     let pid = app.child.process_id().expect("application PID");
@@ -47,26 +77,80 @@ fn check_idle_budget(app: &mut ApplicationPty, active: bool) -> io::Result<()> {
     let after = sample(pid)?;
     let seconds = start.elapsed().as_secs_f64();
     assert!(app.child.try_wait()?.is_none());
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
-    let cpu = (after.ticks - before.ticks) as f64 / hz / seconds;
-    let switches = (after.switches - before.switches) as f64 / seconds;
-    eprintln!(
-        "active={active}: CPU={:.2}%, main-thread switches/s={switches:.1}, RSS={} KiB",
-        cpu * 100.,
-        after.rss_kib
-    );
-    // Two percent plus one clock tick tolerates coarse /proc accounting and shared CI hosts.
-    assert!(
-        cpu <= 0.02 + 1.0 / hz / seconds,
-        "idle CPU exceeded budget: {:.2}%",
-        cpu * 100.
-    );
-    let limit = if active { 60. } else { 20. };
-    assert!(
-        switches <= limit,
-        "idle main thread woke {switches:.1} times/s (budget {limit})"
-    );
+    #[cfg(target_os = "macos")]
+    {
+        let ticks = (after.pti_total_user - before.pti_total_user)
+            + (after.pti_total_system - before.pti_total_system);
+        let cpu = cpu_seconds(ticks) / seconds;
+        let calls = (after.pti_syscalls_unix - before.pti_syscalls_unix) as f64 / seconds;
+        eprintln!(
+            "active={active}: CPU={:.2}%, Unix syscalls/s={calls:.1}",
+            cpu * 100.
+        );
+        assert!(cpu <= 0.03, "idle CPU exceeded budget: {:.2}%", cpu * 100.);
+        // Also catch rapid retries when CI load limits the CPU available to the child.
+        assert!(calls <= 1500., "quiet terminal made {calls:.1} syscalls/s");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+        let cpu = (after.ticks - before.ticks) as f64 / hz / seconds;
+        let switches = (after.switches - before.switches) as f64 / seconds;
+        eprintln!(
+            "active={active}: CPU={:.2}%, main-thread switches/s={switches:.1}, RSS={} KiB",
+            cpu * 100.,
+            after.rss_kib
+        );
+        // Two percent plus one clock tick tolerates coarse /proc accounting and shared CI hosts.
+        assert!(
+            cpu <= 0.02 + 1.0 / hz / seconds,
+            "idle CPU exceeded budget: {:.2}%",
+            cpu * 100.
+        );
+        let limit = if active { 60. } else { 20. };
+        assert!(
+            switches <= limit,
+            "idle main thread woke {switches:.1} times/s (budget {limit})"
+        );
+    }
     Ok(())
+}
+
+// proc_taskinfo reports CPU time in Mach ticks, whose duration varies by CPU.
+#[cfg(target_os = "macos")]
+#[allow(
+    deprecated,
+    reason = "libc exposes the platform timebase without an extra Mach dependency"
+)]
+fn cpu_seconds(ticks: u64) -> f64 {
+    let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
+    assert_eq!(unsafe { libc::mach_timebase_info(&mut timebase) }, 0);
+    ticks as f64 * f64::from(timebase.numer) / f64::from(timebase.denom) / 1e9
+}
+
+#[test]
+fn idle_prompt_waits_for_terminal_input() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    check_idle_budget(&mut app, false)?;
+    app.write("echo PROMPT_AWAKE\r")?;
+    app.wait_until(|bytes| {
+        screen_rows(bytes).iter().any(|row| row == "PROMPT_AWAKE")
+            && settled_prompt_is_visible(bytes)
+    })?;
+    app.exit()
+}
+
+#[test]
+fn shell_forwarder_waits_for_terminal_input() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    app.write("printf 'WAIT_%s\\n' READY; read value; echo GOT_$value\r")?;
+    app.wait_until(|bytes| screen_rows(bytes).iter().any(|row| row == "WAIT_READY"))?;
+    check_idle_budget(&mut app, false)?;
+    app.write("awake\r")?;
+    app.wait_until(|bytes| {
+        screen_rows(bytes).iter().any(|row| row == "GOT_awake") && settled_prompt_is_visible(bytes)
+    })?;
+    app.exit()
 }
 
 #[test]
@@ -77,6 +161,11 @@ fn performance_idle_after_large_shell_output() -> io::Result<()> {
         screen_rows(bytes).iter().any(|row| row == "8000") && settled_prompt_is_visible(bytes)
     })?;
     check_idle_budget(&mut app, false)?;
+    app.write("echo AFTER_OUTPUT\r")?;
+    app.wait_until(|bytes| {
+        screen_rows(bytes).iter().any(|row| row == "AFTER_OUTPUT")
+            && settled_prompt_is_visible(bytes)
+    })?;
     app.exit()
 }
 
@@ -102,24 +191,29 @@ fn performance_waiting_for_provider_does_not_busy_poll() -> io::Result<()> {
     app.exit()
 }
 
+fn check_rss_growth(pid: u32, baseline: u64, scenario: &str) -> io::Result<()> {
+    let rss = rss_kib(pid)?;
+    let retained = rss.saturating_sub(baseline);
+    eprintln!("{scenario}: RSS={rss} KiB, baseline={baseline} KiB, growth={retained} KiB");
+    assert!(
+        retained < 50 * 1024,
+        "{scenario} grew RSS by {retained} KiB (budget 50 MiB)"
+    );
+    Ok(())
+}
+
 #[test]
 fn performance_two_mb_shell_output_stays_within_rss_budget() -> io::Result<()> {
     let mut app = ApplicationPty::start()?;
     let pid = app.child.process_id().expect("application PID");
-    let baseline = sample(pid)?.rss_kib;
+    let baseline = rss_kib(pid)?;
     app.write("python3 -c \"[print('z'*200000) for _ in range(10)]; print('MEMORY_DONE')\"\r")?;
     app.wait_until(|bytes| {
         screen_rows(bytes).iter().any(|row| row == "MEMORY_DONE")
             && settled_prompt_is_visible(bytes)
     })?;
     assert!(app.child.try_wait()?.is_none());
-    let rss = sample(pid)?.rss_kib;
-    let retained = rss.saturating_sub(baseline);
-    eprintln!("2 MB shell output: RSS={rss} KiB, baseline={baseline} KiB, growth={retained} KiB");
-    assert!(
-        retained < 50 * 1024,
-        "2 MB output grew RSS by {retained} KiB (budget 50 MiB)"
-    );
+    check_rss_growth(pid, baseline, "2 MB shell output")?;
     check_idle_budget(&mut app, false)?;
     app.exit()
 }
@@ -128,7 +222,7 @@ fn performance_two_mb_shell_output_stays_within_rss_budget() -> io::Result<()> {
 fn performance_many_short_shell_lines_stay_within_rss_budget() -> io::Result<()> {
     let mut app = ApplicationPty::start()?;
     let pid = app.child.process_id().expect("application PID");
-    let baseline = sample(pid)?.rss_kib;
+    let baseline = rss_kib(pid)?;
     app.write("yes | head -n 100000; printf 'FLOOD_%s\\n' DONE\r")?;
     let output = app.wait_until(|bytes| {
         let tail = &bytes[bytes.len().saturating_sub(4096)..];
@@ -137,10 +231,6 @@ fn performance_many_short_shell_lines_stay_within_rss_budget() -> io::Result<()>
             && settled_prompt_is_visible(tail)
     })?;
     assert!(output.windows(3).filter(|line| *line == b"y\r\n").count() >= 100_000);
-    let retained = sample(pid)?.rss_kib.saturating_sub(baseline);
-    assert!(
-        retained < 50 * 1024,
-        "short lines grew RSS by {retained} KiB (budget 50 MiB)"
-    );
+    check_rss_growth(pid, baseline, "100,000 short lines")?;
     app.exit()
 }

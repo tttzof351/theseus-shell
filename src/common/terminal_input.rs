@@ -130,33 +130,14 @@ impl TerminalInput {
 
     #[cfg(unix)]
     fn read_tty(&mut self, bytes: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        use std::{io::Read, os::fd::AsRawFd};
-        let mut descriptor = libc::pollfd {
-            fd: self.tty.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
+        use std::io::Read;
         #[cfg(test)]
         POLL_CALLS.with(|count| count.set(count.get() + 1));
-        let ready = unsafe {
-            libc::poll(
-                &mut descriptor,
-                1,
-                // poll takes whole milliseconds. Rounding down would busy-spin
-                // for the fractional remainder at every frame/escape deadline.
-                timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32,
-            )
-        };
-        if ready < 0 {
-            let err = io::Error::last_os_error();
-            return if err.kind() == io::ErrorKind::Interrupted {
-                Ok(0)
-            } else {
-                Err(err)
-            };
-        }
-        if ready == 0 {
-            return Ok(0);
+        let timeout = rustix::event::Timespec::try_from(timeout).map_err(io::Error::other)?;
+        match wait_readable(&self.tty, &timeout) {
+            Ok(true) => {}
+            Ok(false) | Err(rustix::io::Errno::INTR) => return Ok(0),
+            Err(err) => return Err(err.into()),
         }
         match self.tty.read(bytes) {
             Ok(0) => Err(io::Error::new(
@@ -179,6 +160,42 @@ impl TerminalInput {
     fn read_tty(&mut self, _: &mut [u8], _: Duration) -> io::Result<usize> {
         Ok(0)
     }
+}
+
+// On macOS poll(/dev/tty) can return POLLNVAL immediately even though
+// read works. select waits for actual input on the controlling terminal.
+#[cfg(target_os = "macos")]
+fn wait_readable(
+    tty: &std::fs::File,
+    timeout: &rustix::event::Timespec,
+) -> rustix::io::Result<bool> {
+    use rustix::event::{FdSetElement, fd_set_insert, fd_set_num_elements, select};
+    use std::os::fd::AsRawFd;
+    let fd = tty.as_raw_fd();
+    let mut read = vec![FdSetElement::default(); fd_set_num_elements(1, fd + 1)];
+    fd_set_insert(&mut read, fd);
+    // SAFETY: the only descriptor in the set is borrowed from tty for this call.
+    let ready = unsafe { select(fd + 1, Some(&mut read), None, None, Some(timeout))? };
+    Ok(ready != 0)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn wait_readable(
+    tty: &std::fs::File,
+    timeout: &rustix::event::Timespec,
+) -> rustix::io::Result<bool> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let mut fds = [PollFd::new(tty, PollFlags::IN)];
+    poll(&mut fds, Some(timeout))?;
+    let events = fds[0].revents();
+    if events.contains(PollFlags::NVAL) {
+        return Err(rustix::io::Errno::BADF);
+    }
+    // Drain readable bytes before reporting hangup or EOF through read.
+    if events.contains(PollFlags::ERR) && !events.contains(PollFlags::IN) {
+        return Err(rustix::io::Errno::IO);
+    }
+    Ok(events.intersects(PollFlags::IN | PollFlags::HUP))
 }
 
 enum Decoded {
@@ -613,6 +630,51 @@ thread_local! { static POLL_CALLS: std::cell::Cell<usize> = const { std::cell::C
 mod performance_tests {
     use super::*;
     use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
+    #[test]
+    fn input_drains_final_bytes_then_reports_eof() {
+        use std::io::Write;
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let input = TerminalInput::from_test_file(std::fs::File::from(OwnedFd::from(reader)));
+        writer.write_all(b"z").unwrap();
+        drop(writer);
+        let mut input = input.lock().unwrap();
+        let mut bytes = [0; 16];
+        assert_eq!(input.read_raw(&mut bytes, Duration::ZERO).unwrap(), 1);
+        assert_eq!(bytes[0], b'z');
+        assert_eq!(
+            input.next_event(Duration::ZERO).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn input_wakes_a_long_wait_without_periodic_polling() {
+        use std::io::Write;
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let input = TerminalInput::from_test_file(std::fs::File::from(OwnedFd::from(reader)));
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            writer.write_all(b"x").unwrap();
+        });
+        POLL_CALLS.with(|count| count.set(0));
+        let start = Instant::now();
+        let event = input
+            .lock()
+            .unwrap()
+            .next_event(Duration::from_secs(3))
+            .unwrap();
+        assert!(matches!(event, Some(Event::Key(key)) if key.code == KeyCode::Char('x')));
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "missed input wakeup"
+        );
+        let calls = POLL_CALLS.with(|count| count.get());
+        assert!(calls <= 2, "one input wakeup made {calls} waits");
+        sender.join().unwrap();
+    }
 
     #[test]
     fn incomplete_escape_sequences_do_not_spin_after_the_escape_deadline() {
