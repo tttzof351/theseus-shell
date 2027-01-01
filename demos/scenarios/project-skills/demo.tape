@@ -30,5 +30,6 @@ Enter
 Wait+Screen /returns Err/
 Sleep 3200ms
 Hide
+Sleep 200ms
 Type@1ms "/exit"
 Enter

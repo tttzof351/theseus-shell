@@ -25,7 +25,9 @@ and fetch `itoa` for `use-in-scripts`. No model credentials are needed.
 ## How it works
 
 [`record.py`](../demos/record.py) builds Theseus and gives each run a temporary
-home, config and project under `target/demos/`. A [local HTTP server](../demos/mock_server.py)
+home, config and project under `target/demos/`. The demos use a
+[light terminal theme](../demos/theme.tape) with the default Theseus message
+colors. A [local HTTP server](../demos/mock_server.py)
 returns scripted model replies. Theseus runs the actual commands and edits
 the project copy. Only run trusted scenarios. The temporary home is not a sandbox.
 

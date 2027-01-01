@@ -19,5 +19,6 @@ Enter
 Wait+Screen /Cargo.lock is unchanged/
 Sleep 3200ms
 Hide
+Sleep 200ms
 Type@1ms "exit"
 Enter
