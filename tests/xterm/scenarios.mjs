@@ -386,6 +386,16 @@ export const scenarios = {
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
   },
+  'tool-output-lines': {
+    running: {
+      screenContains: ['theseus-shell> printf', 'ROW_one', 'ROW_two', '…'],
+      normalExcludes: ['ROW_three'], spinner: true,
+    },
+    final: {
+      normalOnce: ['ROW_one', 'ROW_two', 'PREVIEW_DONE', 'USER_three'],
+      normalExcludes: ['ROW_three'], spinner: false,
+    },
+  },
   'agent-subshell': {
     final: {
       normalOnce: ['SESSION_READY', 'STATE_0_original_active', 'STATE_1_original_active', 'STATE_CHECKED', 'USER_original_active'],

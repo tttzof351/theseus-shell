@@ -4,7 +4,7 @@ use super::{
     picker::{PickerItem, PickerOutcome, PickerState, truncate_for_width},
 };
 use crate::logging::default_logs_dir;
-use std::io;
+use std::{io, path::Path};
 
 #[derive(Debug, Clone)]
 pub(super) struct ResumeSession {
@@ -14,7 +14,10 @@ pub(super) struct ResumeSession {
 }
 impl Application {
     pub(super) fn open_resume(&mut self) -> io::Result<()> {
-        let sessions = resume_sessions(self.config.logging_settings.max_trajectories)?;
+        let sessions = resume_sessions(
+            self.config.logging_settings.max_trajectories,
+            self.working_dir.as_deref(),
+        )?;
         if sessions.is_empty() {
             self.append_text("No resumable sessions found.\n");
             self.return_to_command_editor();
@@ -67,11 +70,11 @@ impl Application {
         }
     }
 }
-fn resume_sessions(limit: usize) -> io::Result<Vec<ResumeSession>> {
-    Ok(crate::logging::list(&default_logs_dir()?, limit)?
+fn resume_sessions(limit: usize, cwd: Option<&Path>) -> io::Result<Vec<ResumeSession>> {
+    Ok(crate::logging::list(&default_logs_dir()?, limit, cwd)?
         .into_iter()
-        .map(|(id, started, question)| {
-            let date = started.get(..19).unwrap_or(&started).replace('T', " ");
+        .map(|(id, updated, question)| {
+            let date = updated.get(..19).unwrap_or(&updated).replace('T', " ");
             ResumeSession { id, date, question }
         })
         .collect())

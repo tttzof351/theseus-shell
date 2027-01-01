@@ -259,6 +259,51 @@ fn configured_prompt_tracks_git_shell_status_and_agent_edits() -> io::Result<()>
 }
 
 #[test]
+fn tool_output_lines_limits_live_preview_only() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let path = home.join(".theseus/config.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["shell_settings"] = json!({"tool_output_lines":2});
+    fs::write(path, serde_json::to_vec_pretty(&config)?)?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir(&cwd)?;
+    let mut ui = Ui::start_in(home, server, &cwd)?;
+    ui.app.write("/ask preview\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.delta(tool_delta(
+        "printf 'ROW_%s\\n' one two three; while [ ! -f go ]; do sleep 0.05; done",
+    ))?;
+    ui.server.finish("tool_calls")?;
+    let running = ui.wait(|s| {
+        s.contents().contains("ROW_two") && spinner(s).is_some() && s.contents().contains('…')
+    })?;
+    assert!(
+        running
+            .screen()
+            .contents()
+            .contains("theseus-shell> printf")
+    );
+    assert!(!running.screen().contents().contains("ROW_three"));
+    ui.xterm_checkpoint("running");
+    fs::write(cwd.join("go"), "")?;
+    let request = ui.server.request()?;
+    let result = request["messages"].as_array().unwrap().last().unwrap();
+    assert!(result["content"].as_str().unwrap().contains("ROW_three"));
+    ui.server.headers()?;
+    ui.server.content("PREVIEW_DONE")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("PREVIEW_DONE") && spinner(s).is_none())?;
+    ui.app.write("printf 'USER_%s\\n' one two three\r")?;
+    ui.wait(|s| s.contents().contains("USER_three"))?;
+    let history = ui.history();
+    assert_eq!(history.matches("ROW_two").count(), 1);
+    assert!(!history.contains("ROW_three"));
+    ui.export_xterm("tool-output-lines")?;
+    ui.app.exit()
+}
+
+#[test]
 fn sse_bash_preview_keeps_editor_prompt_style_before_and_after_tool_cancel() -> io::Result<()> {
     let mut ui = Ui::start()?;
     ui.app.write("\x0c")?;

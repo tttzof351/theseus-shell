@@ -2,6 +2,56 @@ use super::*;
 use std::sync::mpsc;
 
 #[test]
+fn resume_prioritizes_the_current_directory_after_cd_and_keeps_other_sessions() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(cwd.join("other"))?;
+    let mut ui = Ui::start_in(home, server, &cwd)?;
+    for (question, answer) in [
+        ("LOCAL_QUERY", "LOCAL_REPLY"),
+        ("OTHER_QUERY", "OTHER_REPLY"),
+    ] {
+        ui.app.write(&format!("/ask {question}\r"))?;
+        ui.server.request()?;
+        ui.server.headers()?;
+        ui.server.content(answer)?;
+        ui.server.finish("stop")?;
+        ui.wait(|s| s.contents().contains(answer) && spinner(s).is_none())?;
+        if question == "LOCAL_QUERY" {
+            ui.app.write("/reset\r")?;
+            ui.wait(|s| s.contents().contains("Agent context has been reset"))?;
+            ui.app.write("cd other\r")?;
+            ui.wait(|s| s.contents().trim_end().ends_with("tester other>"))?;
+        }
+    }
+    ui.app.write("cd ..\r")?;
+    ui.wait(|s| s.contents().trim_end().ends_with("tester theseus-shell>"))?;
+    ui.app.write("/resume\r")?;
+    let snapshot = ui.wait(|s| {
+        let text = s.contents();
+        text.split_once("Resume session")
+            .is_some_and(|(_, menu)| menu.contains("LOCAL_QUERY") && menu.contains("OTHER_QUERY"))
+    })?;
+    let text = snapshot.screen().contents();
+    let menu = text.split_once("Resume session").unwrap().1;
+    assert!(
+        menu.lines()
+            .any(|line| line.starts_with("> ") && line.ends_with("LOCAL_QUERY")),
+        "{menu}"
+    );
+    ui.app.write("\r")?;
+    ui.wait(|s| s.contents().contains("Resumed session from"))?;
+    ui.app.write("/ask follow up\r")?;
+    let messages = ui.server.request()?["messages"].to_string();
+    assert!(messages.contains("LOCAL_REPLY") && !messages.contains("OTHER_REPLY"));
+    ui.server.headers()?;
+    ui.server.content("RESUME_OK")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("RESUME_OK") && spinner(s).is_none())?;
+    ui.app.exit()
+}
+
+#[test]
 fn cancel_provider_error_and_eof_preserve_prefix_draft_and_next_operation() -> io::Result<()> {
     for outcome in ["cancel", "provider", "eof"] {
         let mut ui = Ui::start()?;

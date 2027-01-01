@@ -79,6 +79,11 @@ closed records of that kind. Theseus saves a conversation after the first
 user question. The old `agent_settings.max_resume_traj` moves to
 `logging_settings.max_trajectories` unless the new value is already set.
 
+`/resume` lists conversations whose last request was made in the current
+directory first, followed by all others, including those without a saved path.
+Both groups show the most recently updated conversations first. Search covers
+the entire list. Resuming a conversation keeps your current directory.
+
 **Before upgrading**, copy any old JSONL logs or JSON trajectories you want
 to keep outside the logs directory. Theseus removes its timestamped files
 without importing them once it detects no other running Theseus process.
@@ -145,6 +150,32 @@ and `/compact` omits it from the summary and recent questions.
 
 Older sessions still load. Earlier versions of Theseus may be unable to
 resume sessions that contain working directory or shell command reminders.
+
+## Tool output
+
+New configs show the first five lines of each agent command or diff. To change
+the limit, edit `shell_settings.tool_output_lines` in `~/.theseus/config.jsonc`.
+
+```jsonc
+{
+  "shell_settings": {
+    "tool_output_lines": 5
+  }
+}
+```
+
+- `null` removes the line limit. Older configs without this field get `null` on upgrade.
+- `0` hides the output. The command or tool name and file path stay visible.
+- A positive integer shows that many lines, followed by `…` only if more output arrives.
+
+The limit covers `bash` stdout and stderr together, or the diff for `edit_file`.
+Line wrapping in the terminal does not count as a new line. The interactive
+spinner stays visible while the agent works. The same line limit applies to
+`theseus -p`. The existing 256 KiB cap on bash previews still applies.
+
+This setting only affects display. Commands you run yourself, the result sent
+to the model, log files and [shell history](#agent-access-to-shell-history)
+keep their own settings.
 
 ## Shell prompt
 
@@ -710,8 +741,9 @@ the whole HTTP attempt, including output queue waits. Responses remain limited
 to 8 MiB per unfinished SSE event and 32 MiB of accumulated message fields.
 
 For pipes and headless mode (`theseus -p ...`), replaceable text is buffered until
-its block finishes, then printed once without ANSI controls. Tool output lines
-remain live. `/compact` uses streaming internally without displaying its summary.
+its block finishes, then printed once without ANSI controls. Visible
+[tool output](#tool-output) lines remain live. `/compact` uses streaming internally
+without displaying its summary.
 Public `Agent::run` and `run_with_context` continue returning the complete String.
 `/status` shows unavailable usage as `n/a` and marks incomplete totals as `partial`.
 The last known context-token estimate is listed separately and still guards the

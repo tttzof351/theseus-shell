@@ -85,18 +85,33 @@ pub(super) fn append(
     tx.commit()
 }
 
-pub(crate) fn list(dir: &Path, limit: usize) -> io::Result<Vec<(String, String, String)>> {
+pub(crate) fn list(
+    dir: &Path,
+    limit: usize,
+    cwd: Option<&Path>,
+) -> io::Result<Vec<(String, String, String)>> {
     if !dir.join(FILE).try_exists()? {
         return Ok(Vec::new());
     }
     let db = connect(dir, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(io::Error::other)?;
+    // Walk each trajectory backwards to the last request reminder. A later
+    // skill activation does not change the directory of the last question.
+    // Rank before LIMIT, keeping missing paths in the non-local group.
     let mut stmt = db
         .prepare(
-            "SELECT id,started,question FROM sessions WHERE question IS NOT NULL
-        ORDER BY rowid DESC LIMIT ?1",
+            "SELECT id, COALESCE(updated, started) AS activity, question
+             FROM sessions WHERE question IS NOT NULL
+             ORDER BY CASE WHEN ?1 IS NOT NULL AND ?1 = (
+                 SELECT json_extract(message, '$.reminder.working_dir')
+                 FROM trajectories WHERE session_id = sessions.id
+                   AND json_extract(message, '$.reminder.kind') IN ('working_directory', 'shell_command')
+                 ORDER BY position DESC LIMIT 1
+             ) THEN 0 ELSE 1 END,
+             rtrim(activity, 'Z') DESC, rowid DESC LIMIT ?2",
         )
         .map_err(io::Error::other)?;
-    stmt.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    stmt.query_map((cwd.and_then(Path::to_str), limit), |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
     })
     .map_err(io::Error::other)?

@@ -45,11 +45,15 @@ impl AgentTool for EditFileTool {
         let Some(path) = arguments.get("path").and_then(Value::as_str) else {
             return format_tool_call_name(self.name());
         };
+        let header = format!("{} {path}", format_tool_call_name(self.name()));
+        if context.tool_output_lines == Some(0) {
+            return header;
+        }
         let Some(old_string) = arguments.get("oldString").and_then(Value::as_str) else {
-            return format!("{} {path}", format_tool_call_name(self.name()));
+            return header;
         };
         let Some(new_string) = arguments.get("newString").and_then(Value::as_str) else {
-            return format!("{} {path}", format_tool_call_name(self.name()));
+            return header;
         };
 
         let expanded_path =
@@ -60,10 +64,16 @@ impl AgentTool for EditFileTool {
             .and_then(|content| unified_edit_preview(&content, old_string, new_string));
 
         match diff {
-            Some(diff) if !diff.is_empty() => {
-                format!("{} {path}\n\n{diff}", format_tool_call_name(self.name()))
+            Some(mut diff) if !diff.is_empty() => {
+                let mut lines = context.tool_output_lines;
+                let visible = super::preview_prefix(diff.as_bytes(), &mut lines).len();
+                if visible < diff.len() {
+                    diff.truncate(visible);
+                    diff.push('…');
+                }
+                format!("{header}\n\n{diff}")
             }
-            _ => format!("{} {path}", format_tool_call_name(self.name())),
+            _ => header,
         }
     }
 
@@ -260,6 +270,18 @@ mod tests {
         assert!(display.contains("\x1b[31m-old\x1b[0m"));
         assert!(display.contains("\x1b[32m+new\x1b[0m"));
         assert!(display.contains(" omega"));
+
+        let mut context = AgentRunContext {
+            tool_output_lines: Some(2),
+            ..Default::default()
+        };
+        let shortened = EditFileTool.display(&arguments, &context);
+        assert!(shortened.ends_with("@@ -1,3 +1,3 @@\n alpha\n…"));
+        context.tool_output_lines = Some(0);
+        assert_eq!(
+            EditFileTool.display(&arguments, &context),
+            display.lines().next().unwrap()
+        );
 
         let _ = fs::remove_file(string_arg(&arguments, "path").unwrap());
     }

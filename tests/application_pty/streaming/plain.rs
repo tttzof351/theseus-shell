@@ -214,6 +214,45 @@ fn sqlite_cleanup_protects_live_process_and_reclaims_it_after_crash() -> io::Res
 }
 
 #[test]
+fn headless_zero_tool_output_lines_keeps_command_and_answer() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let path = home.join(".theseus/config.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["shell_settings"] = json!({"tool_output_lines":0});
+    fs::write(path, serde_json::to_vec_pretty(&config)?)?;
+    let child = ProcessCommand::new(env!("CARGO_BIN_EXE_theseus"))
+        .current_dir(&home)
+        .args(["-p", "check"])
+        .env("HOME", &home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    server.request()?;
+    server.headers()?;
+    let command = "printf 'HIDDEN_%s\\n' OUT; printf 'HIDDEN_%s\\n' ERR >&2";
+    server.delta(tool_delta(command))?;
+    server.finish("tool_calls")?;
+    let messages = server.request()?["messages"].to_string();
+    server.headers()?;
+    server.content("FINAL_OK")?;
+    server.finish("stop")?;
+    let output = wait_cli_exit(child, WAIT_TIMEOUT)?;
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(command) && stdout.contains("FINAL_OK"),
+        "{stdout}"
+    );
+    for marker in ["HIDDEN_OUT", "HIDDEN_ERR"] {
+        assert!(messages.contains(marker));
+        assert!(!stdout.contains(marker));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(marker));
+    }
+    fs::remove_dir_all(home)
+}
+
+#[test]
 fn headless_shell_history_respects_output_preference_across_processes() -> io::Result<()> {
     let (home, server) = SseServer::start()?;
     let path = home.join(".theseus/config.jsonc");

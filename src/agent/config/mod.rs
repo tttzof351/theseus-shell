@@ -98,6 +98,7 @@ pub struct ImageInputSettings {
 pub struct ShellSettings {
     pub autosuggestions: bool,
     pub save_command_output: bool,
+    pub tool_output_lines: Option<usize>,
     pub prompt: PromptSettings,
     pub completion: CompletionSettings,
     pub shell_highlight: ShellHighlightPalette,
@@ -310,7 +311,11 @@ impl AgentConfig {
                 system_prompt: default_system_prompt(),
                 compact_prompt: default_compact_prompt(),
             },
-            shell_settings: ShellSettings::default(),
+            // Only newly generated configs opt into a line limit.
+            shell_settings: ShellSettings {
+                tool_output_lines: Some(5),
+                ..ShellSettings::default()
+            },
             llm_request_settings: LlmRequestSettings {
                 provider: Provider::OpenRouter,
                 chatgpt: Default::default(),
@@ -339,6 +344,7 @@ impl Default for ShellSettings {
         Self {
             autosuggestions: true,
             save_command_output: true,
+            tool_output_lines: None,
             prompt: PromptSettings::default(),
             completion: CompletionSettings::default(),
             shell_highlight: default_shell_highlight_palette(),
@@ -649,7 +655,13 @@ mod tests {
             init.config.agent_settings.compact_prompt,
             default_compact_prompt()
         );
-        assert_eq!(init.config.shell_settings, ShellSettings::default());
+        assert_eq!(
+            init.config.shell_settings,
+            ShellSettings {
+                tool_output_lines: Some(5),
+                ..ShellSettings::default()
+            }
+        );
         assert_eq!(
             init.config.shell_settings.shell_highlight.get("command"),
             Some(&None)

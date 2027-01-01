@@ -146,7 +146,7 @@ impl Drop for CompactServer {
 
 fn trajectories(ui: &UiPty) -> std::collections::BTreeMap<String, String> {
     let dir = ui.directory.join(".theseus/logs");
-    crate::logging::list(&dir, 100)
+    crate::logging::list(&dir, 100, None)
         .unwrap()
         .into_iter()
         .map(|(id, _, _)| {

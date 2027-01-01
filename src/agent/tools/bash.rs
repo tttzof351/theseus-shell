@@ -127,6 +127,7 @@ fn run_agent_shell_command(
     let output_block = context
         .output
         .as_ref()
+        .filter(|_| context.tool_output_lines != Some(0))
         .map(|output| output.start_block(crate::common::events::BlockKind::ToolOutput))
         .transpose()?;
     let (log_path, log_file) = create_bash_log_file(context)?;
@@ -136,7 +137,8 @@ fn run_agent_shell_command(
         file: log_file,
         path: log_path.clone(),
         displayed: 0,
-        truncation_reported: false,
+        remaining_lines: context.tool_output_lines,
+        preview_finished: context.tool_output_lines == Some(0),
     }));
     let event_output = context.output.clone().zip(output_block);
     #[cfg(unix)]
@@ -339,7 +341,8 @@ struct BashStreamLog {
     file: fs::File,
     path: PathBuf,
     displayed: usize,
-    truncation_reported: bool,
+    remaining_lines: Option<usize>,
+    preview_finished: bool,
 }
 
 /// Read a bounded head/tail from the full spool instead of retaining the full
@@ -387,17 +390,23 @@ impl BashStreamLog {
         }
         self.file.write_all(bytes)?;
         self.file.flush()?;
+        if self.preview_finished || bytes.is_empty() {
+            return Ok(());
+        }
+        let prefix = super::preview_prefix(bytes, &mut self.remaining_lines);
+        let shortened = prefix.len() < bytes.len();
+        self.preview_finished = shortened;
         if let Some((output, block)) = output {
             // Spool and UI share the observed order of both pipes.
-            let visible = bytes
+            let visible = prefix
                 .len()
                 .min(MAX_TOOL_PREVIEW_BYTES.saturating_sub(self.displayed));
             if visible > 0 {
-                output.bytes(*block, stream, &bytes[..visible])?;
+                output.bytes(*block, stream, &prefix[..visible])?;
             }
             self.displayed += visible;
-            if visible < bytes.len() && !self.truncation_reported {
-                self.truncation_reported = true;
+            if visible < prefix.len() {
+                self.preview_finished = true;
                 output.message(
                     crate::common::events::BlockKind::Diagnostic,
                     &format!(
@@ -406,10 +415,15 @@ impl BashStreamLog {
                         self.path.display()
                     ),
                 )?;
+            } else if shortened {
+                output.bytes(*block, stream, "…\n".as_bytes())?;
             }
         } else {
             terminal_output::with_stdout(|stdout| {
-                stdout.write_all(bytes)?;
+                stdout.write_all(prefix)?;
+                if shortened {
+                    writeln!(stdout, "…")?;
+                }
                 stdout.flush()
             })?;
         }
@@ -625,6 +639,47 @@ mod tests {
             "abcdefghijABCDEFGHIJ"
         );
         let _ = fs::remove_file(log_path);
+    }
+
+    #[test]
+    fn tool_output_lines_shares_budget_across_chunks_and_streams() {
+        use crate::common::events::{BlockKind, EventSink, OutputEvent};
+        let context = test_context();
+        let (path, file) = create_bash_log_file(&context).unwrap();
+        let (sink, events) = EventSink::channel(context.cancellation);
+        let block = sink.start_block(BlockKind::ToolOutput).unwrap();
+        let output = (sink, block);
+        let mut log = BashStreamLog {
+            capture: None,
+            file,
+            path: path.clone(),
+            displayed: 0,
+            remaining_lines: Some(2),
+            preview_finished: false,
+        };
+        let visible = || {
+            events
+                .try_iter()
+                .filter_map(|e| match e.event {
+                    OutputEvent::BytesAppended { bytes, .. } => Some(bytes),
+                    _ => None,
+                })
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        for chunk in ["привет\r", "\n"] {
+            log.append(Some(&output), 1, chunk.as_bytes()).unwrap();
+        }
+        log.append(Some(&output), 2, b"second\n").unwrap();
+        assert_eq!(visible(), "привет\r\nsecond\n".as_bytes());
+        log.append(Some(&output), 1, b"extra").unwrap();
+        log.append(Some(&output), 2, b" more").unwrap();
+        assert_eq!(visible(), "…\n".as_bytes());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "привет\r\nsecond\nextra more"
+        );
+        fs::remove_file(path).unwrap();
     }
 
     #[cfg(unix)]

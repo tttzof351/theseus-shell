@@ -44,6 +44,7 @@ impl Agent {
         context.image_input = self.image_input.clone();
         context.max_tool_output_bytes = self.max_tool_output_bytes;
         context.max_tool_bash_bytes = self.max_tool_bash_bytes;
+        context.tool_output_lines = self.tool_output_lines;
 
         if !self.has_authorization() {
             return Ok("LLM Authorization header is empty. Run /config first.\n"

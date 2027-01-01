@@ -18,6 +18,58 @@ fn count(db: &Connection, table: &str) -> i64 {
 }
 
 #[test]
+fn resume_ranks_the_last_request_directory_before_limiting_and_orders_each_group_by_activity() {
+    let tmp = JobDirectory::new().unwrap();
+    let db = storage::open(&tmp.0).unwrap();
+    let cwd = Path::new("/work/мой проект");
+    let child = cwd.join("subdir");
+    let local = json!({"reminder":{"kind":"working_directory","working_dir":cwd}});
+    let other = json!({"reminder":{"kind":"shell_command","working_dir":child}});
+    let saved = |question: &str, rows: &[Value], updated: &str| {
+        let log = session(&tmp.0, question);
+        log.append(1, rows, None).unwrap();
+        db.execute(
+            "UPDATE sessions SET updated=?1 WHERE id=?2",
+            params![updated, log.id().unwrap()],
+        )
+        .unwrap();
+    };
+    saved(
+        "local recent",
+        &[
+            other.clone(),
+            local.clone(),
+            json!({"reminder":{"kind":"skill","working_dir":child}}),
+        ],
+        "2027-01-01T00:00:00.1Z",
+    );
+    saved(
+        "local old",
+        &[json!({"reminder":{"kind":"shell_command","working_dir":cwd}})],
+        "2027-01-01T00:00:00Z",
+    );
+    saved("other", &[local, other], "2027-01-01T00:00:02Z");
+    saved("legacy", &[], "2027-01-01T00:00:01Z");
+
+    let questions = |path, limit| {
+        list(&tmp.0, limit, path)
+            .unwrap()
+            .into_iter()
+            .map(|(_, _, question)| question)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(questions(Some(cwd), 1), ["local recent"]);
+    assert_eq!(
+        questions(Some(cwd), 10),
+        ["local recent", "local old", "other", "legacy"]
+    );
+    assert_eq!(
+        questions(None, 10),
+        ["other", "legacy", "local recent", "local old"]
+    );
+}
+
+#[test]
 fn disabled_skips_creation_and_cleanup() {
     let tmp = JobDirectory::new().unwrap();
     let dir = tmp.0.join("logs");
@@ -67,7 +119,7 @@ fn simultaneous_opens_are_distinct_and_only_last_clone_releases_ownership() {
     for table in ["sessions", "events", "trajectories"] {
         assert_eq!(count(&db, table), 1);
     }
-    assert_eq!(list(&tmp.0, 1).unwrap()[0].0, keep.id().unwrap());
+    assert_eq!(list(&tmp.0, 1, None).unwrap()[0].0, keep.id().unwrap());
     drop(keep);
     retention::run(&tmp.0, none).unwrap();
     for table in ["sessions", "events", "trajectories"] {
@@ -111,7 +163,7 @@ fn closed_event_age_and_volume_are_independent_of_complete_snapshots() {
     .unwrap();
     assert_eq!(count(&db, "events"), 0);
     assert_eq!(count(&db, "trajectories"), 2);
-    assert_eq!(list(&tmp.0, 10).unwrap()[0].2, "second");
+    assert_eq!(list(&tmp.0, 10, None).unwrap()[0].2, "second");
     assert_eq!(count(&db, "sessions"), 1);
 }
 
@@ -143,7 +195,7 @@ fn oversized_archived_trajectory_is_removed_whole_and_space_reclaimed() {
     assert!(pages() < before);
     assert_eq!(count(&db, "events"), 1);
     assert_eq!(count(&db, "trajectories"), 0);
-    assert!(list(&tmp.0, 10).unwrap().is_empty());
+    assert!(list(&tmp.0, 10, None).unwrap().is_empty());
 }
 
 #[test]
@@ -164,7 +216,7 @@ fn new_rows_preserve_images_failed_replacements_roll_back_and_resume_is_ordered(
         )
         .is_err()
     );
-    assert_eq!(list(&tmp.0, 100).unwrap()[0].2, "first");
+    assert_eq!(list(&tmp.0, 100, None).unwrap()[0].2, "first");
     let messages = read_messages(&tmp.0, id, |bytes| {
         Ok(serde_json::from_slice::<Value>(bytes)?)
     })

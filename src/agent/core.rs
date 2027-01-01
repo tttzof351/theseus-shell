@@ -35,6 +35,7 @@ pub struct Agent {
     pub(super) max_agent_turns: usize,
     pub(super) max_tool_output_bytes: usize,
     pub(super) max_tool_bash_bytes: usize,
+    pub(super) tool_output_lines: Option<usize>,
     pub(super) max_context_tokens: usize,
     pub(super) compact_token_overdraft: usize,
     pub(super) compact_recent_user_messages_max_bytes: usize,
@@ -77,6 +78,7 @@ pub struct AgentRunContext {
     pub(crate) image_input: ImageInputSettings,
     pub(crate) max_tool_output_bytes: usize,
     pub(crate) max_tool_bash_bytes: usize,
+    pub(crate) tool_output_lines: Option<usize>,
     #[cfg(test)]
     pub(crate) tmp_dir: Option<PathBuf>,
 }
@@ -153,6 +155,7 @@ impl Agent {
             max_agent_turns: config.agent_settings.max_turns,
             max_tool_output_bytes: config.agent_settings.max_tool_output_bytes,
             max_tool_bash_bytes: config.agent_settings.max_tool_bash_bytes,
+            tool_output_lines: config.shell_settings.tool_output_lines,
             max_context_tokens: config.agent_settings.max_context_tokens,
             compact_token_overdraft: config.agent_settings.compact_token_overdraft,
             compact_recent_user_messages_max_bytes: config
@@ -417,6 +420,7 @@ impl Default for AgentRunContext {
             image_input: ImageInputSettings::default(),
             max_tool_output_bytes: super::config::models::DEFAULT_MAX_TOOL_OUTPUT_BYTES,
             max_tool_bash_bytes: super::config::models::DEFAULT_MAX_TOOL_BASH_BYTES,
+            tool_output_lines: None,
             #[cfg(test)]
             tmp_dir: None,
         }

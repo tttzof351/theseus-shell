@@ -184,9 +184,10 @@ fn image_input_settings_jsonc(settings: &ImageInputSettings) -> String {
 
 fn shell_settings_jsonc(settings: &ShellSettings) -> String {
     format!(
-        "{{\n    \"autosuggestions\": {},\n    \"save_command_output\": {},\n    \"prompt\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
+        "{{\n    \"autosuggestions\": {},\n    \"save_command_output\": {},\n    \"tool_output_lines\": {},\n    \"prompt\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
         settings.autosuggestions,
         settings.save_command_output,
+        json!(settings.tool_output_lines),
         pretty_json_indented(&json!(settings.prompt), "    "),
         pretty_json_indented(&json!(settings.completion), "    "),
         pretty_json_indented(
@@ -430,6 +431,10 @@ fn read_shell_settings(object: &Map<String, Value>) -> io::Result<ShellSettings>
         prompt,
         save_command_output: read_optional_bool_field(settings, "save_command_output")?
             .unwrap_or(true),
+        tool_output_lines: match settings.get("tool_output_lines") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(read_usize_value("shell_settings.tool_output_lines", value)?),
+        },
         autosuggestions: read_optional_bool_field(settings, "autosuggestions")?.unwrap_or(true),
         shell_highlight,
         completion,

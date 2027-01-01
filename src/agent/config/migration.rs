@@ -45,6 +45,7 @@ struct SectionUpdates {
     legacy_limit: Option<usize>,
     add_show_route: bool,
     add_shell_history: bool,
+    add_tool_output_lines: bool,
     add_history_settings: bool,
 }
 
@@ -55,6 +56,7 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     if updates.legacy_limit.is_none()
         && !updates.add_show_route
         && !updates.add_shell_history
+        && !updates.add_tool_output_lines
         && !updates.add_history_settings
     {
         return Ok((providers, upgraded_providers));
@@ -100,6 +102,15 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
             .object_value("shell_settings")
             .ok_or_else(|| invalid("Expected shell_settings object"))?
             .append("save_command_output", true.into());
+    }
+    if updates.add_tool_output_lines {
+        object
+            .object_value("shell_settings")
+            .ok_or_else(|| invalid("Expected shell_settings object"))?
+            .append(
+                "tool_output_lines",
+                super::config_input(serde_json::Value::Null),
+            );
     }
     Ok((Cow::Owned(root.to_string()), upgraded_providers))
 }
@@ -197,6 +208,9 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
     let updates = SectionUpdates {
         add_history_settings: root.get("history_settings").is_none(),
         add_shell_history,
+        add_tool_output_lines: root
+            .get_object("shell_settings")
+            .is_none_or(|s| s.get("tool_output_lines").is_none()),
         legacy_limit,
         add_show_route: prompt.is_none_or(|p| p.get("show_route").is_none()),
     };
@@ -436,6 +450,40 @@ mod tests {
     }
 
     #[test]
+    fn tool_output_lines_is_explicit_and_preserves_existing_limits() {
+        let mut value: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let shell = value["shell_settings"].as_object_mut().unwrap();
+        assert_eq!(shell.remove("tool_output_lines"), Some(Value::from(5)));
+        let file = File::new(&format!("// keep\n{value}"));
+        assert_eq!(
+            load(&file.0).unwrap().shell_settings.tool_output_lines,
+            None
+        );
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        assert!(migrated.starts_with("// keep"));
+        assert!(migrated.contains(r#""tool_output_lines": null"#));
+        assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+        for limit in [None, Some(0), Some(12)] {
+            value["shell_settings"]["tool_output_lines"] = serde_json::json!(limit);
+            let file = File::new(&value.to_string());
+            let config = load(&file.0).unwrap();
+            assert_eq!(config.shell_settings.tool_output_lines, limit);
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), value.to_string());
+        }
+        for invalid in [
+            Value::from(-1),
+            Value::from(false),
+            Value::from("5"),
+            Value::from(1.5),
+        ] {
+            value["shell_settings"]["tool_output_lines"] = invalid;
+            let err = AgentConfig::from_jsonc(&value.to_string()).unwrap_err();
+            assert!(err.to_string().contains("shell_settings.tool_output_lines"));
+        }
+    }
+
+    #[test]
     fn history_limits_are_explicit_after_upgrade_and_respect_partial_overrides() {
         let default = serde_json::json!({
             "max_entries":10000,"max_shared_entries":1000,
@@ -671,6 +719,7 @@ mod tests {
                 jsonc_parser::parse_to_serde_value::<Value>(&migrated, &jsonc_parse_options())
                     .unwrap();
             value["shell_settings"]["prompt"]["show_route"] = true.into();
+            value["shell_settings"]["tool_output_lines"] = Value::Null;
             assert_eq!(parsed, value);
             if source.contains("/* keep this comment */") {
                 assert!(migrated.contains("/* keep this comment */"));

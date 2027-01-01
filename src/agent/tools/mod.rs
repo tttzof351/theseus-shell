@@ -22,6 +22,25 @@ mod write_file;
 const DEFAULT_READ_FILE_START_LINE: usize = 1;
 const DEFAULT_READ_FILE_END_LINE: usize = 200;
 
+/// Count complete lines across chunks. Only signal truncation when more data arrives.
+fn preview_prefix<'a>(bytes: &'a [u8], remaining_lines: &mut Option<usize>) -> &'a [u8] {
+    let Some(left) = remaining_lines else {
+        return bytes;
+    };
+    if *left == 0 {
+        return &[];
+    }
+    for (i, byte) in bytes.iter().enumerate() {
+        if *byte == b'\n' {
+            *left -= 1;
+            if *left == 0 {
+                return &bytes[..=i];
+            }
+        }
+    }
+    bytes
+}
+
 trait AgentTool {
     fn name(&self) -> &'static str;
 
