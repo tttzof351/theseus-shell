@@ -240,6 +240,47 @@ fn retry_headers_heartbeat_and_tool_only_response_show_only_one_spinner() -> io:
 }
 
 #[test]
+fn auto_compact_after_tools_preserves_queued_input_and_hides_summary() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    ui.app.write("/ask inspect the project\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.delta(tool_delta("printf 'RESULT_%s' READY"))?;
+    ui.server
+        .event(json!({"choices":[],"usage":{"prompt_tokens":200001}}))?;
+    ui.server.finish("tool_calls")?;
+
+    let summary = ui.server.request()?;
+    assert!(summary.get("tools").is_none());
+    let messages = summary["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|m| m["role"] == "tool"
+        && m["tool_call_id"] == "call_fixture"
+        && m["content"].to_string().contains("RESULT_READY")));
+    ui.server.headers()?;
+    ui.server.content("PRIVATE_AUTO_SUMMARY")?;
+    ui.app.write("/ask FOLLOW_UP_AUTO\r")?;
+    ui.wait(|s| {
+        s.contents().contains("FOLLOW_UP_AUTO") && s.contents().contains("Compacting agent context")
+    })?;
+    ui.server.finish("stop")?;
+
+    let next = ui.server.request()?;
+    assert!(next.get("tools").is_some());
+    let messages = next["messages"].to_string();
+    assert_eq!(messages.matches("PRIVATE_AUTO_SUMMARY").count(), 1);
+    assert_eq!(messages.matches("FOLLOW_UP_AUTO").count(), 1);
+    assert!(messages.contains("<working_dir>"));
+    assert!(!messages.contains("call_fixture"));
+    ui.server.headers()?;
+    ui.server.content("CONTINUED_AUTO")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("CONTINUED_AUTO") && spinner(s).is_none())?;
+    assert!(!ui.history().contains("PRIVATE_AUTO_SUMMARY"));
+    assert_eq!(ui.history().matches("RESULT_READY").count(), 1);
+    ui.app.exit()
+}
+
+#[test]
 fn compact_sse_keeps_summary_private_and_commits_context_only_on_success() -> io::Result<()> {
     for outcome in ["finish", "cancel", "provider"] {
         let mut ui = Ui::start()?;

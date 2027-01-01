@@ -207,8 +207,13 @@ impl<'a> RunJobs<'a> {
         let batch = Batch::plan(agent, calls);
         // Background launch already supervises its own process and yields
         // on inbox input, even during the initial preview window.
+        let mut c = self.context.clone();
+        // Automatic compaction can rotate the session between batches.
+        if let Some(logger) = &agent.logger {
+            c.logger = Some(logger.clone());
+        }
         if batch.background() || !self.context.inbox.is_open() {
-            return batch.run(self.context);
+            return batch.run(&c);
         }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -217,7 +222,6 @@ impl<'a> RunJobs<'a> {
             .iter()
             .map(|call| Job::new(&call.function.name, Some(self.context.inbox.clone())))
             .collect();
-        let c = self.context.clone();
         let publish = jobs.clone();
         let (started, startup) = std::sync::mpsc::channel();
         let handle = thread::Builder::new()

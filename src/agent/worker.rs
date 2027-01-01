@@ -10,7 +10,6 @@ use crate::{
     },
     logging::AppLogger,
 };
-use serde_json::json;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -410,24 +409,10 @@ pub(crate) fn execute(
             CompactOutcome::MissingAuthorization => {
                 Ok("LLM Authorization header is empty. Run /config first.\n".into())
             }
-            CompactOutcome::Compacted(result) => {
-                agent.log_event(
-                    "info",
-                    "agent_compact_finish",
-                    json!({
-                        "previous_session": result.previous_session,
-                        "new_session": agent.logger.as_ref().and_then(AppLogger::id),
-                        "messages_before": result.before_messages,
-                        "messages_after": result.after_messages,
-                        "compact_trim_retries": result.compact_trim_retries,
-                        "recent_user_messages": result.recent_user_messages,
-                    }),
-                );
-                Ok(format!(
-                    "Agent context compacted: {} -> {} messages.\n",
-                    result.before_messages, result.after_messages,
-                ))
-            }
+            CompactOutcome::Compacted(result) => Ok(format!(
+                "Agent context compacted: {} -> {} messages.\n",
+                result.before_messages, result.after_messages,
+            )),
         },
     }
     .map(RunResult::from)

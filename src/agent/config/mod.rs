@@ -77,6 +77,7 @@ pub struct AgentSettings {
     pub max_tool_output_bytes: usize,
     pub max_tool_bash_bytes: usize,
     pub max_context_tokens: usize,
+    pub auto_compact: bool,
     pub compact_token_overdraft: usize,
     pub compact_recent_user_messages_max_bytes: usize,
     pub compact_trim_retry_limit: usize,
@@ -322,6 +323,7 @@ impl AgentConfig {
                 max_tool_output_bytes: models::DEFAULT_MAX_TOOL_OUTPUT_BYTES,
                 max_tool_bash_bytes: models::DEFAULT_MAX_TOOL_BASH_BYTES,
                 max_context_tokens: models::DEFAULT_MAX_CONTEXT_TOKENS,
+                auto_compact: true,
                 compact_token_overdraft: models::DEFAULT_COMPACT_TOKEN_OVERDRAFT,
                 compact_recent_user_messages_max_bytes:
                     models::DEFAULT_COMPACT_RECENT_USER_MESSAGES_MAX_BYTES,
@@ -1457,6 +1459,7 @@ mod tests {
                 max_tool_output_bytes: 8192,
                 max_tool_bash_bytes: 4096,
                 max_context_tokens: 65_536,
+                auto_compact: false,
                 compact_token_overdraft: 4096,
                 compact_recent_user_messages_max_bytes: 16 * 1024,
                 compact_trim_retry_limit: 4,

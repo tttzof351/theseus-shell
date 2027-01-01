@@ -151,6 +151,21 @@ and `/compact` omits it from the summary and recent questions.
 Older sessions still load. Earlier versions of Theseus may be unable to
 resume sessions that contain working directory or shell command reminders.
 
+## Automatic context compaction
+
+`agent_settings.auto_compact` defaults to `true`, including in older configs.
+When the last reported prompt token count reaches `max_context_tokens`
+(default `200000`), Theseus summarizes the conversation before the next model
+request. This uses an extra model request with the same prompt as `/compact`.
+Completed tool results go into the summary. New questions stay verbatim.
+
+If the provider rejects a request for exceeding its context window before
+streaming an answer, Theseus can compact existing history and retry once.
+Cancelling or failing the summary leaves the previous context intact.
+
+Set `"auto_compact": false` in `agent_settings` to stop at the configured
+limit and run `/compact` manually.
+
 ## Follow-up questions
 
 Type a question and press Enter while the agent is working. Use Ctrl+G to

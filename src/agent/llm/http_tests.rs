@@ -82,6 +82,120 @@ fn assert_closed(stream: &mut TcpStream) {
 }
 
 #[test]
+fn auto_compact_waits_for_next_prompt_and_keeps_it_out_of_the_summary() {
+    let (url, server) = server(3, |attempt, stream, request| {
+        let messages = request["messages"].to_string();
+        let answer = match attempt {
+            0 => "FIRST_REPLY",
+            1 => {
+                assert!(request.get("tools").is_none());
+                assert!(messages.contains("FIRST_REPLY"));
+                assert!(!messages.contains("SECOND_QUERY"));
+                "PRIVATE_SUMMARY"
+            }
+            _ => {
+                assert!(!messages.contains("FIRST_REPLY"));
+                assert!(messages.contains("PRIVATE_SUMMARY"));
+                assert_eq!(messages.matches("SECOND_QUERY").count(), 1);
+                assert_eq!(messages.matches("<working_dir>").count(), 1);
+                "SECOND_REPLY"
+            }
+        };
+        stream.write_all(SSE_HEADERS).unwrap();
+        stream.write_all(delta(answer).as_bytes()).unwrap();
+        if attempt == 0 {
+            stream
+                .write_all(b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100}}\n\n")
+                .unwrap();
+        }
+        stream.write_all(done().as_bytes()).unwrap();
+        assert_closed(stream);
+    });
+    let mut agent = agent(url);
+    agent
+        .header
+        .insert("Authorization".into(), "Bearer fixture".into());
+    agent.max_context_tokens = 100;
+    agent.compact_recent_user_messages_max_bytes = 0;
+    assert_eq!(agent.run("FIRST_QUERY").unwrap(), "FIRST_REPLY\n");
+    assert_eq!(agent.latest_context_tokens(), Some(100));
+    assert_eq!(agent.run("SECOND_QUERY").unwrap(), "SECOND_REPLY\n");
+    server.join().unwrap();
+}
+
+#[test]
+fn auto_compact_retries_a_context_rejection_once_and_never_replays_partial_output() {
+    for mode in [
+        "recover",
+        "still_full",
+        "partial",
+        "disabled",
+        "failed_summary",
+    ] {
+        let count = match mode {
+            "recover" | "still_full" => 4,
+            "failed_summary" => 3,
+            _ => 2,
+        };
+        let (url, server) = server(count, move |attempt, stream, request| {
+            let messages = request["messages"].to_string();
+            stream.write_all(SSE_HEADERS).unwrap();
+            match attempt {
+                0 => stream.write_all(delta("PRIOR_REPLY").as_bytes()).unwrap(),
+                1 | 3 if attempt == 1 || mode == "still_full" => {
+                    if mode == "partial" {
+                        stream
+                            .write_all(delta("ALREADY_VISIBLE").as_bytes())
+                            .unwrap();
+                    }
+                    stream.write_all(b"data: {\"error\":{\"code\":400,\"message\":\"maximum context length exceeded\"}}\n\n").unwrap();
+                    return assert_closed(stream);
+                }
+                2 => {
+                    assert!(request.get("tools").is_none());
+                    assert!(messages.contains("PRIOR_REPLY"));
+                    assert!(!messages.contains("NEW_QUERY"));
+                    if mode == "failed_summary" {
+                        stream.write_all(b"data: {\"error\":{\"code\":400,\"message\":\"summary unavailable\"}}\n\n").unwrap();
+                        return assert_closed(stream);
+                    }
+                    stream.write_all(delta("SUMMARY_OK").as_bytes()).unwrap();
+                }
+                _ => {
+                    assert!(messages.contains("SUMMARY_OK"));
+                    assert_eq!(messages.matches("NEW_QUERY").count(), 1);
+                    stream.write_all(delta("RETRY_OK").as_bytes()).unwrap();
+                }
+            }
+            stream.write_all(done().as_bytes()).unwrap();
+            assert_closed(stream);
+        });
+        let mut agent = agent(url);
+        agent
+            .header
+            .insert("Authorization".into(), "Bearer fixture".into());
+        agent.auto_compact = mode != "disabled";
+        assert_eq!(agent.run("OLD_QUERY").unwrap(), "PRIOR_REPLY\n");
+        let result = agent.run("NEW_QUERY");
+        if mode == "recover" {
+            assert_eq!(result.unwrap(), "RETRY_OK\n");
+        } else {
+            let error = result.unwrap_err();
+            let expected = if mode == "failed_summary" {
+                "summary unavailable"
+            } else {
+                "maximum context length"
+            };
+            assert!(error.to_string().contains(expected), "{mode}: {error}");
+            let history = serde_json::to_string(&agent.trajectory).unwrap();
+            assert_eq!(history.contains("PRIOR_REPLY"), mode != "still_full");
+            assert_eq!(history.matches("NEW_QUERY").count(), 1);
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn public_string_api_keeps_unknown_usage_separate_from_last_context_estimate() {
     let (url, server) = server(3, move |attempt, stream, request| {
         assert_eq!(request["stream"], true);

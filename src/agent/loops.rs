@@ -62,6 +62,15 @@ impl Agent {
         let working_dir =
             std::path::absolute(context.working_dir.as_deref().unwrap_or(Path::new(".")))?;
         self.prepare_skills(&mut context)?;
+        let history_end = if self
+            .trajectory
+            .iter()
+            .any(|entry| entry.message().is_some_and(|m| m.role == "assistant"))
+        {
+            self.trajectory.len()
+        } else {
+            0
+        };
         let reminder = match context.last_shell_command.take() {
             Some(shell) => Reminder::ShellCommand {
                 working_dir: Some(working_dir),
@@ -78,10 +87,16 @@ impl Agent {
 
         context.job_scope = self.job_scope;
         let jobs = RunJobs::new(&context);
-        self.run_turns(&context, jobs)
+        self.run_turns(&context, jobs, history_end)
     }
 
-    fn run_turns(&mut self, c: &AgentRunContext, mut jobs: RunJobs<'_>) -> io::Result<RunResult> {
+    fn run_turns(
+        &mut self,
+        c: &AgentRunContext,
+        mut jobs: RunJobs<'_>,
+        mut history_end: usize,
+    ) -> io::Result<RunResult> {
+        let mut rejected = false;
         let mut skills = HashSet::new();
         let mut turns = 0;
         loop {
@@ -98,6 +113,25 @@ impl Agent {
             if self.accept_events(c, &jobs, &mut skills)? {
                 turns = 0;
             }
+            // Never split a tool batch or summarize a job still awaiting its
+            // result. Keep newly accepted events outside the summary.
+            let can_compact = self.auto_compact && history_end != 0 && !jobs.outstanding();
+            if can_compact
+                && (rejected
+                    || self
+                        .latest_context_tokens()
+                        .is_some_and(|n| n >= self.max_context_tokens as u64))
+            {
+                if let Err(error) = self.compact_history(&c.cancellation, history_end, true) {
+                    c.inbox.close();
+                    self.accept_events(c, &jobs, &mut skills)?;
+                    return Err(error);
+                }
+                // At most one compaction until a chat response commits.
+                history_end = 0;
+                rejected = false;
+                continue;
+            }
             let mut request = Request::new(&c.cancellation, &c.inbox);
             request.tools = jobs.tools();
             let result = self.request_turn(&mut request);
@@ -111,6 +145,14 @@ impl Agent {
                 ));
                 self.write_trajectory();
                 return Ok("Agent request interrupted.\n".to_string().into());
+            }
+            if can_compact
+                && let Err(error) = &result
+                && super::llm::allows_context_trim(error)
+                && super::compact::is_context_window_error(error)
+            {
+                rejected = true;
+                continue;
             }
             let has_calls = result
                 .as_ref()
@@ -159,12 +201,13 @@ impl Agent {
             }
             if calls.is_empty() {
                 jobs.await_event();
-                continue;
+            } else {
+                turns += 1;
+                if !self.run_calls(&calls, c, &mut jobs, &mut skills)? {
+                    return Ok("Agent tool execution interrupted.\n".to_string().into());
+                }
             }
-            turns += 1;
-            if !self.run_calls(&calls, c, &mut jobs, &mut skills)? {
-                return Ok("Agent tool execution interrupted.\n".to_string().into());
-            }
+            history_end = self.trajectory.len();
         }
     }
 
@@ -284,6 +327,9 @@ impl Agent {
     }
 
     fn context_tokens_limit_error(&self) -> Option<String> {
+        if self.auto_compact {
+            return None;
+        }
         let context_tokens = self.latest_context_tokens()?;
         if context_tokens <= self.max_context_tokens as u64 {
             return None;
@@ -350,6 +396,7 @@ mod tests {
     fn reports_context_tokens_limit_without_erroring() {
         let mut config = AgentConfig::default_empty();
         config.agent_settings.max_context_tokens = 10;
+        config.agent_settings.auto_compact = false;
         let mut agent = Agent::new(config);
         agent.push_trajectory_message(TrajectoryMessage::with_usage(
             ChatMessage::user("done"),
@@ -377,6 +424,7 @@ mod tests {
     fn rejects_new_prompt_when_context_tokens_are_already_over_limit() {
         let mut config = AgentConfig::default_empty();
         config.agent_settings.max_context_tokens = 10;
+        config.agent_settings.auto_compact = false;
         config
             .llm_request_settings
             .openrouter

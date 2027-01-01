@@ -159,11 +159,12 @@ fn llm_request_settings_jsonc(settings: &LlmRequestSettings) -> String {
 
 fn agent_settings_jsonc(settings: &AgentSettings) -> String {
     format!(
-        "{{\n    \"max_tool_output_bytes\": {},\n    \"max_tool_bash_bytes\": {},\n    \"max_turns\": {},\n    \"max_context_tokens\": {},\n    \"compact_token_overdraft\": {},\n    \"compact_recent_user_messages_max_bytes\": {},\n    \"compact_trim_retry_limit\": {},\n    \"tmp_files_ttl_min\": {},\n    \"system_prompt\": {},\n    \"compact_prompt\": {},\n    \"build_in_tools\": {},\n    \"image_input\": {}\n  }}",
+        "{{\n    \"max_tool_output_bytes\": {},\n    \"max_tool_bash_bytes\": {},\n    \"max_turns\": {},\n    \"max_context_tokens\": {},\n    \"auto_compact\": {},\n    \"compact_token_overdraft\": {},\n    \"compact_recent_user_messages_max_bytes\": {},\n    \"compact_trim_retry_limit\": {},\n    \"tmp_files_ttl_min\": {},\n    \"system_prompt\": {},\n    \"compact_prompt\": {},\n    \"build_in_tools\": {},\n    \"image_input\": {}\n  }}",
         settings.max_tool_output_bytes,
         settings.max_tool_bash_bytes,
         settings.max_turns,
         settings.max_context_tokens,
+        settings.auto_compact,
         settings.compact_token_overdraft,
         settings.compact_recent_user_messages_max_bytes,
         settings.compact_trim_retry_limit,
@@ -397,6 +398,7 @@ fn read_agent_settings(object: &Map<String, Value>) -> io::Result<AgentSettings>
         max_tool_output_bytes: read_usize_field(settings, "max_tool_output_bytes")?,
         max_tool_bash_bytes,
         max_context_tokens: read_usize_field(settings, "max_context_tokens")?,
+        auto_compact: read_optional_bool_field(settings, "auto_compact")?.unwrap_or(true),
         compact_token_overdraft,
         compact_recent_user_messages_max_bytes,
         compact_trim_retry_limit,

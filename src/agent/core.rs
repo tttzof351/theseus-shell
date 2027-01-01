@@ -38,6 +38,7 @@ pub struct Agent {
     pub(super) max_tool_bash_bytes: usize,
     pub(super) tool_output_lines: Option<usize>,
     pub(super) max_context_tokens: usize,
+    pub(super) auto_compact: bool,
     pub(super) compact_token_overdraft: usize,
     pub(super) compact_recent_user_messages_max_bytes: usize,
     pub(super) compact_trim_retry_limit: usize,
@@ -162,6 +163,7 @@ impl Agent {
             max_tool_bash_bytes: config.agent_settings.max_tool_bash_bytes,
             tool_output_lines: config.shell_settings.tool_output_lines,
             max_context_tokens: config.agent_settings.max_context_tokens,
+            auto_compact: config.agent_settings.auto_compact,
             compact_token_overdraft: config.agent_settings.compact_token_overdraft,
             compact_recent_user_messages_max_bytes: config
                 .agent_settings

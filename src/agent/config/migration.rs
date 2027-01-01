@@ -48,6 +48,7 @@ struct SectionUpdates {
     add_tool_output_lines: bool,
     add_message_backgrounds: bool,
     add_message_palette: bool,
+    add_auto_compact: bool,
     add_history_settings: bool,
 }
 
@@ -61,6 +62,7 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
         && !updates.add_tool_output_lines
         && !updates.add_message_backgrounds
         && !updates.add_message_palette
+        && !updates.add_auto_compact
         && !updates.add_history_settings
     {
         return Ok((providers, upgraded_providers));
@@ -72,6 +74,12 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
         .ok_or_else(|| invalid("Expected config object"))?;
     if let Some(limit) = updates.legacy_limit {
         migrate_logging_limit(&object, limit)?;
+    }
+    if updates.add_auto_compact {
+        object
+            .object_value("agent_settings")
+            .ok_or_else(|| invalid("Expected agent_settings object"))?
+            .append("auto_compact", true.into());
     }
     if updates.add_history_settings {
         object.insert(
@@ -225,6 +233,9 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
                     })
             });
     let updates = SectionUpdates {
+        add_auto_compact: root
+            .get_object("agent_settings")
+            .is_some_and(|s| s.get("auto_compact").is_none()),
         add_history_settings: root.get("history_settings").is_none(),
         add_shell_history,
         add_message_backgrounds: shell.is_none_or(|s| s.get("message_backgrounds").is_none()),
@@ -540,6 +551,26 @@ mod tests {
             );
             assert_eq!(fs::read_to_string(&file.0).unwrap(), text);
         }
+    }
+
+    #[test]
+    fn auto_compact_defaults_on_and_preserves_an_explicit_opt_out() {
+        let mut value: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let agent = value["agent_settings"].as_object_mut().unwrap();
+        assert_eq!(agent.remove("auto_compact"), Some(Value::from(true)));
+        let file = File::new(&format!("// keep\n{value}"));
+        assert!(load(&file.0).unwrap().agent_settings.auto_compact);
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        assert!(migrated.starts_with("// keep"));
+        assert!(migrated.contains(r#""auto_compact": true"#));
+        assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+        value["agent_settings"]["auto_compact"] = false.into();
+        let file = File::new(&value.to_string());
+        assert!(!load(&file.0).unwrap().agent_settings.auto_compact);
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), value.to_string());
+        value["agent_settings"]["auto_compact"] = "false".into();
+        assert!(AgentConfig::from_jsonc(&value.to_string()).is_err());
     }
 
     #[test]

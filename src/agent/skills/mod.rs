@@ -94,6 +94,27 @@ impl Skills {
         self.manual.clear();
         self.refresh = false;
     }
+    // Selection indices point into the trajectory being replaced.
+    pub(super) fn carry_over(
+        &mut self,
+        history: &[TrajectoryMessage],
+        next: &mut Vec<TrajectoryMessage>,
+    ) {
+        let mut manual = Vec::new();
+        for (i, entry) in latest_manual(history) {
+            if self.manual.contains(&i) {
+                manual.push(next.len());
+            }
+            next.push(entry.clone());
+        }
+        self.manual = manual;
+        self.catalog = self.catalog.map(|i| {
+            let index = next.len();
+            next.push(history[i].clone());
+            index
+        });
+    }
+
     pub(super) fn selected(&self, index: usize) -> bool {
         self.settings.enabled && (self.catalog == Some(index) || self.manual.contains(&index))
     }
@@ -576,6 +597,33 @@ mod tests {
         assert!(!prepare(&mut agent, &f.0).contains("SECRET_BODY"));
         agent.reset_context();
         assert_eq!(agent.trajectory.len(), 2);
+    }
+
+    #[test]
+    fn auto_compact_remaps_the_active_catalog_and_manual_skill() {
+        let f = Fixture::new();
+        f.write(".agents/skills", "review", "Review changes");
+        let mut agent = Agent::new(f.config());
+        let cancel = CancellationEvent::new();
+        let (sink, _rx) = EventSink::channel(cancel.clone());
+        let skill = agent
+            .list_skills(Some(&f.0), &cancel, &sink)
+            .unwrap()
+            .remove(0);
+        agent
+            .activate_skill(Some(&f.0), &skill, &cancel, &sink)
+            .unwrap();
+        prepare(&mut agent, &f.0);
+        let mut next = Vec::new();
+        agent.skills.carry_over(&agent.trajectory, &mut next);
+        agent.trajectory = next;
+        let messages = agent.completion_messages();
+        assert_eq!(messages.len(), 2);
+        let text = messages
+            .iter()
+            .filter_map(|m| m.content_text())
+            .collect::<String>();
+        assert!(text.contains("SECRET_BODY") && text.contains("Review changes"));
     }
 
     #[test]

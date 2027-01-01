@@ -6,6 +6,7 @@ use super::{
     Agent,
     core::initial_trajectory,
     messages::{ChatMessage, TrajectoryMessage},
+    reminder::Reminder,
 };
 use crate::common::{
     cancellation::CancellationEvent,
@@ -59,6 +60,21 @@ impl Agent {
             return Ok(CompactOutcome::MissingAuthorization);
         }
 
+        self.compact_history(cancellation, self.trajectory.len(), false)
+            .map(CompactOutcome::Compacted)
+    }
+
+    // Only summarize committed history. New questions and notifications that
+    // have not received a response must survive even a zero recent-user budget.
+    pub(super) fn compact_history(
+        &mut self,
+        cancellation: &CancellationEvent,
+        end: usize,
+        automatic: bool,
+    ) -> io::Result<CompactResult> {
+        if automatic {
+            super::skills::notice(self.output.as_ref(), "Compacting agent context…")?;
+        }
         let before_messages = self.trajectory.len();
         let previous_session = self
             .logger
@@ -69,6 +85,7 @@ impl Agent {
             "info",
             "agent_compact_start",
             json!({
+                "automatic": automatic,
                 "messages_before": before_messages,
                 "context_tokens": self.latest_context_tokens(),
                 "max_context_tokens": self.max_context_tokens,
@@ -80,12 +97,10 @@ impl Agent {
             }),
         );
 
-        let old_trajectory = self.trajectory.clone();
-        let summary_result = self.request_compaction_summary(cancellation)?;
-        let recent_user_messages = collect_recent_user_messages(
-            &old_trajectory,
-            self.compact_recent_user_messages_max_bytes,
-        );
+        let history = &self.trajectory[..end];
+        let summary_result = self.request_compaction_summary(history, cancellation)?;
+        let recent_user_messages =
+            collect_recent_user_messages(history, self.compact_recent_user_messages_max_bytes);
         if cancellation.cancel_if_interrupted() {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -99,36 +114,66 @@ impl Agent {
             .as_ref()
             .map(|logger| logger.next_session())
             .transpose()?;
-        self.trajectory = compacted_trajectory(
+        let mut next = compacted_trajectory(
             self.model_name(),
             self.system_prompt.clone(),
             recent_user_messages,
             &summary_result.summary,
         );
-        let recent_user_messages = self.trajectory.len().saturating_sub(3);
-        self.trajectory
-            .extend(super::skills::latest_manual(&old_trajectory).map(|(_, entry)| entry.clone()));
-        self.skills.reset();
+        let recent_user_messages = next.len().saturating_sub(3);
+        if !automatic {
+            self.skills.reset();
+        }
+        self.skills.carry_over(history, &mut next);
+        if automatic {
+            // A continuation after tool calls has no new shell reminder.
+            let shell = |entry: &TrajectoryMessage| {
+                matches!(
+                    entry.reminder(),
+                    Some(Reminder::WorkingDirectory { .. } | Reminder::ShellCommand { .. })
+                )
+            };
+            if !self.trajectory[end..].iter().any(shell)
+                && let Some(entry) = history.iter().rev().find(|m| shell(m))
+            {
+                next.push(entry.clone());
+            }
+        }
+        next.extend(self.trajectory.drain(end..));
+        self.trajectory = next;
         if let Some(logger) = next_logger {
             self.set_logger(logger);
         }
         let after_messages = self.trajectory.len();
 
-        Ok(CompactOutcome::Compacted(CompactResult {
+        self.log_event(
+            "info",
+            "agent_compact_finish",
+            json!({
+                "automatic": automatic,
+                "previous_session": previous_session,
+                "new_session": self.logger.as_ref().and_then(|logger| logger.id()),
+                "messages_before": before_messages,
+                "messages_after": after_messages,
+                "compact_trim_retries": summary_result.trim_retries,
+                "recent_user_messages": recent_user_messages,
+            }),
+        );
+        Ok(CompactResult {
             before_messages,
             after_messages,
             compact_trim_retries: summary_result.trim_retries,
             recent_user_messages,
             previous_session,
-        }))
+        })
     }
 
     fn request_compaction_summary(
         &self,
+        history: &[TrajectoryMessage],
         cancellation: &CancellationEvent,
     ) -> io::Result<CompactionSummaryResult> {
-        let mut messages = self
-            .trajectory
+        let mut messages = history
             .iter()
             .filter_map(|entry| match entry.reminder() {
                 // A delayed result belongs to the conversation, just like a direct tool reply.
@@ -301,22 +346,34 @@ fn remove_oldest_compact_history_item(
     }
 
     let removed = messages.remove(start);
+    // Providers reject orphaned tool replies, including parallel batches.
+    let had_tool_calls = removed
+        .tool_calls
+        .as_ref()
+        .is_some_and(|calls| !calls.is_empty());
+    if had_tool_calls {
+        let replies = messages[start..]
+            .iter()
+            .take_while(|m| m.role == "tool")
+            .count();
+        messages.drain(start..start + replies);
+    }
     Some(RemovedCompactItem {
         role: removed.role,
-        had_tool_calls: removed
-            .tool_calls
-            .as_ref()
-            .is_some_and(|tool_calls| !tool_calls.is_empty()),
+        had_tool_calls,
         had_tool_call_id: removed.tool_call_id.is_some(),
     })
 }
 
-fn is_context_window_error(err: &io::Error) -> bool {
+pub(super) fn is_context_window_error(err: &io::Error) -> bool {
     let text = err.to_string().to_ascii_lowercase();
-    text.contains("context")
+    text.contains("context_length_exceeded")
+        || text.contains("context length exceeded")
+        || text.contains("context window is full")
         || text.contains("too many tokens")
         || text.contains("maximum context length")
-        || text.contains("context_length")
+        || (text.contains("context window")
+            && (text.contains("exceed") || text.contains("too long")))
         || text.contains("request too large")
         || text.contains("input is too long")
 }
@@ -469,6 +526,26 @@ mod tests {
     }
 
     #[test]
+    fn compact_trim_keeps_parallel_tool_calls_and_replies_together() {
+        let calls = ["a", "b"].map(|id| json!({"id":id,"type":"function","function":{"name":"read_file","arguments":"{}"}}));
+        let mut messages = vec![
+            ChatMessage::system("system"),
+            serde_json::from_value(json!({"role":"assistant","tool_calls":calls})).unwrap(),
+            ChatMessage::tool("a", "one"),
+            ChatMessage::tool("b", "two"),
+            ChatMessage::user("keep"),
+            ChatMessage::user("compact prompt"),
+        ];
+        assert!(
+            remove_oldest_compact_history_item(&mut messages)
+                .unwrap()
+                .had_tool_calls
+        );
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1].content_text().as_deref(), Some("keep"));
+    }
+
+    #[test]
     fn removes_oldest_item_without_system() {
         let mut messages = vec![
             ChatMessage::user("old"),
@@ -500,6 +577,9 @@ mod tests {
         )));
         assert!(is_context_window_error(&io::Error::other(
             "request too large"
+        )));
+        assert!(!is_context_window_error(&io::Error::other(
+            "invalid context parameter"
         )));
         assert!(!is_context_window_error(&io::Error::other(
             "provider returned 502"
