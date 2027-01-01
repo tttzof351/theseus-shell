@@ -1,0 +1,13 @@
+{
+  "name": "ssh",
+  "options": [
+    { "name": "-p", "args": { "name": "port" } },
+    { "name": "-l", "args": { "name": "user" } },
+    { "name": "-i", "args": { "template": "filepaths" } },
+    { "name": "-F", "args": { "template": "filepaths" } },
+    { "name": "-J", "args": { "source": "ssh.hosts" } },
+    { "name": ["-o", "-L", "-R", "-D", "-W"], "args": { "name": "value" } },
+    { "name": ["-A", "-N", "-T", "-v"] }
+  ],
+  "args": { "source": "ssh.hosts" }
+}

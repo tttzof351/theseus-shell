@@ -1,0 +1,10 @@
+{
+  "name": "make",
+  "options": [
+    { "name": ["-j", "--jobs"], "args": { "name": "jobs" } },
+    { "name": ["-C", "--directory"], "args": { "template": "folders" } },
+    { "name": ["-f", "--file"], "args": { "template": "filepaths" } },
+    { "name": ["-n", "--dry-run"] }
+  ],
+  "args": { "source": "make.targets", "isVariadic": true }
+}

@@ -105,6 +105,8 @@ pub struct ShellSettings {
 pub struct CompletionSettings {
     pub enabled: bool,
     pub builtin_specs: bool,
+    pub docker: bool,
+    pub kubectl: bool,
     pub spec_dirs: Vec<std::path::PathBuf>,
     pub max_visible_items: usize,
 }
@@ -114,6 +116,8 @@ impl Default for CompletionSettings {
         Self {
             enabled: true,
             builtin_specs: true,
+            docker: false,
+            kubectl: false,
             spec_dirs: vec!["~/.theseus/completions".into()],
             max_visible_items: 8,
         }
@@ -1472,6 +1476,8 @@ mod tests {
         assert!(!config.shell_settings.autosuggestions);
         assert!(!config.shell_settings.completion.enabled);
         assert!(config.shell_settings.completion.builtin_specs);
+        assert!(!config.shell_settings.completion.docker);
+        assert!(!config.shell_settings.completion.kubectl);
         assert!(config.shell_settings.completion.spec_dirs.is_empty());
         assert_eq!(AgentConfig::from_jsonc(&config.to_jsonc()).unwrap(), config);
         for bad in [

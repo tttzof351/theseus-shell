@@ -31,7 +31,7 @@ use protocol::{
     strip_ready_marker,
 };
 
-// Piggyback on startup and the existing post-command cwd query. No user
+// Capture state at startup and during the post-command cwd query. No user
 // input, environment dump or extra round trip on Tab. NUL separates fields.
 const SHELL_SNAPSHOT: &str = r#"command pwd
 command printf '\000%s\000' "${PATH-}"
@@ -39,6 +39,14 @@ if [ -n "${BASH_VERSION-}" ]; then
   builtin compgen -A alias -A function -A builtin 2>/dev/null || :
 elif [ -n "${ZSH_VERSION-}" ]; then
   builtin print -rl -- ${(k)aliases} ${(k)functions} ${(k)builtins} 2>/dev/null || :
+fi
+command printf '\000'
+if [ -n "${BASH_VERSION-}" ]; then
+  builtin compgen -e 2>/dev/null || :
+elif [ -n "${ZSH_VERSION-}" ]; then
+  builtin print -rl -- ${(k)parameters[(R)*export*]} 2>/dev/null || :
+else
+  command -p awk 'BEGIN {for (n in ENVIRON) if (n ~ /^[a-zA-Z_][a-zA-Z_0-9]*$/) print n}' </dev/null 2>/dev/null || :
 fi"#;
 
 const POST_SENTINEL_DRAIN_TIMEOUT: Duration = Duration::from_millis(25);
@@ -241,6 +249,15 @@ impl PersistentShellSession {
                 .filter(|s| !s.is_empty() && !s.contains(char::is_control))
                 .map(String::from),
         );
+        self.commands.exports = String::from_utf8_lossy(fields.next().unwrap_or_default())
+            .lines()
+            .filter(|s| {
+                !s.is_empty()
+                    && !s.starts_with(|c: char| c.is_ascii_digit())
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+            .map(String::from)
+            .collect();
         Ok(cwd.into())
     }
 
@@ -281,11 +298,13 @@ impl PersistentShellSession {
         // reset a caught signal to its default disposition, so Ctrl+C still
         // stops them while the shell can report their exit status. Zsh uses
         // an `always` block instead.
-        let payload = self.command_payload(&format!(
+        // Keep the initial write small while the interactive shell is still
+        // starting (macOS PTYs can drop typeahead on a large initial write).
+        let payload = self.command_payload(
             "stty -echo 2>/dev/null || true\n\
-             if [ -n \"${{BASH_VERSION-}}\" ]; then\n\
+             if [ -n \"${BASH_VERSION-}\" ]; then\n\
                if [ -z \"$(trap -p INT)\" ]; then trap ':' INT; fi\n\
-             elif [ -z \"${{ZSH_VERSION-}}\" ]; then\n\
+             elif [ -z \"${ZSH_VERSION-}\" ]; then\n\
                trap ':' INT\n\
              fi\n\
              bind 'set enable-bracketed-paste off' 2>/dev/null || true\n\
@@ -293,12 +312,12 @@ impl PersistentShellSession {
              PROMPT=''\n\
              RPROMPT=''\n\
              PS1=''\n\
-             PS2=''\n{SHELL_SNAPSHOT}",
-        ));
+             PS2=''",
+        );
         self.write_to_shell(payload.as_bytes())?;
-        let completed = self.read_until_sentinel(false, None)?;
-        let _ = self.update_snapshot(&completed.transcript);
-        self.drain_pending_output();
+        self.read_until_sentinel(false, None)?;
+        let snapshot = self.run_internal_command(SHELL_SNAPSHOT)?;
+        let _ = self.update_snapshot(&snapshot.transcript);
 
         Ok(())
     }

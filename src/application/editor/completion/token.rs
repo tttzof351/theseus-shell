@@ -10,6 +10,8 @@ pub(super) struct Token {
     pub end: usize,
     pub paths_only: bool,
     pub slash_commands: bool,
+    pub variable: bool,
+    close_brace: bool,
     quote: Option<char>,
     closed: bool,
 }
@@ -32,6 +34,7 @@ impl Token {
         let mut start = 0;
         let mut quote = None;
         let mut redirection = false;
+        let mut dollar = None;
         let mut i = 0;
         while i < cursor {
             let c = chars[i];
@@ -64,12 +67,49 @@ impl Token {
                     redirection = true;
                 }
                 start = i + 1;
+                dollar = None;
             } else if !ask && quote.is_none() && c == '#' && i == start {
                 return None;
             } else {
+                if c == '$' && quote != Some('\'') && !ask {
+                    dollar = if i > 0 && dollar == Some(i - 1) {
+                        None
+                    } else {
+                        Some(i)
+                    };
+                }
                 word.push(c);
             }
             i += 1;
+        }
+
+        // Replace just the identifier. Keep the dollar, surrounding quotes,
+        // assignment and suffix intact, including when editing mid-word.
+        if let Some(dollar) = dollar {
+            let braced = chars.get(dollar + 1) == Some(&'{') && dollar + 1 < cursor;
+            let start = dollar + 1 + usize::from(braced);
+            let identifier = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
+            if chars[start..cursor].iter().all(identifier)
+                && !chars.get(start).is_some_and(char::is_ascii_digit)
+            {
+                let end = cursor + chars[cursor..].iter().take_while(|c| identifier(c)).count();
+                return Some(Self {
+                    words,
+                    prefix: chars[start..cursor].iter().collect(),
+                    start,
+                    end,
+                    variable: true,
+                    close_brace: braced
+                        && !matches!(
+                            chars.get(end),
+                            Some('}' | ':' | '-' | '+' | '?' | '=' | '%' | '#' | '[' | '/')
+                        ),
+                    paths_only: false,
+                    slash_commands: false,
+                    quote: None,
+                    closed: false,
+                });
+            }
         }
 
         // Replace the whole active word, including a matching closing quote.
@@ -107,12 +147,22 @@ impl Token {
             end: i,
             paths_only,
             slash_commands,
+            variable: false,
+            close_brace: false,
             quote: opening,
             closed: quote.is_none(),
         })
     }
 
     pub fn render(&self, value: &str) -> String {
+        let mut out = self.render_prefix(value);
+        if self.close_brace {
+            out.push('}');
+        }
+        out
+    }
+
+    pub fn render_prefix(&self, value: &str) -> String {
         let mut out = String::new();
         if let Some(c) = self.quote {
             out.push(c);
@@ -183,5 +233,27 @@ mod tests {
         assert_eq!(token.render("a'b"), "'a'\\''b'");
         assert_eq!(parse("cat \"some f").render("some file$"), "\"some file\\$");
         assert_eq!(parse("cat a").render("a `x`;"), r"a\ \`x\`\;");
+    }
+
+    #[test]
+    fn variables_respect_quotes_and_preserve_the_rest_of_the_word() {
+        for line in [
+            r"echo \$PATH",
+            "echo '$PATH",
+            "echo $1",
+            "echo $$",
+            "/ask $PATH",
+            "echo $HOME/file",
+        ] {
+            assert!(!parse(line).variable, "{line}");
+        }
+        let token = Token::parse("echo \"${HOME}/dir\"", 10, EditorMode::Command, true).unwrap();
+        assert!(token.variable);
+        assert_eq!((token.start, token.end), (8, 12));
+        assert_eq!(token.prefix, "HO");
+        assert_eq!(token.render("HOME"), "HOME");
+        let open = parse("DIR=${HO");
+        assert_eq!(open.render_prefix("HOME"), "HOME");
+        assert_eq!(open.render("HOME"), "HOME}");
     }
 }

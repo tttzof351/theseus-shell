@@ -649,3 +649,166 @@ fn alt_dot_cycles_submitted_commands_without_evaluating_substitutions() -> io::R
     app.exit()?;
     other.exit()
 }
+
+#[test]
+fn contextual_tab_filters_scripts_and_runs_only_the_chosen_argument() -> io::Result<()> {
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(home.join(".ssh"))?;
+    fs::create_dir(&cwd)?;
+    fs::write(
+        home.join(".ssh/config"),
+        "Host my-dev test-prod *.org !excluded\n   HostName hidden.example\n",
+    )?;
+    fs::write(
+        cwd.join("package.json"),
+        r#"{"scripts":{"build:dev":"touch forbidden","build:prod":"touch forbidden","тест 1":"touch forbidden"}}"#,
+    )?;
+    fs::write(
+        cwd.join("Makefile"),
+        "release-debug: $(shell touch forbidden)\n\ttouch forbidden\n",
+    )?;
+    fs::write(
+        cwd.join("compose.yaml"),
+        "services:\n  postgres-dev:\n    image: postgres\n",
+    )?;
+    let mut app = ApplicationPty::start_with_home_and_cwd(home, &cwd)?;
+    let trace = xterm::Trace::default();
+    app.write("npm() { echo SCRIPT_\"$2\"; }; echo FIXTURE_OK\r")?;
+    app.wait_until(|b| draft(b, "") && screen_rows(b).iter().any(|s| s == "FIXTURE_OK"))?;
+    app.write("\x0cnpm run bu\t")?;
+    let menu = app.wait_until(|b| {
+        draft(b, "npm run build:")
+            && screen_text(b).contains("> build:dev")
+            && screen_text(b).contains("build:prod")
+    })?;
+    trace.checkpoint(menu.len(), "scripts");
+    app.write("p\t")?;
+    let chosen = app
+        .wait_until(|b| draft(b, "npm run build:prod") && !screen_text(b).contains("build:dev"))?;
+    trace.checkpoint(chosen.len(), "chosen");
+    let done = run_completed(&mut app, "SCRIPT_build:prod")?;
+    trace.checkpoint(done.len(), "done");
+    app.write("npm run т\t")?;
+    app.wait_until(|b| draft(b, r"npm run тест\ 1"))?;
+    run_completed(&mut app, "SCRIPT_тест 1")?;
+    app.write("ssh -p 22 alice@my-\t")?;
+    app.wait_until(|b| draft(b, "ssh -p 22 alice@my-dev"))?;
+    app.write("\x03docker compose logs post\t")?;
+    app.wait_until(|b| draft(b, "docker compose logs postgres-dev"))?;
+    app.write("\x03make rdbg\t")?;
+    let fuzzy = app.wait_until(|b| draft(b, "make release-debug"))?;
+    trace.checkpoint(fuzzy.len(), "fuzzy");
+    trace.export("completion-context", &fuzzy)?;
+    assert!(!cwd.join("forbidden").exists());
+    app.write("\x03")?;
+    app.exit()
+}
+
+#[test]
+fn tab_completes_live_export_names_without_values_or_losing_shell_expansion() -> io::Result<()> {
+    for shell in ["/bin/sh", "/bin/dash", "/bin/bash", "/bin/zsh"]
+        .map(Path::new)
+        .into_iter()
+        .filter(|s| s.exists())
+    {
+        let home = temp_home()?;
+        let cwd = home.join("theseus-shell");
+        fs::create_dir(&cwd)?;
+        let mut app = ApplicationPty::start_with_shell(home, &cwd, Some(shell))?;
+        app.write("export ZZ_TEST_ONE=secret_'value' ZZ_TEST_TWO=other; echo READY\r")?;
+        app.wait_until(|b| draft(b, "") && screen_rows(b).iter().any(|s| s == "READY"))?;
+        app.write("\x0cecho $ZZ_T\t")?;
+        let menu = app
+            .wait_until(|b| draft(b, "echo $ZZ_TEST_") && screen_text(b).contains("ZZ_TEST_TWO"))?;
+        assert!(!screen_text(&menu).contains("secret_value"));
+        app.write("O\t")?;
+        app.wait_until(|b| draft(b, "echo $ZZ_TEST_ONE"))?;
+        run_completed(&mut app, "secret_value")?;
+        app.write("unset ZZ_TEST_ONE; echo UNSET_OK\r")?;
+        app.wait_until(|b| draft(b, "") && screen_rows(b).iter().any(|s| s == "UNSET_OK"))?;
+        app.write("echo \"prefix-${ZZ_T\t")?;
+        app.wait_until(|b| draft(b, "echo \"prefix-${ZZ_TEST_TWO}"))?;
+        app.write("\"")?;
+        run_completed(&mut app, "prefix-other")?;
+        app.exit()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn dynamic_tab_uses_fixed_commands_and_scopes_cache_to_namespace() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home()?;
+    let cwd = home.join("theseus-shell");
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    fs::create_dir(&cwd)?;
+    let config_path = cwd.join("custom.json");
+    theseus::agent::AgentConfig::load_or_create_at(&config_path)?;
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+    config["shell_settings"]["completion"] = serde_json::json!({"docker":true,"kubectl":true});
+    fs::write(config_path, serde_json::to_vec(&config)?)?;
+    for cmd in ["ps", "docker", "kubectl"] {
+        let path = bin.join(cmd);
+        fs::write(
+            &path,
+            r#"#!/bin/sh
+echo "$*" >> "$HOME/calls"
+case "$*" in
+    'ps -a --format {{.Names}}') echo api-container ;;
+    'image ls --format {{.Repository}}:{{.Tag}}') echo example/api:latest ;;
+    '-A -o pid= -o comm=') printf '  1240 server\n  1250 worker\n' ;;
+    'get namespaces --request-timeout=1s -o name') echo namespace/staging ;;
+    'get pods --request-timeout=1s -o name --namespace=staging') echo pod/api-staging ;;
+    'get pods --request-timeout=1s -o name') echo pod/api-default ;;
+    'get deployments --request-timeout=1s -o name') echo deployment.apps/web-app ;;
+    *) exit 1 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    let path =
+        std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
+    let mut app = ApplicationPty::start_with_path(
+        home,
+        &cwd,
+        None,
+        &["--config", "custom.json"],
+        Some(&path),
+    )?;
+    for (input, output) in [
+        ("docker logs api", "docker logs api-container"),
+        ("docker exec api-", "docker exec api-container"),
+        ("docker run ex", "docker run example/api:latest"),
+        ("kubectl get pods -n sta", "kubectl get pods -n staging"),
+        (
+            "kubectl -n staging get pods ap",
+            "kubectl -n staging get pods api-staging",
+        ),
+        ("kubectl logs ap", "kubectl logs api-default"),
+        (
+            "kubectl describe deployment we",
+            "kubectl describe deployment web-app",
+        ),
+    ] {
+        app.write(&format!("{input}\t"))?;
+        app.wait_until(|b| draft(b, output))?;
+        app.write("\x03")?;
+    }
+    app.write("kill -9 12\t")?;
+    app.wait_until(|b| {
+        draft(b, "kill -9 12")
+            && screen_text(b).contains("1240 — server")
+            && screen_text(b).contains("1250 — worker")
+    })?;
+    app.write("5\t")?;
+    app.wait_until(|b| draft(b, "kill -9 1250"))?;
+    assert_eq!(
+        fs::read_to_string(app.home.join("calls"))?.lines().count(),
+        7
+    );
+    app.write("\x03")?;
+    app.exit()
+}

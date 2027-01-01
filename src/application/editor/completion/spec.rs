@@ -10,6 +10,18 @@ use std::{
 };
 
 const BUILTINS: &[(&str, &str)] = &[
+    (
+        "docker",
+        include_str!("../../../../completions/docker.json"),
+    ),
+    (
+        "kubectl",
+        include_str!("../../../../completions/kubectl.json"),
+    ),
+    ("make", include_str!("../../../../completions/make.json")),
+    ("kill", include_str!("../../../../completions/kill.json")),
+    ("npm", include_str!("../../../../completions/npm.json")),
+    ("ssh", include_str!("../../../../completions/ssh.json")),
     ("git", include_str!("../../../../completions/git.json")),
     ("cargo", include_str!("../../../../completions/cargo.json")),
     ("cd", include_str!("../../../../completions/cd.json")),
@@ -66,8 +78,28 @@ pub(super) enum Template {
     Folders,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Source {
+    #[serde(rename = "ssh.hosts")]
+    Hosts,
+    #[serde(rename = "make.targets")]
+    Targets,
+    #[serde(rename = "npm.scripts")]
+    Scripts,
+    #[serde(rename = "compose.services")]
+    Services,
+    #[serde(rename = "process.ids")]
+    Processes,
+    #[serde(rename = "docker.containers")]
+    Containers,
+    #[serde(rename = "docker.images")]
+    Images,
+    #[serde(rename = "kubectl.namespaces")]
+    Namespaces,
+    #[serde(rename = "kubectl.pods")]
+    Pods,
+    #[serde(rename = "kubectl.deployments")]
+    Deployments,
     #[serde(rename = "git.localBranches")]
     LocalBranches,
 }
@@ -117,7 +149,12 @@ impl Spec {
                 let (flag, inline) = word
                     .split_once('=')
                     .map_or((word.as_str(), false), |(flag, _)| (flag, true));
-                if let Some(option) = command.options.iter().find(|item| item.matches(flag)) {
+                if let Some(option) = command
+                    .options
+                    .iter()
+                    .chain(&self.options)
+                    .find(|item| item.matches(flag))
+                {
                     for arg in option.args.iter().skip(usize::from(inline)) {
                         if words.next().is_none() {
                             return Target::Argument(arg);
@@ -132,8 +169,13 @@ impl Spec {
                 positional += 1;
             }
         }
-        if prefix.starts_with('-') && !command.options.is_empty() {
-            return Target::Choices(&command.options);
+        if prefix.starts_with('-') {
+            if !command.options.is_empty() {
+                return Target::Choices(&command.options);
+            }
+            if !self.options.is_empty() {
+                return Target::Choices(&self.options);
+            }
         }
         if positional == 0
             && !command.subcommands.is_empty()

@@ -142,6 +142,23 @@ export const scenarios = {
       normalExcludes: ['Мои документы/', 'SECOND_OK'],
     },
   },
+  'completion-context': {
+    scripts: {
+      cursorAfter: 'tester theseus-shell> npm run build:',
+      cyan: ['> build:dev'],
+      screenContains: ['build:prod'],
+      normalExcludes: ['touch forbidden'],
+    },
+    chosen: {
+      cursorAfter: 'tester theseus-shell> npm run build:prod',
+      normalExcludes: ['> build:dev', '> build:prod'],
+    },
+    done: { normalOnce: ['SCRIPT_build:prod'], cursorAfter: 'tester theseus-shell> ' },
+    fuzzy: {
+      cursorAfter: 'tester theseus-shell> make release-debug',
+      normalExcludes: ['> build:dev', '> build:prod', 'touch forbidden'],
+    },
+  },
   'completion-filter': {
     direct: { cursorAfter: 'tester theseus-shell> ls drafts/' },
     filtered: {

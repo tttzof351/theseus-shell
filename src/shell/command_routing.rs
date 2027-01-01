@@ -21,12 +21,14 @@ pub(crate) enum CommandRoute {
 pub(crate) struct ShellCommands {
     pub path: OsString,
     pub names: BTreeSet<String>,
+    pub exports: Vec<String>,
 }
 
 impl Default for ShellCommands {
     fn default() -> Self {
         Self {
             path: env::var_os("PATH").unwrap_or_default(),
+            exports: Vec::new(),
             names: [
                 "cd", "exit", "export", "alias", "unset", "pwd", "read", "set", "unalias", "umask",
                 "wait", "command", "type", "eval", "exec", "shift", "trap",

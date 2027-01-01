@@ -25,6 +25,7 @@ LLM service.
 The traces cover the following scenarios.
 
 - Tab completion, cancellation, menu selection and a personal specification
+- npm script filtering, escaped Unicode arguments and fuzzy Make target selection
 - Ctrl+X Ctrl+E with real Vim, return to the draft and one-step undo
 - Alt+. insertion of a quoted argument in the middle of a command, undo and execution
 - command editing, cut and yank, undo of a multiline paste and Unicode cursor placement

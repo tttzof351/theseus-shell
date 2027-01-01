@@ -1,0 +1,10 @@
+{
+  "name": "npm",
+  "subcommands": [
+    { "name": ["run", "run-script"], "args": { "source": "npm.scripts" } },
+    { "name": "install" },
+    { "name": "ci" },
+    { "name": "test" },
+    { "name": "start" }
+  ]
+}

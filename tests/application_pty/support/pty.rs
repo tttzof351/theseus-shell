@@ -58,11 +58,24 @@ impl ApplicationPty {
         shell: Option<&Path>,
         args: &[&str],
     ) -> io::Result<Self> {
+        Self::start_with_path(home, cwd, shell, args, None)
+    }
+
+    pub(crate) fn start_with_path(
+        home: PathBuf,
+        cwd: &Path,
+        shell: Option<&Path>,
+        args: &[&str],
+        path: Option<&std::ffi::OsStr>,
+    ) -> io::Result<Self> {
         let pair = native_pty_system()
             .openpty(SIZE)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_theseus"));
         command.args(args);
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
         command.cwd(cwd);
         command.env("HOME", &home);
         command.env("USER", "tester");

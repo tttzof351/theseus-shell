@@ -1,5 +1,7 @@
 //! Tab completion runs off the event loop with an immutable snapshot of the
 //! shell. Only the editor that requested a result can apply it.
+mod dynamic;
+mod local;
 mod sources;
 mod spec;
 mod token;
@@ -23,13 +25,14 @@ use std::{
     time::{Duration, Instant},
 };
 use token::Token;
+use tokio::sync::oneshot;
 
 struct Request {
     token: Token,
     cwd: PathBuf,
     settings: CompletionSettings,
     shell: ShellCommands,
-    reply: mpsc::Sender<Matches>,
+    reply: oneshot::Sender<Matches>,
 }
 
 #[derive(Default)]
@@ -39,7 +42,7 @@ pub(in crate::application) struct Service {
 }
 
 struct Pending {
-    rx: mpsc::Receiver<Matches>,
+    rx: oneshot::Receiver<Matches>,
     cwd: PathBuf,
     mode: EditorMode,
     line: String,
@@ -60,8 +63,12 @@ impl Service {
                 .name("completion".into())
                 .spawn(move || {
                     let mut registry = spec::Registry::default();
-                    for req in rx {
-                        let result = Matches::find(&req, &mut registry);
+                    let mut cache = dynamic::Cache::default();
+                    for mut req in rx {
+                        if req.reply.is_closed() {
+                            continue;
+                        }
+                        let result = Matches::find(&mut req, &mut registry, &mut cache);
                         let _ = req.reply.send(result);
                     }
                 });
@@ -126,7 +133,7 @@ impl Application {
             .working_dir
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
-        let (reply, rx) = mpsc::channel();
+        let (reply, rx) = oneshot::channel();
         let req = Request {
             token,
             cwd: cwd.clone(),
@@ -149,7 +156,7 @@ impl Application {
     }
 
     pub(in crate::application) fn poll_completion(&mut self) -> bool {
-        let Some(pending) = self.completions.pending.as_ref() else {
+        let Some(pending) = self.completions.pending.as_mut() else {
             return false;
         };
         // Slow filesystems must not keep the UI polling indefinitely.
@@ -158,7 +165,7 @@ impl Application {
             return false;
         }
         let result = match pending.rx.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(oneshot::error::TryRecvError::Empty) => return false,
             other => other,
         };
         let pending = self.completions.pending.take().unwrap();
@@ -183,7 +190,11 @@ impl Application {
         if let Interaction::Editor(editor) = &mut self.interaction
             && !result.items.is_empty()
         {
-            editor.show_matches(result.items.into_iter().collect(), pending.reverse);
+            editor.show_matches(
+                result.items.into_iter().collect(),
+                pending.reverse,
+                result.allow_fuzzy,
+            );
         }
         true
     }
@@ -199,10 +210,11 @@ pub(in crate::application) struct Menu {
     original: EditorBuffer,
     items: Vec<(String, String)>,
     selected: usize,
+    allow_fuzzy: bool,
 }
 
 impl UnifiedEditor {
-    fn show_matches(&mut self, items: Vec<(String, String)>, reverse: bool) {
+    fn show_matches(&mut self, items: Vec<(String, String)>, reverse: bool, allow_fuzzy: bool) {
         let cursor = self.buffer.cursor;
         let line = self.buffer.current_line();
         let Some(mut token) = Token::parse(line, cursor.char_offset, self.mode, cursor.line == 0)
@@ -229,9 +241,12 @@ impl UnifiedEditor {
                 .count();
             common = &common[..byte_offset(common, len)];
         }
-        if common.len() > token.prefix.len() && cursor.char_offset == token.end {
+        if common.starts_with(&token.prefix)
+            && common.len() > token.prefix.len()
+            && cursor.char_offset == token.end
+        {
             self.buffer
-                .replace_before_cursor(token.start, &token.render(common));
+                .replace_before_cursor(token.start, &token.render_prefix(common));
             token.end = self.buffer.cursor.char_offset;
             token.prefix = common.to_owned();
         }
@@ -240,6 +255,7 @@ impl UnifiedEditor {
             original,
             items,
             selected,
+            allow_fuzzy,
         }));
     }
 
@@ -253,13 +269,21 @@ impl UnifiedEditor {
         }
         let mut prefix = menu.token.prefix.clone();
         prefix.push(ch);
-        if !menu.items.iter().any(|(name, _)| name.starts_with(&prefix)) {
+        let exact = menu.items.iter().any(|(name, _)| name.starts_with(&prefix));
+        let matches = |(name, _): &(String, String)| {
+            if exact {
+                name.starts_with(&prefix)
+            } else {
+                menu.allow_fuzzy && sources::fuzzy(name, &prefix)
+            }
+        };
+        if !exact && !menu.items.iter().any(matches) {
             return false;
         }
-        menu.items.retain(|(name, _)| name.starts_with(&prefix));
+        menu.items.retain(matches);
         menu.selected = 0;
         menu.token.prefix = prefix;
-        let rendered = menu.token.render(&menu.token.prefix);
+        let rendered = menu.token.render_prefix(&menu.token.prefix);
         self.buffer
             .replace_before_cursor(menu.token.start, &rendered);
         menu.token.end = self.buffer.cursor.char_offset;
@@ -345,7 +369,7 @@ mod tests {
             let mut editor = UnifiedEditor::command(String::new(), &[]);
             editor.buffer.replace_with("git che -- tail");
             editor.buffer.cursor.char_offset = "git che".len();
-            editor.show_matches(choices(), false);
+            editor.show_matches(choices(), false, true);
             assert!(editor.narrow_matches('c'));
             assert!(editor.menu_key(key));
             assert_eq!(editor.buffer.text(), "git checkout -- tail");
@@ -363,18 +387,18 @@ mod tests {
         editor.handle_paste("echo 猫 | git c -- tail");
         editor.buffer.cursor.char_offset = "echo 猫 | git c".chars().count();
         let original = editor.buffer.clone();
-        editor.show_matches(choices(), false);
+        editor.show_matches(choices(), false, true);
         assert_eq!(editor.buffer.text(), "echo 猫 | git che -- tail");
         assert!(editor.narrow_matches('c'));
         assert_eq!(editor.completion.as_ref().unwrap().items.len(), 1);
         assert_eq!(editor.buffer.text(), "echo 猫 | git chec -- tail");
         assert!(editor.menu_key(KeyCode::Esc));
         assert_eq!(editor.buffer, original);
-        editor.show_matches(choices(), true);
+        editor.show_matches(choices(), true, true);
         assert!(editor.menu_key(KeyCode::Enter));
         assert_eq!(editor.buffer.text(), "echo 猫 | git cherry-pick -- tail");
         editor.buffer.cursor.char_offset = "echo 猫 | git che".chars().count();
-        editor.show_matches(choices(), false);
+        editor.show_matches(choices(), false, true);
         editor.menu_key(KeyCode::Enter);
         assert_eq!(editor.buffer.text(), "echo 猫 | git checkout -- tail");
         editor.undo_edit();
@@ -383,5 +407,19 @@ mod tests {
         assert_eq!(editor.buffer, original);
         editor.undo_edit();
         assert!(editor.buffer.is_empty(), "Esc must not add an undo step");
+    }
+
+    #[test]
+    fn fuzzy_menu_does_not_rewrite_typed_text_before_acceptance() {
+        let mut editor = UnifiedEditor::command(String::new(), &[]);
+        editor.buffer.replace_with("npm run db");
+        let names = ["dev:build", "dev:bundle"].map(|s| (s.to_string(), String::new()));
+        editor.show_matches(names.into(), false, true);
+        assert_eq!(editor.buffer.text(), "npm run db");
+        assert!(editor.narrow_matches('n'));
+        assert!(editor.menu_key(KeyCode::Tab));
+        assert_eq!(editor.buffer.text(), "npm run dev:bundle");
+        editor.undo_edit();
+        assert_eq!(editor.buffer.text(), "npm run db");
     }
 }

@@ -1,15 +1,31 @@
 use super::{
     Request,
+    dynamic::Cache,
+    local,
     spec::{Registry, Source, Target, Template},
     token::Token,
 };
 use crate::{application::home_dir, commands, shell::command_routing::is_executable_path};
-use std::{collections::BTreeMap, fs, path::Path, process::Stdio, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path};
 
 #[derive(Debug, Default)]
 pub(super) struct Matches {
     pub items: BTreeMap<String, String>,
     pub warning: Option<String>,
+    pub allow_fuzzy: bool,
+    fuzzy: BTreeMap<String, String>,
+}
+
+// Prefer exact prefixes. Use ordered subsequences only if there are no
+// prefix matches, so a unique prefix still inserts in one keystroke.
+pub(super) fn fuzzy(name: &str, prefix: &str) -> bool {
+    if prefix.chars().nth(1).is_none() {
+        return false;
+    }
+    let mut chars = name.chars();
+    prefix
+        .chars()
+        .all(|q| chars.any(|c| c.eq_ignore_ascii_case(&q)))
 }
 
 impl Matches {
@@ -21,11 +37,26 @@ impl Matches {
         }
     }
 
-    pub fn find(req: &Request, registry: &mut Registry) -> Self {
+    fn suggest(&mut self, value: &str, detail: &str, prefix: &str) {
+        if value.starts_with(prefix) {
+            self.add(value, detail, prefix);
+        } else if self.items.is_empty() && fuzzy(value, prefix) && !value.contains(char::is_control)
+        {
+            self.fuzzy
+                .entry(value.into())
+                .or_insert_with(|| detail.replace(char::is_control, " "));
+        }
+    }
+
+    pub fn find(req: &mut Request, registry: &mut Registry, cache: &mut Cache) -> Self {
         let token = &req.token;
         let mut result = Self::default();
         let prefix = &token.prefix;
-        if token.paths_only {
+        if token.variable {
+            for name in &req.shell.exports {
+                result.add(name, "", prefix);
+            }
+        } else if token.paths_only {
             result.paths(token, &req.cwd, Template::Filepaths, false);
         } else if let Some((command, words)) = token.words.split_first() {
             let spec = registry.lookup(
@@ -39,32 +70,31 @@ impl Matches {
                 .map_or(Target::Files, |s| s.target(words, prefix));
             match target {
                 Target::Choices(choices) => {
+                    result.allow_fuzzy = true;
                     for item in choices {
                         for name in &item.name {
-                            result.add(name, &item.description, prefix);
+                            result.suggest(name, &item.description, prefix);
                         }
                     }
                 }
                 Target::Argument(arg) => {
+                    result.allow_fuzzy =
+                        arg.template.is_none() && arg.source != Some(Source::Processes);
                     for name in &arg.suggestions {
-                        result.add(name, "", prefix);
+                        result.suggest(name, "", prefix);
                     }
                     if let Some(template) = arg.template {
                         result.paths(token, &req.cwd, template, false);
                     }
-                    if let Some(Source::LocalBranches) = arg.source {
-                        let mut cwd = req.cwd.clone();
-                        // Git accepts multiple -C directories relative to each other.
-                        let mut args = words.iter().peekable();
-                        while args.next_if(|v| *v == "-C").is_some()
-                            && let Some(dir) = args.next()
-                        {
-                            cwd.push(dir);
-                        }
-                        if let Some(branches) = branches(&cwd) {
-                            for branch in branches.lines() {
-                                result.add(branch, "local branch", prefix);
+                    if let Some(source) = arg.source {
+                        if let Some(names) = local::names(source, &req.cwd, words, prefix) {
+                            for name in names {
+                                result.suggest(&name, "", prefix);
                             }
+                        } else if let Some(data) =
+                            cache.query(source, &req.settings, &req.cwd, words, &mut req.reply)
+                        {
+                            result.dynamic(source, &data, prefix);
                         }
                     }
                 }
@@ -102,7 +132,35 @@ impl Matches {
                 }
             }
         }
+        if result.items.is_empty() {
+            result.items = std::mem::take(&mut result.fuzzy);
+        } else {
+            result.fuzzy.clear();
+        }
         result
+    }
+
+    fn dynamic(&mut self, source: Source, data: &str, prefix: &str) {
+        for line in data.lines() {
+            match source {
+                Source::Processes => {
+                    let Some((pid, cmd)) = line.trim().split_once(char::is_whitespace) else {
+                        continue;
+                    };
+                    if pid.parse::<u32>().is_ok_and(|n| n > 0) {
+                        self.add(pid, cmd.trim(), prefix);
+                    }
+                }
+                Source::Namespaces | Source::Deployments | Source::Pods => {
+                    if let Some((kind, name)) = line.split_once('/') {
+                        self.suggest(name, kind, prefix);
+                    }
+                }
+                Source::Images if line.contains("<none>") => {}
+                Source::LocalBranches => self.suggest(line, "local branch", prefix),
+                _ => self.suggest(line, "", prefix),
+            }
+        }
     }
 
     fn paths(&mut self, token: &Token, cwd: &Path, template: Template, executable: bool) {
@@ -136,65 +194,14 @@ impl Matches {
     }
 }
 
-// Use the launch PATH rather than executing a repo-local git from a changed
-// shell PATH. No shell interpolation, terminal, prompt or inherited stdin.
-fn branches(cwd: &Path) -> Option<String> {
-    let git = std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("git"))
-        .find(|path| is_executable_path(path))?;
-    read_refs(&git, cwd)
-}
-
-fn read_refs(git: &Path, cwd: &Path) -> Option<String> {
-    use tokio::{io::AsyncReadExt, process::Command, time::timeout};
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    runtime.block_on(async {
-        let mut child = Command::new(git)
-            .args([
-                "--no-pager",
-                "--no-optional-locks",
-                "for-each-ref",
-                "--format=%(refname:strip=2)",
-                "refs/heads/",
-            ])
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
-        let mut stdout = child.stdout.take()?.take(1024 * 1024 + 1);
-        let mut bytes = Vec::new();
-        let result = timeout(Duration::from_millis(400), async {
-            let n = stdout.read_to_end(&mut bytes).await.ok()?;
-            if n > 1024 * 1024 {
-                return None;
-            }
-            child.wait().await.ok()?.success().then_some(())
-        })
-        .await;
-        if !matches!(result, Ok(Some(()))) {
-            let _ = child.kill().await;
-            return None;
-        }
-        String::from_utf8(bytes).ok()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::application::editor::EditorMode;
-    use std::sync::mpsc;
+    use tokio::sync::oneshot;
 
     fn candidates(line: &str, cwd: &Path, mode: EditorMode) -> Vec<String> {
-        let (reply, _) = mpsc::channel();
+        let (reply, _rx) = oneshot::channel();
         let mut req = Request {
             token: Token::parse(line, line.chars().count(), mode, mode != EditorMode::Shell)
                 .unwrap(),
@@ -204,7 +211,7 @@ mod tests {
             reply,
         };
         req.settings.spec_dirs.clear();
-        Matches::find(&req, &mut Registry::default())
+        Matches::find(&mut req, &mut Registry::default(), &mut Cache::default())
             .items
             .into_keys()
             .collect()
@@ -235,21 +242,37 @@ mod tests {
             candidates("git che", &dir, EditorMode::Shell),
             find("git che")
         );
-        assert!(read_refs(&dir.join("missing-git"), &dir).is_none());
+
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
-    fn git_timeout_terminates_the_child_without_using_partial_output() {
-        use std::os::unix::fs::PermissionsExt;
-        let cwd = std::env::temp_dir();
-        let git = cwd.join(uuid::Uuid::new_v4().to_string());
-        fs::write(&git, "#!/bin/sh\necho partial\nexec sleep 10\n").unwrap();
-        fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
-        let start = std::time::Instant::now();
-        assert!(read_refs(&git, &cwd).is_none());
-        assert!(start.elapsed() < Duration::from_secs(5));
-        fs::remove_file(git).unwrap();
+    fn scripts_reload_and_exact_prefixes_win_over_fuzzy_matches() {
+        let dir = crate::common::tmp_files::JobDirectory::new().unwrap();
+        let path = dir.0.join("package.json");
+        let find = |line: &str| candidates(line, &dir.0, EditorMode::Command);
+        fs::write(
+            &path,
+            r#"{"scripts":{"dev:build":"ignored","db:reset":"ignored","bad":42}}"#,
+        )
+        .unwrap();
+        assert_eq!(find("npm run db"), ["db:reset"]);
+        assert_eq!(find("npm run-script dvb"), ["dev:build"]);
+        assert_eq!(find("npm run "), ["db:reset", "dev:build"]);
+        fs::write(&path, r#"{"scripts":{"dev:lint":"ignored"}}"#).unwrap();
+        assert_eq!(find("npm run "), ["dev:lint"]);
+        fs::write(&path, "{").unwrap();
+        assert!(find("npm run ").is_empty());
+    }
+
+    #[test]
+    fn file_flags_select_the_correct_project_without_evaluating_commands() {
+        let dir = crate::common::tmp_files::JobDirectory::new().unwrap();
+        fs::create_dir(dir.0.join("nested")).unwrap();
+        fs::write(dir.0.join("nested/Makefile.dev"), "build: all").unwrap();
+        fs::write(dir.0.join("dev.yml"), "services: {demo: {image: example}}").unwrap();
+        let find = |line: &str| candidates(line, &dir.0, EditorMode::Command);
+        assert_eq!(find("make -C nested -f Makefile.dev b"), ["build"]);
+        assert_eq!(find("docker compose -f dev.yml logs -f d"), ["demo"]);
     }
 }

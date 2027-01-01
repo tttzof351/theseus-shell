@@ -1,0 +1,8 @@
+{
+  "name": "kill",
+  "options": [
+    { "name": "-s", "args": { "suggestions": ["TERM", "INT", "KILL", "HUP", "STOP", "CONT"] } },
+    { "name": ["-9", "-15", "-TERM", "-KILL", "-INT", "-HUP"] }
+  ],
+  "args": { "source": "process.ids", "isVariadic": true }
+}

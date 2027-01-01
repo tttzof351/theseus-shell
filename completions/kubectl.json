@@ -1,0 +1,17 @@
+{
+  "name": "kubectl",
+  "options": [
+    { "name": ["-n", "--namespace"], "args": { "source": "kubectl.namespaces" } }
+  ],
+  "subcommands": [
+    {
+      "name": ["get", "describe", "delete"],
+      "subcommands": [
+        { "name": ["pod", "pods", "po"], "args": { "source": "kubectl.pods" } },
+        { "name": ["deployment", "deployments", "deploy"], "args": { "source": "kubectl.deployments" } },
+        { "name": ["namespace", "namespaces", "ns"], "args": { "source": "kubectl.namespaces" } }
+      ]
+    },
+    { "name": ["logs", "exec", "port-forward"], "args": { "source": "kubectl.pods" } }
+  ]
+}

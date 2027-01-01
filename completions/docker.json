@@ -1,0 +1,19 @@
+{
+  "name": "docker",
+  "subcommands": [
+    { "name": ["logs", "exec", "inspect", "attach"], "args": { "source": "docker.containers" } },
+    { "name": ["start", "stop", "restart", "rm", "kill"], "args": { "source": "docker.containers", "isVariadic": true } },
+    { "name": ["run", "create", "rmi"], "args": { "source": "docker.images" } },
+    { "name": "ps" },
+    { "name": "images" },
+    {
+      "name": "compose",
+      "options": [{ "name": ["-f", "--file"], "args": { "template": "filepaths" } }],
+      "subcommands": [
+        { "name": ["exec", "run"], "args": { "source": "compose.services" } },
+        { "name": ["up", "build", "logs", "start", "stop", "restart", "pull", "ps"], "args": { "source": "compose.services", "isVariadic": true } },
+        { "name": "down" }
+      ]
+    }
+  ]
+}

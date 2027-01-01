@@ -159,6 +159,32 @@ Try `git che`, `git checkout feat`, `cargo bu`, `cd /us` or `/sta` followed by
 **Tab**. Command lookup follows the shell’s current `PATH`. Bash and Zsh also
 supply alias and function names. In `/ask`, Tab only completes paths.
 
+For subcommands, flags and named arguments, Tab prefers a prefix match.
+If none match, type at least two characters in order, such as `make rdbg`
+for `release-debug`. Paths, PIDs and variables use prefix matching only.
+
+| Example before Tab | Suggestions | JSON source |
+| --- | --- | --- |
+| `npm run ` | Script names in the current `package.json` | `npm.scripts` |
+| `make ` | Literal targets in GNUmakefile, makefile or Makefile | `make.targets` |
+| `ssh user@` | Literal Host aliases in `~/.ssh/config` | `ssh.hosts` |
+| `kill -9 ` | PIDs with process names from `ps` | `process.ids` |
+| `echo $HO` or `echo ${HO` | Exported names in the current shell, without values | Built into the editor |
+| `docker compose logs ` | Service names in the local Compose YAML | `compose.services` |
+| `docker logs `, `docker run ` | Containers and images | `docker.containers`, `docker.images` |
+| `kubectl -n `, `kubectl get pods `, `kubectl get deploy ` | Namespaces, pods and deployments | `kubectl.namespaces`, `kubectl.pods`, `kubectl.deployments` |
+
+Theseus reads local files up to 1 MiB without running project scripts or
+following include directives. It supports `make -C`, `make -f` and
+`docker compose -f`. Compose service names work without a Docker daemon.
+
+Set `docker` or `kubectl` to `true` to allow Tab to query the corresponding
+CLI. Both default to `false` because the CLI may contact a remote service.
+These lookups use the environment Theseus started with. Kubernetes lookups
+honor a literal `-n` or `--namespace`. Results are cached for two seconds.
+Editing cancels a running lookup. The time limit is 1.2 seconds for Docker
+and Kubernetes and 400 ms for Git and process names.
+
 These defaults also apply to older configs and files selected with `--config`.
 
 ```jsonc
@@ -168,6 +194,8 @@ These defaults also apply to older configs and files selected with `--config`.
     "completion": {
       "enabled": true,
       "builtin_specs": true,
+      "docker": false,
+      "kubectl": false,
       "spec_dirs": ["~/.theseus/completions"],
       "max_visible_items": 8
     }
@@ -202,7 +230,7 @@ For example, save this as `~/.theseus/completions/deploy.json` and try
 The filename must match the command. Use `subcommands` for nested commands and
 `options` for flags. Each can have a `name`, a `description` and `args`.
 An argument can offer string `suggestions`, a `template` (`folders` or
-`filepaths`), or `"source": "git.localBranches"`. See the [Git example](../completions/git.json).
+`filepaths`), or a `source` from the table above or the [Git example](../completions/git.json).
 For positional arguments, use an array and set `isVariadic` on the last entry
 to repeat it. Theseus reads JSON data only. Fig TypeScript modules, scripts
 and custom JavaScript generators are unsupported.
