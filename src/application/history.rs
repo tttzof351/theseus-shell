@@ -1,6 +1,6 @@
 //! Persisted command history and live multiline drafts.
 use super::{Application, Interaction, editor::EditorMode};
-use crate::{commands::parse_slash_command, input};
+use crate::{agent::HistorySettings, commands::parse_slash_command, input};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashSet, VecDeque},
@@ -61,15 +61,17 @@ pub(super) struct History {
 }
 
 impl History {
-    pub fn open(home: Option<PathBuf>, cwd: Option<&Path>) -> Self {
+    pub fn open(home: Option<PathBuf>, cwd: Option<&Path>, limits: HistorySettings) -> Self {
         let dir = home.as_deref().map(crate::common::persist::directory);
-        let store = dir.as_deref().and_then(|dir| match Store::open(dir) {
-            Ok(store) => Some(store),
-            Err(error) => {
-                eprintln!("History unavailable, using memory for this session: {error}");
-                None
-            }
-        });
+        let store = dir
+            .as_deref()
+            .and_then(|dir| match Store::open(dir, limits) {
+                Ok(store) => Some(store),
+                Err(error) => {
+                    eprintln!("History unavailable, using memory for this session: {error}");
+                    None
+                }
+            });
         let mut result = Self {
             store,
             entries: vec![],
@@ -91,6 +93,12 @@ impl History {
                 .collect();
         }
         result
+    }
+
+    pub fn set_limits(&mut self, limits: HistorySettings, cwd: Option<&Path>) {
+        if self.access(|store| store.set_limits(limits)).is_some() {
+            self.refresh(cwd);
+        }
     }
 
     fn access<T>(&mut self, f: impl FnOnce(&mut Store) -> rusqlite::Result<T>) -> Option<T> {
@@ -149,11 +157,43 @@ impl History {
     }
 
     pub fn finish(&mut self, code: Option<i32>) {
-        self.access(|store| store.finish(code));
+        self.access(|store| store.finish(code, false, None));
     }
 }
 
+pub(super) fn headless_shell_history(
+    home: &Path,
+    cwd: &Path,
+    save: bool,
+    limits: HistorySettings,
+) -> Option<crate::common::shell_history::History> {
+    let store = Store::open(&crate::common::persist::directory(home), limits).ok()?;
+    store.shell_history(cwd, save)
+}
+
 impl Application {
+    pub(super) fn shell_history(&self) -> Option<crate::common::shell_history::History> {
+        if !self.config.shell_history_enabled() {
+            return None;
+        }
+        self.history.store.as_ref()?.shell_history(
+            self.working_dir.as_deref()?,
+            self.config.shell_settings.save_command_output,
+        )
+    }
+
+    pub(super) fn finish_shell_history(
+        &mut self,
+        code: Option<i32>,
+        output: &crate::common::shell_history::Output,
+    ) -> Option<i64> {
+        let shared = self.config.shell_history_enabled();
+        let saved = (shared && self.config.shell_settings.save_command_output).then_some(output);
+        self.history
+            .access(|store| store.finish(code, shared, saved))
+            .flatten()
+    }
+
     pub(super) fn sync_multiline_draft(&mut self) {
         let Some((kind, mode)) = self.active_draft else {
             return;

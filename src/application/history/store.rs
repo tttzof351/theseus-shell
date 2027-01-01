@@ -1,6 +1,9 @@
 //! One row per launch. A multiline draft is edited in place until submitted.
 use super::{HistoryEntry, HistoryKind, load_history};
-use crate::common::persist::{self, file_id};
+use crate::common::{
+    persist::{self, file_id},
+    shell_history::{self, HistorySettings},
+};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{io, path::Path, time::Instant};
 use uuid::Uuid;
@@ -24,11 +27,12 @@ const OLD_JSON: &str = "history_command_v2.json";
 
 type MigrationResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const RETENTION: i64 = 10_000;
+const DIRECTORY_RETENTION: i64 = 10_000;
 pub(super) const RECALL_LIMIT: usize = 1_000;
 
 pub(super) struct Store {
     db: Connection,
+    limits: HistorySettings,
     session: String,
     draft: Option<i64>,
     running: Option<(i64, Instant)>,
@@ -41,22 +45,69 @@ pub(super) struct Snapshot {
 }
 
 impl Store {
-    pub fn open(dir: &Path) -> io::Result<Self> {
+    pub fn open(dir: &Path, limits: HistorySettings) -> io::Result<Self> {
         let mut db = persist::open(dir)?;
-        Self::initialize(&mut db, dir).map_err(io::Error::other)?;
+        Self::initialize(&mut db, dir, limits).map_err(io::Error::other)?;
         Ok(Self {
             db,
+            limits,
             session: Uuid::new_v4().to_string(),
             draft: None,
             running: None,
         })
     }
 
-    fn initialize(db: &mut Connection, dir: &Path) -> MigrationResult<()> {
+    pub fn set_limits(&mut self, limits: HistorySettings) -> rusqlite::Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::apply_limits(&tx, limits)?;
+        tx.commit()?;
+        self.limits = limits;
+        Ok(())
+    }
+
+    fn prune_input(
+        tx: &rusqlite::Transaction<'_>,
+        limits: HistorySettings,
+    ) -> rusqlite::Result<()> {
+        tx.execute(
+            "DELETE FROM history WHERE source='user' AND owner_pid IS NULL AND id <=
+                (SELECT id FROM history WHERE source='user' AND owner_pid IS NULL
+                 ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+            [persist::budget(limits.max_entries, 1)],
+        )?;
+        Ok(())
+    }
+
+    fn apply_limits(
+        tx: &rusqlite::Transaction<'_>,
+        limits: HistorySettings,
+    ) -> rusqlite::Result<()> {
+        Self::prune_input(tx, limits)?;
+        limits.resize_outputs(tx)?;
+        shell_history::prune(tx, limits)?;
+        Ok(())
+    }
+
+    fn initialize(db: &mut Connection, dir: &Path, limits: HistorySettings) -> MigrationResult<()> {
         // Serialize first launch and legacy import across concurrent terminals.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let seed_visits = !tx.table_exists(None, "directory_visits")?;
         tx.execute_batch(HISTORY_SCHEMA)?;
+        // Existing entries stay in the editor and are never shared retroactively.
+        if !tx.column_exists(None, "history", "source")? {
+            tx.execute_batch(
+                "ALTER TABLE history ADD COLUMN source TEXT NOT NULL DEFAULT 'user';
+                ALTER TABLE history ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE history ADD COLUMN output TEXT;
+                ALTER TABLE history ADD COLUMN output_bytes INTEGER;",
+            )?;
+        }
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS history_shared ON history(id) WHERE shared=1;
+             CREATE INDEX IF NOT EXISTS history_user ON history(id) WHERE source='user' AND owner_pid IS NULL;",
+        )?;
         let attached = Self::import_history(&tx, dir)?;
         if seed_visits {
             // Existing history has the directory *before* each command. Count
@@ -66,7 +117,7 @@ impl Store {
                  SELECT session_id,cwd FROM (
                      SELECT id,session_id,cwd,
                             LAG(cwd) OVER (PARTITION BY session_id ORDER BY id) AS previous
-                     FROM history WHERE session_id IS NOT NULL AND draft=0 AND cwd LIKE '/%'
+                     FROM history WHERE source='user' AND session_id IS NOT NULL AND draft=0 AND cwd LIKE '/%'
                  ) WHERE cwd IS NOT previous ORDER BY id",
             )?;
         }
@@ -90,6 +141,7 @@ impl Store {
                 }
             }
         }
+        Self::apply_limits(&tx, limits)?;
         tx.commit()?;
         if attached {
             db.execute_batch("DETACH DATABASE old")?;
@@ -213,8 +265,12 @@ impl Store {
 
     pub fn cancel(&mut self) -> rusqlite::Result<()> {
         if let Some(id) = self.draft.take() {
-            self.db
-                .execute("UPDATE history SET owner_pid=NULL WHERE id=?1", [id])?;
+            let tx = self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute("UPDATE history SET owner_pid=NULL WHERE id=?1", [id])?;
+            Self::prune_input(&tx, self.limits)?;
+            tx.commit()?;
         }
         Ok(())
     }
@@ -227,32 +283,43 @@ impl Store {
         if let Some(id) = self.draft {
             tx.execute("DELETE FROM history WHERE id=?1", [id])?;
         }
+        if let Some((id, _)) = self.running {
+            tx.execute("UPDATE history SET owner_pid=NULL WHERE id=?1", [id])?;
+        }
+        // Keep running input visible to the editor, but protect it from
+        // cleanup in other tabs until finish() records the exit status.
+        let running = entry.kind != HistoryKind::Special;
         tx.execute(
-            "INSERT INTO history(session_id, command, kind, mode, cwd, started_ms)
-             VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO history(session_id, command, kind, mode, cwd, started_ms,owner_pid)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 self.session,
                 entry.text,
                 name(entry.kind),
                 name(entry.mode),
                 cwd,
-                (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+                (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64,
+                running.then(std::process::id)
             ],
         )?;
         let id = tx.last_insert_rowid();
-        if id % 100 == 0 {
-            tx.execute(
-                "DELETE FROM history WHERE owner_pid IS NULL AND id <=
-                (SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ?1)",
-                [RETENTION],
-            )?;
+        if !running || self.running.is_some() {
+            Self::prune_input(&tx, self.limits)?;
         }
         tx.commit()?;
         self.draft = None;
-        if entry.kind != HistoryKind::Special {
-            self.running = Some((id, Instant::now()));
-        }
+        self.running = running.then(|| (id, Instant::now()));
         Ok(())
+    }
+
+    pub fn shell_history(&self, cwd: &Path, save: bool) -> Option<shell_history::History> {
+        shell_history::History::new(
+            self.database_path()?,
+            cwd,
+            self.session.clone(),
+            save,
+            self.limits,
+        )
     }
 
     pub fn database_path(&self) -> Option<&Path> {
@@ -276,27 +343,59 @@ impl Store {
         if id % 100 == 0 {
             tx.execute(
                 "DELETE FROM directory_visits WHERE id <= ?1",
-                [id - RETENTION],
+                [id - DIRECTORY_RETENTION],
             )?;
         }
         tx.commit()
     }
 
-    pub fn finish(&mut self, code: Option<i32>) -> rusqlite::Result<()> {
-        if let Some((id, started)) = self.running.take() {
-            self.db.execute(
-                "UPDATE history SET duration_ms=?1, exit_code=?2 WHERE id=?3",
-                params![started.elapsed().as_millis() as i64, code, id],
+    pub fn finish(
+        &mut self,
+        code: Option<i32>,
+        shared: bool,
+        output: Option<&shell_history::Output>,
+    ) -> rusqlite::Result<Option<i64>> {
+        let Some((id, started)) = self.running.take() else {
+            return Ok(None);
+        };
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let limit = self.limits.output_limit();
+        let output = output.filter(|_| shared && limit > 0);
+        let updated = tx.execute(
+            "UPDATE history SET owner_pid=NULL, duration_ms=?1, exit_code=?2, shared=?3, output=?4, output_bytes=?5
+             WHERE id=?6 AND session_id=?7 AND source='user'",
+            params![
+                started.elapsed().as_millis() as i64,
+                code,
+                shared,
+                output.map(|o| o.stored(limit)),
+                output.map(|o| o.bytes),
+                id,
+                self.session
+            ],
+        )?;
+        Self::prune_input(&tx, self.limits)?;
+        let mut visible = shared && updated == 1;
+        if visible {
+            // A long-running command can already be outside the window.
+            shell_history::prune(&tx, self.limits)?;
+            visible = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM history WHERE id=?1 AND shared=1)",
+                [id],
+                |r| r.get(0),
             )?;
         }
-        Ok(())
+        tx.commit()?;
+        Ok(visible.then_some(id))
     }
 
     // Read only submitted shell input. Other tabs cannot displace the
     // previous command in this tab while the user is cycling arguments.
     pub fn argument_commands(&self) -> rusqlite::Result<Vec<String>> {
         let mut statement = self.db.prepare_cached(
-            "SELECT command FROM history WHERE kind='shell' AND draft=0 AND owner_pid IS NULL
+            "SELECT command FROM history WHERE source='user' AND kind='shell' AND draft=0
              ORDER BY (session_id IS ?1) DESC, id DESC LIMIT ?2",
         )?;
         statement
@@ -311,7 +410,7 @@ impl Store {
 
     fn recent_entries(&self, limit: i64) -> rusqlite::Result<Vec<HistoryEntry>> {
         let mut statement = self.db.prepare_cached(
-            "SELECT command,kind,mode FROM history WHERE owner_pid IS NULL
+            "SELECT command,kind,mode FROM history WHERE source='user' AND (draft=0 OR owner_pid IS NULL)
              GROUP BY command,kind,mode ORDER BY MAX(id) DESC LIMIT ?1",
         )?;
         statement.query_map([limit], history_entry)?.collect()
@@ -338,8 +437,8 @@ impl Store {
         let mut statement = self.db.prepare_cached(
             "SELECT command FROM (
                 SELECT command, COUNT(*) AS uses, MAX(id) AS latest FROM history
-                WHERE cwd IN (?1, ?2) AND kind='shell' AND mode='single_line'
-                  AND draft=0 AND owner_pid IS NULL
+                WHERE source='user' AND cwd IN (?1, ?2) AND kind='shell' AND mode='single_line'
+                  AND draft=0
                 GROUP BY command ORDER BY latest DESC LIMIT ?3
              ) ORDER BY uses DESC, latest DESC",
         )?;
@@ -412,7 +511,7 @@ mod tests {
         }
 
         fn open(&self) -> Store {
-            Store::open(&self.0).unwrap()
+            Store::open(&self.0, Default::default()).unwrap()
         }
     }
     impl Drop for Fixture {
@@ -427,6 +526,264 @@ mod tests {
             kind: HistoryKind::Shell,
             mode: HistoryMode::SingleLine,
         }
+    }
+
+    #[test]
+    fn history_limits_keep_newest_output_by_stored_bytes_across_both_sources() {
+        let fixture = Fixture::new();
+        let limits = HistorySettings {
+            max_output_size_kb: 512,
+            max_total_output_size_mb: 1,
+            ..Default::default()
+        };
+        let mut store = Store::open(&fixture.0, limits).unwrap();
+        assert_eq!(
+            store
+                .db
+                .query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        let agent = store.shell_history(&fixture.0, true).unwrap();
+        let mut capture = agent.capture().unwrap();
+        capture.push("Ж".repeat(400_000).as_bytes());
+        let output = capture.finish();
+        store.record(&shell("first"), Some(&fixture.0)).unwrap();
+        store.finish(Some(7), true, Some(&output)).unwrap();
+        agent
+            .start_bash()
+            .finish("second", Some(0), Some(&output))
+            .unwrap();
+        let saved = |store: &Store| {
+            store.db.query_row(
+                "SELECT group_concat(command ORDER BY id), sum(octet_length(output)), sum(output_bytes)
+                 FROM history WHERE output IS NOT NULL",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?, r.get::<_, usize>(2)?)),
+            ).unwrap()
+        };
+        let (commands, bytes, original) = saved(&store);
+        assert_eq!(commands, "first,second");
+        assert!((1_048_570..=1_048_576).contains(&bytes));
+        assert_eq!(original, 1_600_000);
+        store.record(&shell("third"), Some(&fixture.0)).unwrap();
+        store.finish(Some(0), true, Some(&output)).unwrap();
+        assert_eq!(saved(&store).0, "second,third");
+        let first_exit: i64 = store
+            .db
+            .query_row(
+                "SELECT exit_code FROM history
+             WHERE command='first' AND shared=1 AND output IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(first_exit, 7);
+        agent
+            .start_bash()
+            .finish("fourth", Some(0), Some(&output))
+            .unwrap();
+        assert_eq!(saved(&store).0, "third,fourth");
+        let path = store.database_path().unwrap().to_owned();
+        let size = fs::metadata(&path).unwrap().len();
+        drop(store);
+        let mut store = Store::open(
+            &fixture.0,
+            HistorySettings {
+                max_output_size_kb: 1,
+                ..limits
+            },
+        )
+        .unwrap();
+        assert!(saved(&store).1 <= 2048);
+        assert!(fs::metadata(path).unwrap().len() < size / 2);
+        let reduced = store
+            .db
+            .query_row(
+                "SELECT output FROM history WHERE command='third'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap();
+        assert!(reduced.starts_with('Ж') && reduced.ends_with('Ж'));
+        assert_eq!(reduced.matches("[truncated]").count(), 1);
+        store
+            .set_limits(HistorySettings {
+                max_total_output_size_mb: 0,
+                ..limits
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .db
+                .query_row(
+                    "SELECT count(*) FROM history WHERE shared=1 AND output IS NULL",
+                    [],
+                    |r| r.get::<_, usize>(0)
+                )
+                .unwrap(),
+            4
+        );
+        assert!(
+            store
+                .shell_history(&fixture.0, true)
+                .unwrap()
+                .capture()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn history_limits_exclude_live_drafts_and_running_commands_from_eviction() {
+        let fixture = Fixture::new();
+        let limits = HistorySettings {
+            max_entries: 1,
+            max_shared_entries: 1,
+            ..Default::default()
+        };
+        let mut a = Store::open(&fixture.0, limits).unwrap();
+        a.edit(&shell("draft")).unwrap();
+        let mut b = Store::open(&fixture.0, limits).unwrap();
+        b.record(&shell("running"), Some(&fixture.0)).unwrap();
+        let mut c = Store::open(&fixture.0, limits).unwrap();
+        for cmd in ["old", "latest"] {
+            c.record(&shell(cmd), Some(&fixture.0)).unwrap();
+            c.finish(Some(0), true, None).unwrap();
+        }
+        assert_eq!(
+            c.search_entries().unwrap(),
+            [shell("latest"), shell("running")]
+        );
+        assert_eq!(
+            c.db.query_row(
+                "SELECT count(*) FROM history WHERE owner_pid IS NOT NULL",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
+        );
+        a.cancel().unwrap();
+        assert_eq!(b.finish(Some(0), true, None).unwrap(), None);
+        assert_eq!(c.search_entries().unwrap(), [shell("latest")]);
+        c.shell_history(&fixture.0, true)
+            .unwrap()
+            .start_bash()
+            .finish("agent", Some(0), None)
+            .unwrap();
+        assert_eq!(c.search_entries().unwrap(), [shell("latest")]);
+        c.set_limits(HistorySettings {
+            max_shared_entries: 0,
+            ..limits
+        })
+        .unwrap();
+        assert_eq!(
+            c.db.query_row(
+                "SELECT count(*) FROM history WHERE shared=1 OR source='agent'",
+                [],
+                |r| r.get::<_, usize>(0)
+            )
+            .unwrap(),
+            0
+        );
+        c.set_limits(HistorySettings {
+            max_entries: 0,
+            ..limits
+        })
+        .unwrap();
+        assert!(c.search_entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn shared_history_migrates_in_place_and_keeps_editor_user_only() {
+        let fixture = Fixture::new();
+        let db = persist::open(&fixture.0).unwrap();
+        db.execute_batch(HISTORY_SCHEMA).unwrap();
+        db.execute(
+            "INSERT INTO history(command,kind,mode,cwd) VALUES('old','shell','single_line',?1)",
+            [history_directory(&fixture.0)],
+        )
+        .unwrap();
+        let mut store = fixture.open();
+        let cwd = Some(fixture.0.as_path());
+        store.record(&shell("disabled"), cwd).unwrap();
+        store.finish(Some(0), false, None).unwrap();
+        store.record(&shell("visible"), cwd).unwrap();
+        let id = store.finish(Some(2), true, None).unwrap();
+        assert_eq!(id, Some(3));
+        store
+            .shell_history(&fixture.0, true)
+            .unwrap()
+            .start_bash()
+            .finish("private-to-agent", Some(0), None)
+            .unwrap();
+        drop(store);
+        let store = fixture.open();
+        assert_eq!(
+            store.snapshot(cwd).unwrap().suggestions,
+            ["visible", "disabled", "old"]
+        );
+        assert_eq!(
+            store.argument_commands().unwrap(),
+            ["visible", "disabled", "old"]
+        );
+        assert_eq!(
+            store.search_entries().unwrap(),
+            [shell("visible"), shell("disabled"), shell("old")]
+        );
+        let shared: String = db
+            .query_row(
+                "SELECT group_concat(command ORDER BY id) FROM history WHERE shared=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(shared, "visible,private-to-agent");
+    }
+
+    #[test]
+    fn retiring_shared_executions_discards_output_but_keeps_editor_input() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let output = shell_history::Output {
+            text: "hello".into(),
+            bytes: 5,
+        };
+        store.record(&shell("first"), Some(&fixture.0)).unwrap();
+        store.finish(Some(0), true, Some(&output)).unwrap();
+        store
+            .db
+            .execute_batch(
+                "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+            INSERT INTO history(command,kind,mode,source,shared)
+            SELECT 'agent'||i,'shell','single_line','agent',1 FROM seq;",
+            )
+            .unwrap();
+        store
+            .shell_history(&fixture.0, true)
+            .unwrap()
+            .start_bash()
+            .finish("last", Some(0), Some(&output))
+            .unwrap();
+        let (total, shared, outputs): (u32, u32, u32) = store
+            .db
+            .query_row(
+                "SELECT count(*),sum(shared),count(output) FROM history",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((total, shared, outputs), (1001, 1000, 1));
+        assert_eq!(store.argument_commands().unwrap(), ["first"]);
+        let command: String = store
+            .db
+            .query_row(
+                "SELECT command FROM history WHERE output IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(command, "last");
     }
 
     #[test]
@@ -618,7 +975,7 @@ mod tests {
             BEGIN SELECT RAISE(ABORT,'simulated failure'); END;",
         )
         .unwrap();
-        assert!(Store::open(&fixture.0).is_err());
+        assert!(Store::open(&fixture.0, Default::default()).is_err());
         assert!(fixture.0.join("history.sqlite3").exists() && json.exists());
         assert_eq!(
             db.query_row("SELECT COUNT(*) FROM history", [], |r| r.get::<_, i64>(0))
@@ -649,7 +1006,7 @@ mod tests {
             BEGIN SELECT RAISE(ABORT,'simulated failure'); END;",
             )
             .unwrap();
-        assert!(Store::open(&fixture.0).is_err());
+        assert!(Store::open(&fixture.0, Default::default()).is_err());
         assert!(store.snapshot(None).unwrap().entries.is_empty());
         store.db.execute_batch("DROP TRIGGER fail").unwrap();
         assert_eq!(
@@ -667,10 +1024,10 @@ mod tests {
         let other = Some(Path::new("/tmp/工作/subdir"));
         a.record(&shell("echo frequent"), local).unwrap();
         b.record(&shell("echo frequent"), local).unwrap();
-        a.finish(Some(17)).unwrap();
-        b.finish(Some(0)).unwrap();
+        a.finish(Some(17), false, None).unwrap();
+        b.finish(Some(0), false, None).unwrap();
         b.record(&shell("echo old"), local).unwrap();
-        b.finish(Some(1)).unwrap();
+        b.finish(Some(1), false, None).unwrap();
         b.record(&shell("echo new"), local).unwrap();
         // More frequent and more recent elsewhere must not affect either tie-break.
         for _ in 0..3 {
@@ -790,7 +1147,8 @@ mod tests {
             serde_json::to_vec(&[shell("pwd")]).unwrap(),
         )
         .unwrap();
-        let mut history = super::super::History::open(Some(fixture.0.clone()), None);
+        let mut history =
+            super::super::History::open(Some(fixture.0.clone()), None, Default::default());
         history.remember(shell("ls"));
         history.suggestions.push("make test".into());
         assert!(!history.refresh(None));

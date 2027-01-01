@@ -134,7 +134,7 @@ impl Application {
         {
             eprintln!("Model cache unavailable: {error}");
         }
-        let history = History::open(home, working_dir.as_deref());
+        let history = History::open(home, working_dir.as_deref(), init.config.history_settings);
         let prompt = prompt::Prompt::new(working_dir.as_deref());
         let interaction = Interaction::Editor(UnifiedEditor::command(&history.entries));
         let shell_path = default_shell_path();

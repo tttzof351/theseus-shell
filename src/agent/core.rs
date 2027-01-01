@@ -66,6 +66,7 @@ pub struct AgentRunContext {
     pub shell_highlight: ShellHighlightPalette,
     pub env_vars: Vec<(String, String)>,
     pub working_dir: Option<PathBuf>,
+    pub(crate) shell_history: Option<crate::common::shell_history::History>,
     pub last_shell_command: Option<ShellCommandContext>,
     pub logger: Option<AppLogger>,
     pub(crate) cancellation: CancellationEvent,
@@ -82,6 +83,8 @@ pub struct AgentRunContext {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellCommandContext {
+    pub history_id: Option<i64>,
+    pub exit_code: Option<i32>,
     pub command: String,
     pub output: String,
 }
@@ -403,6 +406,7 @@ impl Default for AgentRunContext {
             env_vars: Vec::new(),
             working_dir: None,
             last_shell_command: None,
+            shell_history: None,
             logger: None,
             cancellation: CancellationEvent::new(),
             output: None,
@@ -719,7 +723,13 @@ mod tests {
         );
         assert_eq!(
             agent.build_in_tools,
-            ["read_file", "write_file", "edit_file", "bash"]
+            [
+                "read_file",
+                "write_file",
+                "edit_file",
+                "bash",
+                "shell_history"
+            ]
         );
     }
 

@@ -17,10 +17,11 @@ const DEFAULT_MCP_TIMEOUT_SECONDS: usize = 60;
 impl AgentConfig {
     pub(super) fn to_jsonc(&self) -> String {
         format!(
-            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"logging_settings\": {},\n  \"shell_settings\": {},\n  \"skills\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
+            "{{\n  \"llm_request_settings\": {},\n  \"agent_settings\": {},\n  \"logging_settings\": {},\n  \"history_settings\": {},\n  \"shell_settings\": {},\n  \"skills\": {},\n  \"web_search\": {},\n  \"mcp_servers\": {}\n}}\n",
             llm_request_settings_jsonc(&self.llm_request_settings),
             agent_settings_jsonc(&self.agent_settings),
             pretty_json_indented(&json!(self.logging_settings), "  "),
+            pretty_json_indented(&json!(self.history_settings), "  "),
             shell_settings_jsonc(&self.shell_settings),
             pretty_json_indented(&json!(self.skills), "  "),
             pretty_json_indented(&json!(self.web_search), "  "),
@@ -45,6 +46,17 @@ impl AgentConfig {
         })?;
 
         Ok(Self {
+            history_settings: if object.contains_key("history_settings") {
+                read_object_ref(object, "history_settings")?;
+                serde_json::from_value(object["history_settings"].clone()).map_err(|err| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("history_settings: {err}"),
+                    )
+                })?
+            } else {
+                Default::default()
+            },
             logging_settings: object
                 .get("logging_settings")
                 .map(|value| serde_json::from_value(value.clone()))
@@ -172,8 +184,9 @@ fn image_input_settings_jsonc(settings: &ImageInputSettings) -> String {
 
 fn shell_settings_jsonc(settings: &ShellSettings) -> String {
     format!(
-        "{{\n    \"autosuggestions\": {},\n    \"prompt\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
+        "{{\n    \"autosuggestions\": {},\n    \"save_command_output\": {},\n    \"prompt\": {},\n    \"completion\": {},\n    \"shell_highlight\": {}\n  }}",
         settings.autosuggestions,
+        settings.save_command_output,
         pretty_json_indented(&json!(settings.prompt), "    "),
         pretty_json_indented(&json!(settings.completion), "    "),
         pretty_json_indented(
@@ -415,6 +428,8 @@ fn read_shell_settings(object: &Map<String, Value>) -> io::Result<ShellSettings>
         .unwrap_or_default();
     Ok(ShellSettings {
         prompt,
+        save_command_output: read_optional_bool_field(settings, "save_command_output")?
+            .unwrap_or(true),
         autosuggestions: read_optional_bool_field(settings, "autosuggestions")?.unwrap_or(true),
         shell_highlight,
         completion,

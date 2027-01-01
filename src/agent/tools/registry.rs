@@ -27,6 +27,7 @@ fn tools(image_input: &ImageInputSettings) -> Vec<Box<dyn AgentTool>> {
         Box::new(WriteFileTool),
         Box::new(EditFileTool),
         Box::new(BashTool),
+        Box::new(super::shell_history::ShellHistoryTool),
     ]
 }
 

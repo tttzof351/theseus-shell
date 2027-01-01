@@ -130,27 +130,48 @@ fn run_agent_shell_command(
         .map(|output| output.start_block(crate::common::events::BlockKind::ToolOutput))
         .transpose()?;
     let (log_path, log_file) = create_bash_log_file(context)?;
-    let mut log = BashStreamLog {
+    let execution = context.shell_history.as_ref().map(|h| h.start_bash());
+    let log = Arc::new(Mutex::new(BashStreamLog {
+        capture: context.shell_history.as_ref().and_then(|h| h.capture()),
         file: log_file,
         path: log_path.clone(),
         displayed: 0,
         truncation_reported: false,
-    };
+    }));
     let event_output = context.output.clone().zip(output_block);
     #[cfg(unix)]
-    let status_code =
-        if let Some(session) = &context.shell_session {
-            Some(session.lock()?.run_subshell(
-                command,
-                &context.cancellation,
-                |stream, bytes| log.append(event_output.as_ref(), stream, bytes),
-            )?)
-        } else {
-            run_standalone(command, context, log, &event_output)?
-        };
+    let status_code = if let Some(session) = &context.shell_session {
+        Some(
+            session
+                .lock()?
+                .run_subshell(command, &context.cancellation, |stream, bytes| {
+                    log.lock()
+                        .map_err(|_| io::Error::other("tool spool poisoned"))?
+                        .append(event_output.as_ref(), stream, bytes)
+                })?,
+        )
+    } else {
+        run_standalone(command, context, &log, &event_output)?
+    };
     #[cfg(not(unix))]
-    let status_code = run_standalone(command, context, log, &event_output)?;
+    let status_code = run_standalone(command, context, &log, &event_output)?;
 
+    if let Some(execution) = execution {
+        let saved = log
+            .lock()
+            .ok()
+            .and_then(|mut log| log.capture.take())
+            .map(|c| c.finish());
+        if let Err(error) = execution.finish(command, status_code, saved.as_ref())
+            && let Some(logger) = &context.logger
+        {
+            let _ = logger.event(
+                "warn",
+                "shell_history_write_failed",
+                json!({"error":error.to_string()}),
+            );
+        }
+    }
     if let Some((output, block)) = event_output {
         output.finish_block(block, crate::common::events::Outcome::Completed)?;
     }
@@ -171,7 +192,7 @@ type EventOutput = (
 fn run_standalone(
     command: &str,
     context: &AgentRunContext,
-    log: BashStreamLog,
+    log_file: &Arc<Mutex<BashStreamLog>>,
     event_output: &Option<EventOutput>,
 ) -> io::Result<Option<i32>> {
     let mut child_command = Command::new(&context.shell);
@@ -200,7 +221,6 @@ fn run_standalone(
         use std::os::unix::process::CommandExt;
         child_command.process_group(0);
     }
-    let log_file = Arc::new(Mutex::new(log));
     let mut child = CommandProcess {
         child: child_command.spawn()?,
         readers: Vec::new(),
@@ -218,7 +238,7 @@ fn run_standalone(
         if let Some(reader) = reader {
             child.readers.push(read_command_stream(
                 reader,
-                Arc::clone(&log_file),
+                Arc::clone(log_file),
                 event_output.clone(),
                 context.cancellation.clone(),
                 stream as u8,
@@ -315,6 +335,7 @@ fn create_bash_log_file(context: &AgentRunContext) -> io::Result<(PathBuf, fs::F
 const MAX_TOOL_PREVIEW_BYTES: usize = 256 * 1024;
 
 struct BashStreamLog {
+    capture: Option<crate::common::shell_history::Capture>,
     file: fs::File,
     path: PathBuf,
     displayed: usize,
@@ -361,6 +382,9 @@ fn read_log_preview(path: &std::path::Path, budget: usize) -> io::Result<String>
 
 impl BashStreamLog {
     fn append(&mut self, output: Option<&EventOutput>, stream: u8, bytes: &[u8]) -> io::Result<()> {
+        if let Some(capture) = &mut self.capture {
+            capture.push(bytes);
+        }
         self.file.write_all(bytes)?;
         self.file.flush()?;
         if let Some((output, block)) = output {

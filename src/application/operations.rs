@@ -20,6 +20,7 @@ impl Application {
             env_vars: self.shell_env.clone(),
             working_dir: self.working_dir.clone(),
             skill_snapshot: self.skill_preview.pending.take(),
+            shell_history: self.shell_history(),
             last_shell_command: self.last_shell_command.take(),
             logger: Some(self.logger.clone()),
             ..AgentRunContext::default()
@@ -238,6 +239,10 @@ impl Application {
 
     pub(super) fn reset_agent(&mut self) -> io::Result<()> {
         let init = AgentConfig::load_or_create_at(self.config_path.clone())?;
+        if self.config.history_settings != init.config.history_settings {
+            self.history
+                .set_limits(init.config.history_settings, self.working_dir.as_deref());
+        }
         self.config = init.config;
         self.logger = AppLogger::configured(self.config.logging_settings)?;
         self.apply_configuration("Agent context has been reset.\n".into())?;

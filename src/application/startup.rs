@@ -437,12 +437,29 @@ fn run_headless(prompt: &str, init: ConfigInit) -> io::Result<i32> {
     common::cancellation::install_sigint_handler();
     cleanup_expired_tmp_files_async(init.config.agent_settings.tmp_files_ttl_min);
     let logger = AppLogger::configured(init.config.logging_settings)?;
+    let working_dir = env::current_dir().ok();
+    let shell_history = if init.config.shell_history_enabled() {
+        super::home_dir()
+            .zip(working_dir.as_deref())
+            .and_then(|(home, cwd)| {
+                super::history::headless_shell_history(
+                    &home,
+                    cwd,
+                    init.config.shell_settings.save_command_output,
+                    init.config.history_settings,
+                )
+            })
+    } else {
+        None
+    };
     let worker = crate::agent::worker::AgentWorker::new(init.config, init.path, logger.clone())?;
     // Declared after worker: consumer drops (and cancels) before the worker joins.
     let mut active = worker.start(crate::agent::worker::Operation::Run {
         prompt: prompt.into(),
         context: Box::new(AgentRunContext {
             announce_skills: true,
+            working_dir,
+            shell_history,
             logger: Some(logger.clone()),
             ..AgentRunContext::default()
         }),

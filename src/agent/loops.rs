@@ -61,6 +61,8 @@ impl Agent {
         let reminder = match context.last_shell_command.take() {
             Some(shell) => Reminder::ShellCommand {
                 working_dir: Some(working_dir),
+                history_id: shell.history_id,
+                exit_code: shell.exit_code,
                 command: shell.command,
                 output: shell.output,
             },

@@ -135,8 +135,10 @@ to make it available to every call. With `-p`, each call starts a separate shell
 
 Before each user prompt, including `-p`, Theseus adds a `<reminder>` with the
 current working directory. If you ran a shell command, the same reminder
-includes the last command and up to 32 KiB of its output. After `cd`, the
-path points to the new directory. This works even with Skills disabled.
+includes the last command, its exit code when available, and up to 32 KiB
+from the beginning and end of its output. It also includes the execution ID
+when [shell_history](#agent-access-to-shell-history) can retrieve that command.
+After `cd`, the path points to the new directory. This works even with Skills disabled.
 The reminder stays with that turn in the saved session. `/resume` restores it
 and `/compact` omits it from the summary and recent questions.
 
@@ -286,12 +288,11 @@ case. In multiline `/ask` or `/shell`, only entries of that kind appear.
 
 Tabs share `~/.theseus/persist/persist.sqlite3`. **↑** starts browsing a fresh
 snapshot. **↓** past the newest entry restores your draft and cursor. Repeated
-commands appear once. The database keeps roughly 10,000 entries. Arrow keys
+commands appear once. The database keeps 10,000 user entries by default. Arrow keys
 browse the latest 1,000 distinct entries across all directories. Inline suggestions
 use the latest 1,000 distinct single-line shell commands in the current directory.
-The database stores input, working directory, session ID, timing and exit status
-when available. Command output stays out of this database. Secrets typed
-directly in commands can appear in history.
+The editor recalls only user input. Agent `bash` calls never appear in arrow-key
+recall, `Ctrl+R`, `Alt+.` or inline suggestions.
 
 Close tabs running an older version before upgrading. On the first shell
 launch, Theseus moves `history.sqlite3` and the OpenRouter, Z.ai and Fireworks
@@ -299,6 +300,78 @@ model caches into `persist.sqlite3`. It imports `history_command_v2.json` only
 if the old database has not already imported it. Theseus removes the old files
 after successful migration and keeps no backups. Failed imports can be retried
 on the next launch.
+
+### History limits
+
+Theseus adds this section to older configs on first use. Omitted fields
+in an existing section use the defaults below.
+
+```json
+"history_settings": {
+  "max_entries": 10000,
+  "max_shared_entries": 1000,
+  "max_output_size_kb": 64,
+  "max_total_output_size_mb": 50
+}
+```
+
+| Setting | What it limits |
+| --- | --- |
+| `max_entries` | Saved user input, including prompts and slash commands. Active drafts and running commands are protected until they finish. |
+| `max_shared_entries` | Completed user commands and agent `bash` calls available to `shell_history` across all directories. Expired agent calls are deleted. User input stays subject to `max_entries`. |
+| `max_output_size_kb` | KiB per command. Long output keeps its beginning and end. |
+| `max_total_output_size_mb` | MiB of saved UTF-8 output across both sources. The oldest outputs are cleared first, keeping command text and status. |
+
+Use nonnegative integers. Setting either size to zero clears saved output.
+Setting a count to zero removes completed entries from that history.
+The user and agent share a single row for each user command, so removing
+user input also removes its output and access through `shell_history`.
+
+All tabs and `--config` files share the database. Each applies its own
+limits when opening history and saving entries. Use `/reset` to reload
+changed limits. Lower limits can permanently trim data saved by other tabs.
+
+SQLite enables `auto_vacuum=FULL` to release free pages on commit. The first
+launch with an older database can take longer and use temporary disk space
+while SQLite rebuilds the file. The output budget excludes user input,
+metadata, directory visits, model caches and SQLite overhead.
+
+### Agent access to shell history
+
+The read-only `shell_history` tool can inspect completed user shell commands
+and agent `bash` calls across sessions, including `-p`. It only sees commands
+started in the current directory. A `cd` belongs to the directory it left.
+Drafts, agent prompts and slash commands such as `/config` are excluded.
+
+| Example tool arguments | Result |
+| --- | --- |
+| `{"action":"list","failed_only":true}` | Recent failures with IDs, commands, source, timing and status |
+| `{"action":"search","query":"cargo test","limit":5}` | Up to five matching commands, newest first |
+| `{"action":"read","id":42,"pattern":"error","tail":10}` | Last ten matching lines of saved output |
+
+List and search default to 20 commands. Use `session_id` from a result to
+restrict either to one shell session. Shell session IDs are separate from
+the agent sessions in `--list-sessions`. Read defaults to 200 lines. Use
+`offset` and `limit` for paging, or `head` or `tail` for one end of the output.
+Counts are limited to 200. Filters use case-insensitive literal text.
+
+The `history` table in `persist.sqlite3` stores plain text under the
+[history limits](#history-limits). Alternate-screen output is excluded.
+
+**Commands and output can contain secrets.** Tool results go to your model
+provider. New configs enable the tool. On upgrade, Theseus adds it to the
+previous default set of `read_file`, `write_file`, `edit_file` and `bash`.
+Theseus leaves custom tool lists unchanged. It never shares older commands
+retroactively through this tool.
+
+- Set `shell_settings.save_command_output` to `false` to save only metadata
+  and command text for new executions. Previously saved output remains readable.
+- To disable the tool and stop sharing new commands, remove `shell_history`
+  from `agent_settings.build_in_tools` and leave `save_command_output` in the
+  config so the upgrade won't add the tool back.
+
+These settings do not change the last-command reminder, direct `bash` results
+or session logging.
 
 ## Tab completion
 

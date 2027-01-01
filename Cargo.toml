@@ -1,6 +1,6 @@
 [package]
 name = "theseus"
-version = "0.5.9"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.96.0"
 
@@ -27,7 +27,8 @@ termimad = "0.34"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 unicode-width = "0.2.2"
-vte = "0.15.0"
+# Bound the parser's OSC buffer even for unterminated terminal sequences.
+vte = { version = "0.15.0", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
 qrcode = { version = "0.15", default-features = false }
 yaml-rust2 = { version = "0.13", default-features = false }

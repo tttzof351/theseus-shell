@@ -212,3 +212,55 @@ fn sqlite_cleanup_protects_live_process_and_reclaims_it_after_crash() -> io::Res
     drop(db);
     fs::remove_dir_all(home)
 }
+
+#[test]
+fn headless_shell_history_respects_output_preference_across_processes() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let path = home.join(".theseus/config.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["agent_settings"]["build_in_tools"] = json!(["bash", "shell_history"]);
+    config["shell_settings"] = json!({"save_command_output":false});
+    fs::write(path, serde_json::to_vec_pretty(&config)?)?;
+    let start = || {
+        ProcessCommand::new(env!("CARGO_BIN_EXE_theseus"))
+            .current_dir(&home)
+            .args(["-p", "check"])
+            .env("HOME", &home)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+    };
+    let first = start()?;
+    server.request()?;
+    server.headers()?;
+    server.delta(tool_delta("printf 'PRIVATE_%s' OUTPUT"))?;
+    server.finish("tool_calls")?;
+    let reply = server.request()?;
+    assert!(reply["messages"].to_string().contains("PRIVATE_OUTPUT"));
+    server.headers()?;
+    server.content("DONE")?;
+    server.finish("stop")?;
+    assert!(wait_cli_exit(first, WAIT_TIMEOUT)?.status.success());
+
+    let second = start()?;
+    server.request()?;
+    server.headers()?;
+    server.delta(json!({"role":"assistant","tool_calls":[{"index":0,"id":"read","type":"function",
+        "function":{"name":"shell_history","arguments":json!({"action":"read","id":1}).to_string()}}]}))?;
+    server.finish("tool_calls")?;
+    let reply = server.request()?;
+    let text = reply["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.contains("source=agent") && text.contains("Output was not saved"),
+        "{text}"
+    );
+    assert!(!text.contains("PRIVATE_OUTPUT"));
+    server.headers()?;
+    server.content("DONE")?;
+    server.finish("stop")?;
+    assert!(wait_cli_exit(second, WAIT_TIMEOUT)?.status.success());
+    fs::remove_dir_all(home)
+}

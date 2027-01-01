@@ -492,3 +492,88 @@ fn web_search_config_updates_live_tools_without_leaking_keys_or_resetting_chat()
     ui.export_xterm("web-search")?;
     ui.app.exit()
 }
+
+#[test]
+fn shell_history_shares_execution_ids_without_polluting_editor_recall() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let path = home.join(".theseus/config.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["agent_settings"]["build_in_tools"] =
+        json!(["read_file", "write_file", "edit_file", "bash"]);
+    fs::write(path, serde_json::to_vec_pretty(&config)?)?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir(&cwd)?;
+    let mut ui = Ui::start_in(home, server, &cwd)?;
+    ui.app.write("printf 'USER_%s\\n' OUTPUT; false\r")?;
+    ui.wait(|s| {
+        s.contents().contains("USER_OUTPUT")
+            && s.contents().matches("tester theseus-shell>").count() >= 2
+    })?;
+    ui.app.write("/ask inspect\r")?;
+    let first = ui.server.request()?;
+    assert!(
+        first["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "shell_history")
+    );
+    let messages = first["messages"].to_string();
+    assert!(
+        messages.contains("<history_id>1</history_id>"),
+        "{messages}"
+    );
+    assert!(messages.contains("<exit_code>1</exit_code>"));
+    ui.server.headers()?;
+    ui.server.delta(tool_delta("printf 'AGENT_%s\\n' OUTPUT"))?;
+    ui.server.finish("tool_calls")?;
+    ui.server.request()?;
+    // Row 2 is the /ask prompt. It must not be exposed, even by exact ID.
+    let calls = [
+        json!({"action":"list"}),
+        json!({"action":"search","query":"printf","failed_only":true}),
+        json!({"action":"read","id":1}),
+        json!({"action":"read","id":2}),
+        json!({"action":"read","id":3}),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, args)| {
+        json!({
+            "index":i,"id":format!("history{i}"),"type":"function",
+            "function":{"name":"shell_history","arguments":args.to_string()}
+        })
+    })
+    .collect::<Vec<_>>();
+    ui.server.headers()?;
+    ui.server
+        .delta(json!({"role":"assistant","tool_calls":calls}))?;
+    ui.server.finish("tool_calls")?;
+    let next = ui.server.request()?;
+    let results = next["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .skip(1)
+        .map(|m| m["content"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 5);
+    assert_eq!(results[0].lines().count(), 3, "{results:?}");
+    assert!(results[0].contains("\tagent\t0\t") && results[0].contains("\tuser\t1\t"));
+    assert!(!results[0].contains("AGENT_OUTPUT"));
+    assert!(results[1].contains("USER_") && !results[1].contains("AGENT_"));
+    assert!(results[2].contains("USER_OUTPUT"));
+    assert!(results[3].contains("No such command"));
+    assert!(results[4].contains("AGENT_OUTPUT"));
+    ui.server.headers()?;
+    ui.server.content("HISTORY_OK")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("HISTORY_OK") && spinner(s).is_none())?;
+    ui.app.write("\x1b[A")?;
+    ui.wait(|s| s.contents().matches("/ask inspect").count() >= 2)?;
+    ui.app.write("\x1b[A")?;
+    ui.wait(|s| s.contents().matches("USER_%s").count() >= 2)?;
+    ui.app.write("\x03")?;
+    ui.app.exit()
+}

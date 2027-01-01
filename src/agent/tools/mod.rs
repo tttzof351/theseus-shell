@@ -15,6 +15,7 @@ mod edit_file;
 mod paths;
 mod read_file;
 mod registry;
+mod shell_history;
 mod web;
 mod write_file;
 

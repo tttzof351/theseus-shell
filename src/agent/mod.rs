@@ -17,6 +17,7 @@ mod test_http;
 mod tools;
 pub(crate) mod worker;
 
+pub use crate::common::shell_history::HistorySettings;
 pub(crate) use compact::CompactOutcome;
 pub use config::{AgentConfig, ConfigInit, McpServerConfig, McpTransport, SkillsSettings};
 pub use core::{Agent, AgentRunContext, ShellCommandContext};

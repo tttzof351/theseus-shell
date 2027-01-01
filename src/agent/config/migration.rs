@@ -44,13 +44,19 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
 struct SectionUpdates {
     legacy_limit: Option<usize>,
     add_show_route: bool,
+    add_shell_history: bool,
+    add_history_settings: bool,
 }
 
 // Only the old provider migration owns the .pre-providers.bak snapshot.
 fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     let (providers, updates) = normalize_providers(text)?;
     let upgraded_providers = matches!(providers, Cow::Owned(_));
-    if updates.legacy_limit.is_none() && !updates.add_show_route {
+    if updates.legacy_limit.is_none()
+        && !updates.add_show_route
+        && !updates.add_shell_history
+        && !updates.add_history_settings
+    {
         return Ok((providers, upgraded_providers));
     }
     let root = jsonc_parser::cst::CstRootNode::parse(&providers, &jsonc_parse_options())
@@ -60,6 +66,13 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
         .ok_or_else(|| invalid("Expected config object"))?;
     if let Some(limit) = updates.legacy_limit {
         migrate_logging_limit(&object, limit)?;
+    }
+    if updates.add_history_settings {
+        object.insert(
+            1,
+            "history_settings",
+            super::config_input(serde_json::json!(crate::agent::HistorySettings::default())),
+        );
     }
     if updates.add_show_route {
         let enabled = super::PromptSettings::default().show_route;
@@ -76,6 +89,17 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
                 .ok_or_else(|| invalid("shell_settings.prompt must be an object"))?;
             prompt.append("show_route", enabled.into());
         }
+    }
+    if updates.add_shell_history {
+        object
+            .object_value("agent_settings")
+            .and_then(|agent| agent.array_value("build_in_tools"))
+            .ok_or_else(|| invalid("Expected build_in_tools array"))?
+            .append("shell_history".into());
+        object
+            .object_value("shell_settings")
+            .ok_or_else(|| invalid("Expected shell_settings object"))?
+            .append("save_command_output", true.into());
     }
     Ok((Cow::Owned(root.to_string()), upgraded_providers))
 }
@@ -136,7 +160,12 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
                 .map_err(|_| invalid("max_resume_traj must be an unsigned integer"))
         })
         .transpose()?;
-    for key in ["agent_settings", "logging_settings", "shell_settings"] {
+    for key in [
+        "agent_settings",
+        "logging_settings",
+        "history_settings",
+        "shell_settings",
+    ] {
         if let Some(section) = root.get_object(key) {
             unique_keys(section, key)?;
         }
@@ -147,7 +176,27 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
     if let Some(prompt) = prompt {
         unique_keys(prompt, "shell_settings.prompt")?;
     }
+    // The new output preference also distinguishes an explicit opt-out from
+    // an old default allowlist. Never re-enable a tool removed after migration.
+    let old_tools = ["read_file", "write_file", "edit_file", "bash"];
+    let add_shell_history = root
+        .get_object("shell_settings")
+        .is_none_or(|s| s.get("save_command_output").is_none())
+        && root
+            .get_object("agent_settings")
+            .and_then(|a| a.get_array("build_in_tools"))
+            .is_some_and(|tools| {
+                tools.elements.len() == old_tools.len()
+                    && old_tools.iter().all(|name| {
+                        tools
+                            .elements
+                            .iter()
+                            .any(|v| v.as_string_lit().is_some_and(|s| s.value == *name))
+                    })
+            });
     let updates = SectionUpdates {
+        add_history_settings: root.get("history_settings").is_none(),
+        add_shell_history,
         legacy_limit,
         add_show_route: prompt.is_none_or(|p| p.get("show_route").is_none()),
     };
@@ -383,6 +432,84 @@ mod tests {
     impl Drop for File {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn history_limits_are_explicit_after_upgrade_and_respect_partial_overrides() {
+        let default = serde_json::json!({
+            "max_entries":10000,"max_shared_entries":1000,
+            "max_output_size_kb":64,"max_total_output_size_mb":50
+        });
+        let mut value: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        assert_eq!(value["history_settings"], default);
+        value.as_object_mut().unwrap().remove("history_settings");
+        let file = File::new(&format!("// keep\n{value}"));
+        let config = load(&file.0).unwrap();
+        assert_eq!(config.history_settings, Default::default());
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        assert!(migrated.starts_with("// keep"));
+        let updated =
+            jsonc_parser::parse_to_serde_value::<Value>(&migrated, &jsonc_parse_options()).unwrap();
+        assert_eq!(updated["history_settings"], default);
+        assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+        assert!(!file.backup().exists());
+        value["history_settings"] =
+            serde_json::json!({"max_shared_entries":0,"max_output_size_kb":128});
+        let config = AgentConfig::from_jsonc(&value.to_string()).unwrap();
+        assert_eq!(
+            config.history_settings,
+            crate::agent::HistorySettings {
+                max_shared_entries: 0,
+                max_output_size_kb: 128,
+                ..Default::default()
+            }
+        );
+        for bad in [
+            r#"{"max_entries":-1}"#,
+            r#"{"max_entries":1,"max_entries":2}"#,
+            r#"{"unknown":1}"#,
+            "[]",
+            r#"{"max_output_size_kb":1.5}"#,
+            "null",
+        ] {
+            let text = LEGACY.replacen('{', &format!("{{\"history_settings\":{bad},"), 1);
+            let file = File::new(&text);
+            assert!(load(&file.0).is_err());
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn shell_history_upgrades_only_the_old_default_once() {
+        let old = LEGACY.replace(
+            r#""build_in_tools": []"#,
+            r#""build_in_tools": ["bash", /* keep */ "read_file", "write_file", "edit_file"]"#,
+        );
+        let file = File::new(&old);
+        let config = load(&file.0).unwrap();
+        assert!(config.shell_history_enabled());
+        let text = fs::read_to_string(&file.0).unwrap();
+        assert!(text.contains("/* keep */"));
+        assert!(text.contains("save_command_output"));
+        assert!(matches!(normalize(&text).unwrap(), Cow::Borrowed(_)));
+        let disabled = text.replace(r#""shell_history""#, "");
+        assert!(
+            !AgentConfig::from_jsonc(&disabled)
+                .unwrap()
+                .shell_history_enabled()
+        );
+        for tools in [r#"[]"#, r#"["bash"]"#, r#"["read_file", "bash"]"#] {
+            let source = LEGACY.replace(
+                r#""build_in_tools": []"#,
+                &format!(r#""build_in_tools": {tools}"#),
+            );
+            assert!(
+                !AgentConfig::from_jsonc(&source)
+                    .unwrap()
+                    .shell_history_enabled()
+            );
         }
     }
 

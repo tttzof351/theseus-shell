@@ -17,6 +17,7 @@ pub(crate) use store::{ConfigUpdate, default_config_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
+    pub history_settings: crate::common::shell_history::HistorySettings,
     pub logging_settings: crate::logging::LoggingSettings,
     pub agent_settings: AgentSettings,
     pub shell_settings: ShellSettings,
@@ -96,6 +97,7 @@ pub struct ImageInputSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSettings {
     pub autosuggestions: bool,
+    pub save_command_output: bool,
     pub prompt: PromptSettings,
     pub completion: CompletionSettings,
     pub shell_highlight: ShellHighlightPalette,
@@ -265,6 +267,13 @@ pub struct ConfigInit {
 }
 
 impl AgentConfig {
+    pub(crate) fn shell_history_enabled(&self) -> bool {
+        self.agent_settings
+            .build_in_tools
+            .iter()
+            .any(|tool| tool == "shell_history")
+    }
+
     pub(crate) fn default_empty() -> Self {
         let mut body = Map::new();
         body.insert("model".to_string(), json!(""));
@@ -282,6 +291,7 @@ impl AgentConfig {
         header.insert("Content-Type".to_string(), "application/json".to_string());
 
         Self {
+            history_settings: Default::default(),
             logging_settings: Default::default(),
             agent_settings: AgentSettings {
                 max_turns: models::DEFAULT_MAX_AGENT_TURNS,
@@ -325,6 +335,7 @@ impl Default for ShellSettings {
     fn default() -> Self {
         Self {
             autosuggestions: true,
+            save_command_output: true,
             prompt: PromptSettings::default(),
             completion: CompletionSettings::default(),
             shell_highlight: default_shell_highlight_palette(),
@@ -504,6 +515,12 @@ mod tests {
         let init = AgentConfig::load_or_create_at(&path).unwrap();
 
         assert!(init.created);
+        assert!(init.config.shell_settings.save_command_output);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""save_command_output": true"#)
+        );
         assert_eq!(
             init.config.llm_request_settings.openrouter.base_url,
             models::DEFAULT_BASE_URL
@@ -609,7 +626,13 @@ mod tests {
         );
         assert_eq!(
             init.config.agent_settings.build_in_tools,
-            ["read_file", "write_file", "edit_file", "bash"]
+            [
+                "read_file",
+                "write_file",
+                "edit_file",
+                "bash",
+                "shell_history"
+            ]
         );
         assert_eq!(
             init.config.agent_settings.image_input,
@@ -1386,6 +1409,7 @@ mod tests {
             env::temp_dir().join(format!("theseus-config-save-{}.jsonc", std::process::id()));
         let _ = fs::remove_file(&path);
         let config = AgentConfig {
+            history_settings: Default::default(),
             logging_settings: crate::logging::LoggingSettings {
                 max_trajectories: 24,
                 ..Default::default()

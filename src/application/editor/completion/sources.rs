@@ -273,8 +273,11 @@ mod tests {
         let visited = dir.0.join("visited");
         fs::create_dir(&cwd).unwrap();
         fs::create_dir(&visited).unwrap();
-        let mut history =
-            crate::application::history::History::open(Some(dir.0.clone()), Some(&cwd));
+        let mut history = crate::application::history::History::open(
+            Some(dir.0.clone()),
+            Some(&cwd),
+            Default::default(),
+        );
         history.visit(&visited);
         let mut registry = Registry::default();
         let mut find = |line: &str, mode, builtin_specs| {

@@ -27,10 +27,10 @@ const MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES: usize = 32 * 1024;
 const SCROLLBACK_BATCH: usize = 8192;
 
 /// Native scrollback already owns published rows. Retain a recent publication
-/// boundary for the renderer, plus the original prefix for the agent reminder.
+/// boundary for the renderer, plus a bounded text capture for the agent.
 #[derive(Default)]
 pub(super) struct ShellCapture {
-    prefix: Vec<u8>,
+    history: common::shell_history::Capture,
     discarded: usize,
     checkpoint: usize,
     style: crate::terminal_renderer::CellStyle,
@@ -43,6 +43,7 @@ impl ShellCapture {
         bytes: &[u8],
         published: Option<usize>,
     ) {
+        self.history.push(bytes);
         transcript.extend_from_slice(bytes);
         let Some(end) = published else { return };
         // Keep one batch of published source for the publication anchor. Only
@@ -53,11 +54,6 @@ impl ShellCapture {
         let cut = std::mem::replace(&mut self.checkpoint, end) - self.discarded;
         if cut == 0 || transcript.len() < MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES + 4 {
             return;
-        }
-        if self.discarded == 0 {
-            // Include lookahead for a UTF-8 character straddling the limit.
-            self.prefix
-                .extend_from_slice(&transcript[..MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES + 4]);
         }
         if transcript[..cut].contains(&0x1b) {
             let primary = primary_screen_output(&String::from_utf8_lossy(&transcript[..cut]));
@@ -81,21 +77,6 @@ impl ShellCapture {
 
     pub(super) fn published_byte(&self, absolute: usize) -> usize {
         absolute.saturating_sub(self.discarded)
-    }
-
-    fn context(&self, text: &str, retained: usize) -> String {
-        if self.discarded == 0 {
-            return common::text::truncate_utf8_to_bytes(
-                text,
-                MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES,
-                common::text::TruncatePosition::End,
-            );
-        }
-        common::text::truncate_utf8_prefix(
-            &String::from_utf8_lossy(&self.prefix),
-            MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES,
-            self.discarded + retained,
-        )
     }
 }
 
@@ -168,6 +149,20 @@ impl Application {
             .as_ref()
             .expect("shell initialized")
             .lock()?;
+        // The last-command reminder has its own independent preview budget.
+        let limit = if self.config.shell_history_enabled()
+            && self.config.shell_settings.save_command_output
+        {
+            self.config
+                .history_settings
+                .output_limit()
+                .max(MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES)
+        } else {
+            MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES
+        };
+        if let Some(lease) = lease.as_mut() {
+            lease.writer.capture.history = common::shell_history::Capture::new(limit);
+        }
         let started = Instant::now();
         let output = match lease.as_mut() {
             Some(lease) => session.run_command_with_terminal(
@@ -178,18 +173,32 @@ impl Application {
             None => session.run_command(command)?,
         };
         let elapsed = started.elapsed();
-        self.history.finish(output.status_code);
+        let recorded = match lease.as_mut() {
+            Some(lease) => std::mem::take(&mut lease.writer.capture.history),
+            None => {
+                let mut capture = common::shell_history::Capture::new(limit);
+                capture.push(&output.transcript);
+                capture
+            }
+        }
+        .finish();
+        let mut changed_dir = false;
         self.last_output_streamed = output.streamed;
         self.last_command_status = output.status_code.unwrap_or(1);
         if let Ok(working_dir) = session.current_working_dir()
             && env::set_current_dir(&working_dir).is_ok()
             && self.working_dir.as_ref() != Some(&working_dir)
         {
+            // A cd belongs to the directory it started in.
+            changed_dir = true;
             self.history.visit(&working_dir);
             self.working_dir = Some(working_dir);
         }
         self.shell_commands = session.commands.clone();
         drop(session);
+        let history_id = self
+            .finish_shell_history(output.status_code, &recorded)
+            .filter(|_| !changed_dir);
         if self.terminal.is_some() {
             self.prompt.last_command = Some((output.status_code, elapsed));
             self.refresh_prompt();
@@ -223,8 +232,10 @@ impl Application {
             })
         });
         self.last_shell_command = Some(ShellCommandContext {
+            history_id,
+            exit_code: output.status_code,
             command: command.to_string(),
-            output: capture.context(&text, output.transcript.len()),
+            output: recorded.preview(MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES),
         });
         Ok(display.map(|display| ShellPresentation { display, published }))
     }
@@ -252,7 +263,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scrollback_keeps_the_original_reminder_and_visible_style() {
+    fn scrollback_keeps_both_ends_for_history_and_visible_style() {
         let mut capture = ShellCapture::default();
         let mut tail = Vec::new();
         let mut source = String::from("\x1b[1m");
@@ -269,14 +280,11 @@ mod tests {
         assert_eq!(&source.as_bytes()[capture.discarded..], tail);
         assert_eq!(capture.published_byte(total), tail.len());
         assert!(capture.style.bold);
-        assert_eq!(
-            capture.context(&String::from_utf8_lossy(&tail), tail.len()),
-            common::text::truncate_utf8_to_bytes(
-                &source,
-                MAX_AGENT_SHELL_CONTEXT_OUTPUT_BYTES,
-                common::text::TruncatePosition::End
-            )
-        );
+        let saved = std::mem::take(&mut capture.history).finish();
+        assert!(saved.text.starts_with("xxx"));
+        assert!(saved.text.ends_with("y\ny\n"));
+        assert!(saved.text.contains("[truncated "));
+        assert!(!saved.text.contains('�'));
         assert!(!capture.decode("\x1b[2Jclear").style().bold);
     }
 

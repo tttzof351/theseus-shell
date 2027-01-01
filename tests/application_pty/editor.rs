@@ -182,3 +182,50 @@ fn startup_migrates_history_and_all_model_catalogs_before_the_first_prompt() -> 
     drop(db);
     app.exit()
 }
+
+#[test]
+fn reset_applies_history_limits_to_saved_and_future_output() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    let path = app.home.join(".theseus/config.jsonc");
+    let db = rusqlite::Connection::open_with_flags(
+        app.home.join(".theseus/persist/persist.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(io::Error::other)?;
+    let output = || {
+        db.query_row(
+            "SELECT output FROM history WHERE shared=1 ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .map_err(io::Error::other)
+    };
+    app.write("printf 'HEAD%3000s%s\\n' '' FIRST_END\r")?;
+    app.wait_until(|bytes| {
+        settled_prompt_is_visible(bytes) && output().is_ok_and(|s| s.contains("FIRST_END"))
+    })?;
+    assert!(output()?.len() > 3000);
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["history_settings"] = serde_json::json!({"max_shared_entries":1,"max_output_size_kb":1});
+    fs::write(path, serde_json::to_vec_pretty(&config)?)?;
+    app.write("/reset\r")?;
+    app.wait_until(|bytes| {
+        screen_text(bytes).contains("Agent context has been reset")
+            && settled_prompt_is_visible(bytes)
+    })?;
+    let saved = output()?;
+    assert!(saved.len() <= 1024 && saved.contains("HEAD") && saved.contains("FIRST_END"));
+    app.write("printf 'HEAD%3000s%s\\n' '' SECOND_END\r")?;
+    app.wait_until(|bytes| {
+        settled_prompt_is_visible(bytes) && output().is_ok_and(|s| s.contains("SECOND_END"))
+    })?;
+    assert!(output()?.len() <= 1024);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM history WHERE shared=1", [], |r| r
+            .get::<_, i64>(0))
+            .map_err(io::Error::other)?,
+        1
+    );
+    drop(db);
+    app.exit()
+}

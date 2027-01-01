@@ -598,6 +598,10 @@ impl Application {
         let changed = old.provider != next.provider
             || active_model(old) != active_model(next)
             || (next.provider == Provider::ChatGpt && old.chatgpt.account != next.chatgpt.account);
+        if self.config.history_settings != config.history_settings {
+            self.history
+                .set_limits(config.history_settings, self.working_dir.as_deref());
+        }
         self.config = config;
         let settings = &self.config.llm_request_settings;
         if let Some((kind, provider, authorization)) = key {

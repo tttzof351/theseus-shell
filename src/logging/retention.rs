@@ -1,12 +1,9 @@
 //! Only closed sessions are eligible. A live tab can exceed a budget, but
 //! cannot evict another live tab or consume the archive's entire allowance.
 use super::{LoggingSettings, storage};
+use crate::common::persist::budget;
 use rusqlite::{OpenFlags, TransactionBehavior, params};
 use std::{io, path::Path};
-
-fn budget(amount: usize, unit: usize) -> i64 {
-    i64::try_from(amount.saturating_mul(unit)).unwrap_or(i64::MAX)
-}
 
 pub(super) fn run(dir: &Path, limits: LoggingSettings) -> rusqlite::Result<()> {
     let mut db = storage::connect(dir, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
