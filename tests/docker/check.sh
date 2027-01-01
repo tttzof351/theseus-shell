@@ -36,10 +36,11 @@ cache=theseus-tests-$arch_tag-${image_id:7:12}
 echo "Docker cache volume: $cache"
 
 # Extract a fresh snapshot with current mtimes, including files restored by Git.
+# Use Docker init to reap orphaned descendants in process-group cancellation tests.
 # Serialize users of the same target directory across all Cargo and xterm steps.
 mkdir -p target/xterm
 COPYFILE_DISABLE=1 tar --no-xattrs --exclude=tests/xterm/node_modules -cf - Cargo.toml Cargo.lock completions src tests |
-    docker run --rm -i --pull=never --platform "$platform" \
+    docker run --rm --init -i --pull=never --platform "$platform" \
         --mount "type=volume,source=$cache,target=/cache" \
         --mount "type=bind,source=$PWD/target/xterm,target=/work/theseus-shell/target/xterm" \
         -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target -e npm_config_cache=/cache/npm \

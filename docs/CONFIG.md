@@ -132,7 +132,7 @@ return exit code 2 with a diagnostic on stderr.
 
 ## Shell context
 
-In an interactive session, each agent `bash` call runs in a fresh subshell of
+In an interactive session, each foreground `bash` call runs in a fresh subshell of
 your current shell. It inherits the working directory, variables, functions,
 aliases and active virtual environment. Standard input comes from `/dev/null`.
 The agent can change files, but its `cd`, `export` and `exit` affect only that
@@ -171,6 +171,51 @@ also disables local parallel execution.
 Each shell command has its own output limit, log and exit status. Results go
 back to the model in request order. Ctrl+C cancels the group and skips pending
 calls. Changes already made to files persist.
+
+## Background services
+
+Ask the agent to start a service in the background, for example
+`Start the dev server in the background and check its health endpoint.`
+The agent can use these arguments for the `bash` tool.
+
+```json
+{
+  "command": "python3 -u -m http.server 8000 --bind 127.0.0.1",
+  "background": true,
+  "wait_seconds": 2
+}
+```
+
+By default `background` is false. A background call returns the PID, status,
+log path and initial stdout and stderr after `wait_seconds` (0–30, default 2)
+or sooner if the command exits. A running PID does not guarantee readiness.
+Check the port or health endpoint separately. The agent can use `read_file`
+or `tail` on the log. Later output stays out of the terminal.
+
+| Command | Effect in this Theseus instance |
+| --- | --- |
+| `/ps` | Show only running jobs with their PID, elapsed time, command and log path. |
+| `/stop 12345` | Request shutdown of the job with PID 12345. |
+| `/stop` | Request shutdown of all background jobs. |
+
+These commands also work while the agent is busy. Ctrl+C during the initial
+wait stops that launch. After the tool returns, the job survives cancellation
+of later work. On shutdown Theseus sends SIGTERM to the process group and
+forces termination with SIGKILL if needed after 500 ms. Normal exit stops
+remaining jobs, including at the end of a `-p` invocation.
+
+Use the service's foreground mode without `&` or daemonization. Background
+jobs run in a separate shell with the current directory, exported variables
+and closed input. Shell-local functions, aliases and unexported variables
+are unavailable. Background launches are scheduled individually even with
+`independent: true`. A program that leaves its process group can escape cleanup.
+
+Each job has a private temporary directory. The combined log rotates at
+1 MiB and keeps one previous file (`output.log.1`). Theseus keeps up to eight
+jobs per instance, at most 16 MiB of log data. A new job replaces the oldest
+completed entry and its files. If all eight are running, stop one first.
+Normal exit removes the temporary files. Completed commands follow the
+usual [shell history limits](#agent-access-to-shell-history).
 
 ## Tool output
 

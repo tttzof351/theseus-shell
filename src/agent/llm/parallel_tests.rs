@@ -283,3 +283,90 @@ fn parallel_opt_in_does_not_cross_an_unmarked_command() {
     });
     assert_eq!(blocks.count(), 5);
 }
+
+#[test]
+fn background_bash_releases_the_shell_and_exposes_live_log_to_next_tool() {
+    for interactive in [false, true] {
+        let dir = JobDirectory::new().unwrap();
+        let (url, mock) = server(3, |turn, stream, req| {
+            stream.write_all(SSE_HEADERS).unwrap();
+            let messages = req["messages"].as_array().unwrap();
+            let last = messages.last().unwrap();
+            let (name, args) = match turn {
+                0 => {
+                    let bash = req["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|t| t["function"]["name"] == "bash")
+                        .unwrap();
+                    let props = &bash["function"]["parameters"]["properties"];
+                    assert_eq!(props["background"]["default"], false);
+                    assert_eq!(props["wait_seconds"]["default"], 2);
+                    (
+                        "bash",
+                        json!({
+                            "background": true, "wait_seconds": 1, "independent": true,
+                            "command": "echo READY_$BG_VAR; echo DIAG >&2; while [ ! -f release ]; do sleep 0.02; done; echo LATE; exec sleep 30"
+                        }),
+                    )
+                }
+                1 => {
+                    assert_eq!(last["tool_call_id"], "job_0");
+                    let result = last["content"].as_str().unwrap();
+                    assert!(
+                        result.starts_with("Background PID ") && result.contains("(running)"),
+                        "{result}"
+                    );
+                    assert!(
+                        result.contains("READY_fixture\nDIAG\n") && !result.contains("LATE"),
+                        "{result}"
+                    );
+                    let path = result
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Command output log: "))
+                        .unwrap();
+                    (
+                        "bash",
+                        json!({
+                            "command": format!("touch release; i=0; while ! grep -q LATE '{path}' && [ $i -lt 60 ]; do sleep 0.02; i=$((i+1)); done; tail -1 '{path}'")
+                        }),
+                    )
+                }
+                _ => {
+                    assert_eq!(last["tool_call_id"], "job_1");
+                    let result = last["content"].as_str().unwrap();
+                    assert!(result.ends_with("Output:\nLATE\n"), "{result}");
+                    stream
+                        .write_all(delta("SERVER_CHECKED").as_bytes())
+                        .unwrap();
+                    stream.write_all(done().as_bytes()).unwrap();
+                    return;
+                }
+            };
+            let call = json!({"index":0,"id":format!("job_{turn}"),"type":"function","function":{"name":name,"arguments":args.to_string()}});
+            let frame =
+                json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[call]}}]});
+            write!(stream, "data: {frame}\n\n").unwrap();
+            stream.write_all(b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n").unwrap();
+        });
+        let (mut agent, mut context) = setup(url, &dir, interactive);
+        if let Some(session) = &context.shell_session {
+            session
+                .lock()
+                .unwrap()
+                .run_command("export BG_VAR=fixture")
+                .unwrap();
+        } else {
+            context.env_vars.push(("BG_VAR".into(), "fixture".into()));
+        }
+        let (sink, _events) = EventSink::channel(context.cancellation.clone());
+        context.output = Some(sink);
+        let jobs = context.background.clone();
+        let answer = agent.run_with_context("start and check", context);
+        assert_eq!(answer.as_deref().unwrap(), "SERVER_CHECKED\n");
+        mock.join().unwrap();
+
+        assert_eq!(jobs.request_stop(None).len(), 1);
+    }
+}

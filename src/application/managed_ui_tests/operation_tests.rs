@@ -515,3 +515,23 @@ fn chatgpt_remote_login_masks_paste_retries_and_cancels_without_history() {
         assert!(!text.contains("code_challenge="));
     }
 }
+
+#[test]
+fn background_controls_keep_active_operation_and_reject_invalid_stop_targets() {
+    let mut ui = UiPty::start();
+    ui.write("/ps\r");
+    ui.wait(|s| s.contents().contains("No running background jobs."));
+    for arg in ["-1", "0", "12 13", "all", "4294967296"] {
+        ui.write(&format!("/stop {arg}\r"));
+    }
+    ui.wait(|s| s.contents().matches("Usage: /stop [PID]").count() == 5);
+    ui.write("/stop\r");
+    ui.wait(|s| {
+        s.contents()
+            .contains("No matching running background jobs.")
+    });
+    ui.command("next", "markdown");
+    ui.command("append", "STILL_WORKING");
+    ui.wait(|s| s.contents().contains("STILL_WORKING"));
+    ui.command("finish", "");
+}

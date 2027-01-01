@@ -6,12 +6,44 @@ use super::{
     interaction::interaction_needs_input,
 };
 use crate::{
+    agent::background::RunningJob,
     commands::{SlashCommand, parse_slash_command},
     input,
     shell::command_routing::CommandRoute,
 };
 use serde_json::json;
 use std::io;
+
+fn format_running_jobs(jobs: &[RunningJob]) -> String {
+    use std::fmt::Write;
+    if jobs.is_empty() {
+        return "No running background jobs.\n".into();
+    }
+    let width = jobs
+        .iter()
+        .map(|j| j.pid.to_string().len())
+        .max()
+        .unwrap()
+        .max(3);
+    let mut text = input::colorize_tag("bold", &format!("{:width$}  ELAPSED  COMMAND", "PID"));
+    text.push('\n');
+    for job in jobs {
+        let seconds = job.elapsed.as_secs();
+        let elapsed = match seconds {
+            0..60 => format!("{seconds}s"),
+            60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+            3600..86400 => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
+            86400..8640000 => format!("{}d {:02}h", seconds / 86400, seconds / 3600 % 24),
+            _ => format!("{}d", seconds / 86400),
+        };
+        let pid = input::colorize_tag("cyan", &format!("{:width$}", job.pid));
+        let command = job.command.replace(char::is_control, " ");
+        let _ = writeln!(text, "{pid}  {elapsed:7}  {command}");
+        let log = format!("{:width$}  {:7}  {}", "", "log", job.log.display());
+        let _ = writeln!(text, "{}", input::colorize_tag("bright-black", &log));
+    }
+    text
+}
 
 impl Application {
     pub(super) fn execute_submission(&mut self, submission: EditorSubmission) -> io::Result<()> {
@@ -97,6 +129,34 @@ impl Application {
         }
     }
 
+    pub(super) fn background_command(&mut self, input: &str) {
+        if input == "/ps" {
+            self.append_text(&format_running_jobs(&self.background.running()));
+            return;
+        }
+        let arg = input
+            .strip_prefix("/stop")
+            .expect("parsed stop command")
+            .trim();
+        let pid = if arg.is_empty() {
+            None
+        } else if arg.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(id @ 1..) = arg.parse::<u32>()
+        {
+            Some(id)
+        } else {
+            self.append_text("Usage: /stop [PID]\n");
+            return;
+        };
+        let stopped = self.background.request_stop(pid);
+        if stopped.is_empty() {
+            self.append_text("No matching running background jobs.\n");
+        }
+        for id in stopped {
+            self.append_text(&format!("Stopping background PID {id}\n"));
+        }
+    }
+
     fn execute_command_inner(&mut self, input: &str) -> io::Result<()> {
         self.last_output_streamed = false;
         self.last_command_status = 0;
@@ -112,6 +172,7 @@ impl Application {
                 self.last_shell_command = None;
                 self.append_text(&self.render_info());
             }
+            Some(SlashCommand::Ps | SlashCommand::Stop) => self.background_command(trimmed),
             Some(SlashCommand::Status) => {
                 self.last_shell_command = None;
                 self.append_markdown(&self.agent.status_text());
@@ -222,5 +283,32 @@ impl Application {
             self.return_to_command_editor();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::ansi::ansi_render_lines;
+    use std::time::Duration;
+
+    #[test]
+    fn ps_aligns_commands_and_log_paths_for_different_pids_and_durations() {
+        let jobs =
+            [(7, 48), (87366, 62), (123, 3900), (55, 90000)].map(|(pid, seconds)| RunningJob {
+                pid,
+                elapsed: Duration::from_secs(seconds),
+                command: "run ./проект\n--debug".into(),
+                log: format!("/tmp/{pid}/output.log").into(),
+            });
+        let lines = ansi_render_lines(&format_running_jobs(&jobs));
+        assert_eq!(lines[0].text, "PID    ELAPSED  COMMAND");
+        for (index, elapsed) in ["48s", "1m 02s", "1h 05m", "1d 01h"].iter().enumerate() {
+            let command = &lines[1 + index * 2].text;
+            let log = &lines[2 + index * 2].text;
+            assert!(command.contains(elapsed));
+            assert_eq!(&command[16..], "run ./проект --debug");
+            assert_eq!(&log[16..], jobs[index].log.to_str().unwrap());
+        }
     }
 }

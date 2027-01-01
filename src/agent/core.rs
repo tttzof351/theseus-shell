@@ -63,6 +63,7 @@ pub struct AgentRunContext {
     pub shell: PathBuf,
     #[cfg(unix)]
     pub(crate) shell_session: Option<crate::shell::pty::SharedShell>,
+    pub(crate) background: super::background::Jobs,
     pub shell_prompt: String,
     pub shell_highlight: ShellHighlightPalette,
     pub env_vars: Vec<(String, String)>,
@@ -405,6 +406,7 @@ impl Default for AgentRunContext {
             shell: default_shell(),
             #[cfg(unix)]
             shell_session: None,
+            background: Default::default(),
             shell_prompt: String::new(),
             shell_highlight: default_shell_highlight_palette(),
             env_vars: Vec::new(),

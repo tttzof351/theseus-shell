@@ -15,6 +15,7 @@ impl Application {
             shell: self.shell_path.clone(),
             #[cfg(unix)]
             shell_session: self.shell_session.clone(),
+            background: self.background.clone(),
             shell_prompt: self.prompt.ansi(),
             shell_highlight: self.config.shell_settings.shell_highlight.clone(),
             env_vars: self.shell_env.clone(),

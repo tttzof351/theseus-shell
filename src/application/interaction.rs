@@ -109,6 +109,24 @@ impl Application {
                     && let Interaction::Editor(editor) = &mut self.interaction
                     && (!editor.history_is_browsing() || key.code != KeyCode::Enter)
                 {
+                    // These controls do not start a second agent operation or
+                    // replace the pending command log for the current one.
+                    if key.code == KeyCode::Enter && editor.mode == EditorMode::Command {
+                        use crate::commands::{SlashCommand, parse_slash_command};
+                        let text = editor.buffer.text();
+                        if matches!(
+                            parse_slash_command(&text),
+                            Some(SlashCommand::Ps | SlashCommand::Stop)
+                        ) {
+                            self.commit_submission(&EditorSubmission {
+                                kind: EditorMode::Command,
+                                text: text.clone(),
+                            });
+                            self.background_command(text.trim());
+                            self.return_to_command_editor();
+                            return Ok(true);
+                        }
+                    }
                     if matches!(editor.mode, EditorMode::Ask | EditorMode::Shell)
                         && key.code == KeyCode::Enter
                     {

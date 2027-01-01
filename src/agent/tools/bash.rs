@@ -41,6 +41,14 @@ impl AgentTool for BashTool {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "description": "Command to execute with the system shell." },
+                        "background": {
+                            "type": "boolean", "default": false,
+                            "description": "For long-running services, start a separate process in the current directory with exported environment only. Run in the foreground without & or daemonizing. Returns PID, rotating log path and initial output. Running does not imply ready. Jobs stop when Theseus exits."
+                        },
+                        "wait_seconds": {
+                            "type": "integer", "minimum": 0, "maximum": 30, "default": 2,
+                            "description": "Only for background jobs. Seconds of initial output to collect before returning. Use read_file or tail on the log for later output."
+                        },
                         "independent": {
                             "type": "boolean", "default": false,
                             "description": "Set true on each independent bash call to run them together. Only do this if order does not matter and there are no conflicting changes or dependencies. Omit when unsure."
@@ -55,6 +63,23 @@ impl AgentTool for BashTool {
 
     fn execute(&self, arguments: &Value, context: &AgentRunContext) -> io::Result<ToolOutput> {
         let command = string_arg(arguments, "command")?;
+        let background = match arguments.get("background") {
+            None => false,
+            Some(Value::Bool(enabled)) => *enabled,
+            _ => return Err(io::Error::other("background must be a boolean")),
+        };
+        let wait = super::args::optional_usize_arg(arguments, "wait_seconds")?;
+        if wait.is_some() && !background {
+            return Err(io::Error::other("wait_seconds requires background: true"));
+        }
+        if background {
+            let seconds = wait.unwrap_or(2);
+            if seconds > 30 {
+                return Err(io::Error::other("wait_seconds must be between 0 and 30"));
+            }
+            show_command(command, context)?;
+            return run_background(command, context, Duration::from_secs(seconds as u64));
+        }
         show_command(command, context)?;
         run_agent_shell_command(command, context).map(BashCommandOutput::into_tool_output)
     }
@@ -93,7 +118,7 @@ fn format_bash_command_preview(command: &str, context: &AgentRunContext) -> Stri
 
 fn bash_description(availability: SearchToolAvailability) -> String {
     let mut description =
-        "Run a shell command and return stdout, stderr, and exit status. Each call starts with fresh shell state inherited from the session. Combine dependent commands in one call. Filesystem changes persist.".to_string();
+        "Run a shell command. By default wait for exit and return stdout, stderr and exit status. Foreground calls inherit the session shell state. Combine dependent commands in one call. Filesystem changes persist.".to_string();
 
     match (availability.rg, availability.jq) {
         (true, true) => description.push_str(
@@ -306,32 +331,127 @@ type EventOutput = (
     crate::common::events::BlockId,
 );
 
+fn shell_command(command: &str, context: &AgentRunContext) -> Command {
+    let mut cmd = Command::new(&context.shell);
+    cmd.args(shell_command_args(command)).stdin(Stdio::null());
+    for (key, value) in &context.env_vars {
+        cmd.env(key, value);
+    }
+    if let Some(working_dir) = &context.working_dir {
+        cmd.current_dir(working_dir);
+    }
+    cmd
+}
+
+fn tool_environment(cmd: &mut Command) {
+    cmd.env("TERM", "dumb")
+        .env("PAGER", "cat")
+        .env("GIT_PAGER", "cat")
+        .env("LESS", "FRX");
+}
+
+fn run_background(
+    command: &str,
+    context: &AgentRunContext,
+    wait: Duration,
+) -> io::Result<ToolOutput> {
+    use crate::common::{
+        events::BlockKind,
+        text::{TruncatePosition, truncate_utf8_to_bytes},
+    };
+    let mut cmd = shell_command(command, context);
+    if let Some(session) = &context.shell_session {
+        // Use a private pipe so credentials never enter the transcript or logs.
+        use std::os::unix::ffi::OsStrExt;
+        let mut env = Vec::new();
+        let code = session.lock()?.run_subshell(
+            "command -p env -0",
+            &context.cancellation,
+            |stream, bytes| {
+                if stream == 0 {
+                    env.extend_from_slice(bytes);
+                }
+                Ok(())
+            },
+        )?;
+        if code != 0 || !env.ends_with(&[0]) {
+            return Err(io::Error::other("could not read the shell environment"));
+        }
+        cmd.env_clear();
+        for entry in env.split(|&b| b == 0) {
+            if let Some(i) = entry.iter().position(|&b| b == b'=') {
+                cmd.env(
+                    std::ffi::OsStr::from_bytes(&entry[..i]),
+                    std::ffi::OsStr::from_bytes(&entry[i + 1..]),
+                );
+            }
+        }
+    }
+    tool_environment(&mut cmd);
+    let started =
+        context
+            .background
+            .launch(cmd, command, wait, context, MAX_TOOL_PREVIEW_BYTES + 1)?;
+    let header = format!(
+        "Background PID {} ({})\nCommand output log: {}\n",
+        started.pid,
+        started.status,
+        started.path.display()
+    );
+    let publish = |kind, text: &str| {
+        if let Some(output) = &context.output {
+            output.message(kind, text)
+        } else {
+            terminal_output::with_stdout(|stdout| {
+                stdout.write_all(text.as_bytes())?;
+                stdout.flush()
+            })
+        }
+    };
+    let bytes = &started.output;
+    let mut lines = context.tool_output_lines;
+    let preview = super::preview_prefix(
+        &bytes[..bytes.len().min(MAX_TOOL_PREVIEW_BYTES)],
+        &mut lines,
+    );
+    let displayed = (|| {
+        publish(BlockKind::ToolPreview, &header)?;
+        if !preview.is_empty() {
+            let mut text = String::from_utf8_lossy(preview).into_owned();
+            if preview.len() < bytes.len() {
+                text.push_str("…\n");
+            }
+            publish(BlockKind::ToolOutput, &text)?;
+        }
+        if context.cancellation.cancel_if_interrupted() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    })();
+    if let Err(err) = displayed {
+        context.background.stop(started.pid);
+        return Err(err);
+    }
+    let mut text = truncate_utf8_to_bytes(
+        &String::from_utf8_lossy(bytes),
+        context.max_tool_bash_bytes.min(MAX_TOOL_PREVIEW_BYTES),
+        TruncatePosition::End,
+    );
+    if bytes.len() > MAX_TOOL_PREVIEW_BYTES {
+        text.push_str("\n[initial output capped at 256 KiB]");
+    }
+    Ok(ToolOutput::text(format!("{header}Initial output:\n{text}")))
+}
+
 fn run_standalone(
     command: &str,
     context: &AgentRunContext,
     log_file: &Arc<Mutex<BashStreamLog>>,
     event_output: &Option<EventOutput>,
 ) -> io::Result<Option<i32>> {
-    let mut child_command = Command::new(&context.shell);
-    child_command
-        .args(shell_command_args(command))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    for (key, value) in &context.env_vars {
-        child_command.env(key, value);
-    }
-
-    child_command
-        .env("TERM", "dumb")
-        .env("PAGER", "cat")
-        .env("GIT_PAGER", "cat")
-        .env("LESS", "FRX");
-
-    if let Some(working_dir) = &context.working_dir {
-        child_command.current_dir(working_dir);
-    }
+    let mut child_command = shell_command(command, context);
+    child_command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    tool_environment(&mut child_command);
 
     #[cfg(unix)]
     {
@@ -872,6 +992,56 @@ mod tests {
                 "euclid theseus-shell> echo one\n{DEFAULT_SHELL_PROMPT_CONTINUATION_PREFIX}echo two\n"
             )
         );
+    }
+
+    #[test]
+    fn background_rejects_invalid_options_before_spawning() {
+        let c = test_context();
+        for mut args in [
+            json!({"background":"true"}),
+            json!({"background":true,"wait_seconds":-1}),
+            json!({"background":true,"wait_seconds":31}),
+            json!({"background":true,"wait_seconds":1.5}),
+            json!({"wait_seconds":0}),
+        ] {
+            args["command"] = json!("true");
+            assert!(BashTool.execute(&args, &c).is_err(), "{args}");
+        }
+        assert!(c.background.running().is_empty());
+    }
+
+    #[test]
+    fn background_visible_output_limit_does_not_hide_metadata_or_truncate_model_result() {
+        use crate::common::events::{EventSink, OutputEvent};
+        for limit in [0, 1] {
+            let mut c = test_context();
+            let (sink, events) = EventSink::channel(c.cancellation.clone());
+            c.output = Some(sink);
+            c.tool_output_lines = Some(limit);
+            let result = BashTool
+                .execute(
+                    &json!({
+                        "command":"echo FIRST_$$; echo SECOND_$$ >&2", "background":true
+                    }),
+                    &c,
+                )
+                .unwrap();
+            let pid = result.text.split_whitespace().nth(2).unwrap();
+            let visible = events
+                .try_iter()
+                .filter_map(|event| match event.event {
+                    OutputEvent::BytesAppended { bytes, .. } => {
+                        Some(String::from_utf8(bytes).unwrap())
+                    }
+                    _ => None,
+                })
+                .collect::<String>();
+            assert!(visible.contains(&format!("Background PID {pid} (exited 0)")));
+            assert!(visible.contains("Command output log:"));
+            assert_eq!(visible.contains(&format!("FIRST_{pid}")), limit == 1);
+            assert!(!visible.contains(&format!("SECOND_{pid}")));
+            assert!(result.text.contains(&format!("FIRST_{pid}\nSECOND_{pid}")));
+        }
     }
 
     fn test_context() -> AgentRunContext {

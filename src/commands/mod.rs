@@ -13,6 +13,8 @@ pub enum SlashCommand {
     Resume,
     Shell,
     Status,
+    Ps,
+    Stop,
     Skills,
 }
 
@@ -41,6 +43,18 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         command: SlashCommand::History,
         name: "/history",
         description: "browse history and output (Ctrl+R)",
+        allows_trailing_input: true,
+    },
+    SlashCommandSpec {
+        command: SlashCommand::Ps,
+        name: "/ps",
+        description: "list running background jobs and logs",
+        allows_trailing_input: false,
+    },
+    SlashCommandSpec {
+        command: SlashCommand::Stop,
+        name: "/stop",
+        description: "stop all background jobs or /stop PID",
         allows_trailing_input: true,
     },
     SlashCommandSpec {

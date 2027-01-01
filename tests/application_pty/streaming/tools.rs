@@ -711,3 +711,68 @@ fn parallel_bash_ctrl_c_stops_the_group_and_preserves_next_prompt() -> io::Resul
     ui.wait(|s| s.contents().contains("AFTER_CANCEL_OK") && spinner(s).is_none())?;
     ui.app.exit()
 }
+
+#[test]
+fn background_job_can_be_listed_and_stopped_while_agent_is_busy() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    ui.app.write("/ask start service\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    let mut call = tool_delta("");
+    call["tool_calls"][0]["function"]["arguments"] = json!(
+        json!({
+            "command":"exec sleep 30", "background":true, "wait_seconds":0
+        })
+        .to_string()
+    );
+    ui.server.delta(call)?;
+    ui.server.finish("tool_calls")?;
+    let next = ui.server.request()?;
+    let result = next["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    let pid = result
+        .strip_prefix("Background PID ")
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse::<i32>()
+        .unwrap();
+    let path = result
+        .lines()
+        .find_map(|line| line.strip_prefix("Command output log: "))
+        .unwrap();
+    assert!(Path::new(path).is_file());
+    ui.server.headers()?;
+    ui.app.write("/ps\r")?;
+    ui.wait(|s| {
+        s.contents().contains("ELAPSED  COMMAND")
+            && s.rows(0, s.size().1)
+                .any(|line| line.starts_with(&format!("{pid}  ")) && line.contains("exec sleep 30"))
+    })?;
+    ui.app.write("/stop -1\r")?;
+    ui.wait(|s| s.contents().contains("Usage: /stop [PID]"))?;
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    ui.app.write(&format!("/stop {pid}\r"))?;
+    ui.wait(|s| {
+        s.contents()
+            .contains(&format!("Stopping background PID {pid}"))
+    })?;
+    let start = Instant::now();
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        thread::sleep(Duration::from_millis(10));
+    }
+    ui.server.content("JOB_FINISHED")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("JOB_FINISHED") && spinner(s).is_none())?;
+    ui.app.write("/stop\r")?;
+    ui.wait(|s| {
+        s.contents()
+            .contains("No matching running background jobs.")
+    })?;
+    ui.app.exit()?;
+    assert!(!Path::new(path).exists());
+    Ok(())
+}

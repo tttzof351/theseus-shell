@@ -18,7 +18,11 @@ fn independent_bash(call: &ToolCall) -> Option<serde_json::Value> {
         return None;
     }
     let args = args::parse_arguments(&call.function.arguments).ok()?;
-    (args["independent"] == true && args["command"].is_string()).then_some(args)
+    (args["independent"] == true
+        && args["command"].is_string()
+        && args.get("background").is_none_or(|v| v == false)
+        && args.get("wait_seconds").is_none())
+    .then_some(args)
 }
 
 pub(super) fn parallel_map<T: Sync, R: Send>(
@@ -124,6 +128,8 @@ mod tests {
             r#"{"command":"true","independent":false}"#,
             r#"{"command":"true","independent":"true"}"#,
             r#"{"independent":true}"#,
+            r#"{"command":"true","independent":true,"background":true}"#,
+            r#"{"command":"true","independent":true,"wait_seconds":0}"#,
             "{",
         ] {
             assert!(independent_bash(&call("bash", args)).is_none());
