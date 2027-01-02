@@ -828,12 +828,10 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         ));
     }
 
-    let mut omitted = Vec::new();
-    let mut read = |kind: Provider| {
+    let read = |kind: Provider| {
         let name = kind.section();
         if !settings.contains_key(name) {
-            omitted.push(kind);
-            return Ok(kind.defaults());
+            return Ok(None);
         }
         let section = read_object_ref(settings, name)?;
         match kind {
@@ -846,6 +844,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
             }
             Provider::LiteLlm => read_key_provider(super::KeyProvider::LiteLlm, section, provider),
         }
+        .map(Some)
     };
     Ok(LlmRequestSettings {
         provider,
@@ -855,7 +854,6 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         zai: read(Provider::Zai)?,
         fireworks: read(Provider::Fireworks)?,
         litellm: read(Provider::LiteLlm)?,
-        omitted,
     })
 }
 

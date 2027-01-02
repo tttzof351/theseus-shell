@@ -592,6 +592,8 @@ mod tests {
         config
             .llm_request_settings
             .openrouter
+            .as_mut()
+            .unwrap()
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
         let mut agent = Agent::new(config);

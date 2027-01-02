@@ -148,7 +148,7 @@ mod tests {
         });
         let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
         assert_eq!(
-            config.llm_request_settings.litellm.base_url,
+            config.llm_request_settings.active().base_url,
             "https://gateway.test/proxy/v1"
         );
         assert!(!format!("{config:?}").contains("secret"));
@@ -271,9 +271,9 @@ mod tests {
         assert!(!agent.status_text().contains("fw_secret"));
         root["llm_request_settings"]["fireworks"] = json!({"api_key":"fpk_secret"});
         let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
-        assert_eq!(config.llm_request_settings.fireworks.model(), None);
+        assert_eq!(config.llm_request_settings.active().model(), None);
         assert_eq!(
-            config.llm_request_settings.fireworks.models_url,
+            config.llm_request_settings.active().models_url,
             KeyProvider::Fireworks.models_url()
         );
     }

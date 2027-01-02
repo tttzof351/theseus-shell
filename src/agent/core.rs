@@ -499,6 +499,8 @@ mod tests {
             config
                 .llm_request_settings
                 .chatgpt
+                .as_mut()
+                .unwrap()
                 .body
                 .insert("model".into(), "fixture".into());
             let mut agent = Agent::new(config);
@@ -711,6 +713,8 @@ mod tests {
         config
             .llm_request_settings
             .openrouter
+            .as_mut()
+            .unwrap()
             .header
             .insert("Authorization".to_string(), "Bearer ".to_string());
         let mut agent = Agent::new(config);
@@ -723,14 +727,11 @@ mod tests {
     #[test]
     fn stores_initial_context_on_agent() {
         let mut config = AgentConfig::default_empty();
-        config
-            .llm_request_settings
-            .openrouter
+        let openrouter = config.llm_request_settings.openrouter.as_mut().unwrap();
+        openrouter
             .body
             .insert("model".into(), serde_json::json!("fixture/model"));
-        config
-            .llm_request_settings
-            .openrouter
+        openrouter
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
         let agent = Agent::new(config);

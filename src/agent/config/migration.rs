@@ -1,6 +1,6 @@
 //! Upgrade config sections without reserializing credentials, opaque request
 //! bodies, or unrelated sections of the file.
-use super::{AgentConfig, ConfigUpdate, jsonc_parse_options, models, palette::Palette};
+use super::{AgentConfig, ConfigUpdate, Provider, jsonc_parse_options, models, palette::Palette};
 use jsonc_parser::{CollectOptions, ast::Object, common::Ranged, parse_to_ast, tokens::Token};
 use std::{
     borrow::Cow,
@@ -34,15 +34,12 @@ const ROUTER: &[&str] = &[
     "body",
     "header",
 ];
-const PROVIDERS: &[&str] = &[
-    "openrouter",
-    "custom",
-    "chatgpt",
-    "zai",
-    "fireworks",
-    "litellm",
+const TEMPLATE_PROVIDERS: &[Provider] = &[
+    Provider::ChatGpt,
+    Provider::Zai,
+    Provider::Fireworks,
+    Provider::LiteLlm,
 ];
-const TEMPLATE_PROVIDERS: &[&str] = &["chatgpt", "zai", "fireworks", "litellm"];
 const PLAN: &[&str] = &["chatgpt_account", "chatgpt_model"];
 
 pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
@@ -271,7 +268,8 @@ fn remove_legacy_fields(text: &mut String) -> io::Result<()> {
         .ok_or_else(|| invalid("Expected llm_request_settings"))?;
     let tokens = parsed.tokens.as_ref().expect("token collection enabled");
     let mut edits = Vec::new();
-    for &name in TEMPLATE_PROVIDERS {
+    for &provider in TEMPLATE_PROVIDERS {
+        let name = provider.section();
         let Some(section) = settings.get_object(name) else {
             continue;
         };
@@ -330,13 +328,8 @@ fn migrate_templates(object: &jsonc_parser::cst::CstObject) -> io::Result<()> {
     let settings = object
         .object_value("llm_request_settings")
         .ok_or_else(|| invalid("Expected llm_request_settings"))?;
-    let defaults = AgentConfig::default_empty().llm_request_settings;
-    for (name, template) in [
-        ("chatgpt", defaults.chatgpt),
-        ("zai", defaults.zai),
-        ("fireworks", defaults.fireworks),
-        ("litellm", defaults.litellm),
-    ] {
+    for &provider in TEMPLATE_PROVIDERS {
+        let name = provider.section();
         let Some(section) = settings.object_value(name) else {
             continue;
         };
@@ -389,6 +382,7 @@ fn migrate_templates(object: &jsonc_parser::cst::CstObject) -> io::Result<()> {
             };
             header.append("Authorization", auth.into());
         }
+        let template = provider.defaults();
         for (key, value) in template.body {
             if body.get(&key).is_none() {
                 body.append(&key, super::config_input(value));
@@ -481,7 +475,8 @@ fn migrate_image_input(object: &jsonc_parser::cst::CstObject) -> io::Result<()> 
     } else {
         false
     };
-    for &name in PROVIDERS {
+    for provider in Provider::ALL {
+        let name = provider.section();
         if let Some(section) = settings.object_value(name)
             && section.get("image_input").is_none()
         {
@@ -690,7 +685,11 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
         .iter()
         .chain(PLAN)
         .any(|key| settings.get(key).is_some());
-    if flat && PROVIDERS.iter().any(|key| settings.get(key).is_some()) {
+    if flat
+        && Provider::ALL
+            .iter()
+            .any(|provider| settings.get(provider.section()).is_some())
+    {
         return Err(invalid(
             "Mixed flat and nested provider fields in llm_request_settings. Resolve the conflict before starting Theseus.",
         ));
@@ -711,19 +710,22 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
             .is_some_and(|url| url.value != models::DEFAULT_BASE_URL);
     let updates = SectionUpdates {
         migrate_templates: flat
-            || TEMPLATE_PROVIDERS.iter().any(|key| {
-                settings.get_object(key).is_some_and(|section| {
-                    section.get("model").is_some()
-                        || section.get("api_key").is_some()
-                        || section.get("header").is_none()
-                        || section.get_object("body").is_none_or(|body| {
-                            body.get("model").is_none() || body.get("stream").is_none()
-                        })
-                })
+            || TEMPLATE_PROVIDERS.iter().any(|provider| {
+                settings
+                    .get_object(provider.section())
+                    .is_some_and(|section| {
+                        section.get("model").is_some()
+                            || section.get("api_key").is_some()
+                            || section.get("header").is_none()
+                            || section.get_object("body").is_none_or(|body| {
+                                body.get("model").is_none() || body.get("stream").is_none()
+                            })
+                    })
             }),
         migrate_image_input: flat
             || image_input.is_some_and(|s| s.get("enable").is_some())
-            || PROVIDERS.iter().any(|key| {
+            || Provider::ALL.iter().any(|provider| {
+                let key = provider.section();
                 settings
                     .get_object(key)
                     .is_some_and(|s| s.get("image_input").is_none())
@@ -765,7 +767,8 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
     if let Some(web) = root.get_object("web_search") {
         unique_keys(web, "web_search")?;
     }
-    for &key in PROVIDERS {
+    for provider in Provider::ALL {
+        let key = provider.section();
         if let Some(section) = settings.get_object(key) {
             unique_keys(section, &format!("llm_request_settings.{key}"))?;
             for field in ["header", "body"] {
@@ -935,7 +938,7 @@ fn backup_original(backup: &Path, latest: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{Agent, config::Provider};
+    use crate::agent::Agent;
     use serde_json::Value;
     use std::{
         os::unix::fs::{MetadataExt, PermissionsExt},
@@ -1016,7 +1019,7 @@ mod tests {
                 r#"/* before */ "model": /* inside */ "old-model" /* after */"#,
             );
         let file = File::new(&original);
-        let settings = load(&file.0).unwrap().llm_request_settings.zai;
+        let settings = load(&file.0).unwrap().llm_request_settings.zai.unwrap();
         assert_eq!(settings.api_key(), "old-key");
         assert_eq!(settings.model(), Some("old-model"));
         let migrated = fs::read_to_string(&file.0).unwrap();
@@ -1062,10 +1065,14 @@ mod tests {
         assert_eq!(fs::read_to_string(&file.0).unwrap(), migrated);
         assert!(!migrated.contains("\"api_key\""));
         let s = config.llm_request_settings;
+        let fireworks = s.fireworks.unwrap();
+        let zai = s.zai.unwrap();
+        let litellm = s.litellm.unwrap();
+        let chatgpt = s.chatgpt.unwrap();
         for (name, request) in [
-            ("litellm", &s.litellm),
-            ("zai", &s.zai),
-            ("fireworks", &s.fireworks),
+            ("litellm", &litellm),
+            ("zai", &zai),
+            ("fireworks", &fireworks),
         ] {
             assert_eq!(
                 request.header["Authorization"],
@@ -1074,17 +1081,17 @@ mod tests {
             assert_eq!(request.body["model"], format!("{name}-model"));
             assert_eq!(request.body["stream"], true);
         }
-        assert_eq!(s.chatgpt.account, Some(id));
-        assert_eq!(s.chatgpt.model(), Some("chatgpt-model"));
-        assert_eq!(s.chatgpt.body["store"], false);
-        assert!(!s.chatgpt.header.contains_key("Authorization"));
-        assert_eq!(s.litellm.header["X-Tenant"], "private");
-        assert_eq!(s.litellm.body["temperature"], 0.4);
-        assert_eq!(s.litellm.body["stream_options"]["extra"], 7);
-        assert_eq!(s.litellm.body["stream_options"]["include_usage"], false);
-        assert!(s.zai.image_input);
-        assert_eq!(s.zai.body["thinking"]["clear_thinking"], false);
-        assert_eq!(s.fireworks.retries, 8);
+        assert_eq!(chatgpt.account, Some(id));
+        assert_eq!(chatgpt.model(), Some("chatgpt-model"));
+        assert_eq!(chatgpt.body["store"], false);
+        assert!(!chatgpt.header.contains_key("Authorization"));
+        assert_eq!(litellm.header["X-Tenant"], "private");
+        assert_eq!(litellm.body["temperature"], 0.4);
+        assert_eq!(litellm.body["stream_options"]["extra"], 7);
+        assert_eq!(litellm.body["stream_options"]["include_usage"], false);
+        assert!(zai.image_input);
+        assert_eq!(zai.body["thinking"]["clear_thinking"], false);
+        assert_eq!(fireworks.retries, 8);
     }
 
     #[test]
@@ -1201,7 +1208,8 @@ mod tests {
         let mut root: Value =
             serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
         let settings = &mut root["llm_request_settings"];
-        for &name in PROVIDERS {
+        for provider in Provider::ALL {
+            let name = provider.section();
             assert_eq!(
                 settings[name]
                     .as_object_mut()
@@ -1228,7 +1236,8 @@ mod tests {
             migrated["agent_settings"]["image_input"],
             serde_json::json!({"max_width":320,"max_height":240})
         );
-        for &name in PROVIDERS {
+        for provider in Provider::ALL {
+            let name = provider.section();
             assert_eq!(
                 migrated["llm_request_settings"][name]["image_input"],
                 name == "zai"
@@ -1243,7 +1252,14 @@ mod tests {
         root["llm_request_settings"]["zai"]["image_input"] = false.into();
         root["llm_request_settings"]["chatgpt"]["image_input"] = true.into();
         let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
-        assert!(config.llm_request_settings.chatgpt.image_input);
+        assert!(
+            config
+                .llm_request_settings
+                .chatgpt
+                .as_ref()
+                .unwrap()
+                .image_input
+        );
         assert!(
             Agent::new(config)
                 .status_text()
@@ -1696,7 +1712,7 @@ mod tests {
         assert!(init.config.skills.project_dirs.is_empty());
         let settings = &init.config.llm_request_settings;
         assert_eq!(settings.provider, Provider::Custom);
-        let router = &settings.custom;
+        let router = settings.active();
         assert_eq!(router.base_url, "https://proxy.test/a//b");
         assert_eq!(router.header["Authorization"], "Bearer fixture");
         assert_eq!(router.header["X-Other"], "v");
@@ -1705,9 +1721,10 @@ mod tests {
         assert!(!router.body.contains_key("stream"));
         assert_eq!(router.stream_idle_timeout_seconds, None);
         assert_eq!(router.request_timeout_seconds, 123);
-        assert_eq!(settings.chatgpt.retries, 7);
-        assert_eq!(settings.chatgpt.connect_timeout_seconds, 9);
-        assert_eq!(settings.chatgpt.stream_idle_timeout_seconds, Some(60));
+        let chatgpt = settings.chatgpt.as_ref().unwrap();
+        assert_eq!(chatgpt.retries, 7);
+        assert_eq!(chatgpt.connect_timeout_seconds, 9);
+        assert_eq!(chatgpt.stream_idle_timeout_seconds, Some(60));
         let migrated = fs::read_to_string(&file.0).unwrap();
         for comment in [
             "// global comment",
@@ -1756,13 +1773,21 @@ mod tests {
         assert!(migrated.contains("/* модель, // */"));
         let settings = &mut config.llm_request_settings;
         assert_eq!(settings.provider, Provider::ChatGpt);
-        assert_eq!(settings.chatgpt.account, Some(id));
-        assert_eq!(settings.chatgpt.model(), Some("gpt-6-luna"));
-        assert_eq!(settings.custom.stream_idle_timeout_seconds, Some(77));
-        assert_eq!(settings.chatgpt.stream_idle_timeout_seconds, Some(77));
-        settings.chatgpt.retries = 2;
-        settings.chatgpt.connect_timeout_seconds = 3;
-        settings.chatgpt.stream_idle_timeout_seconds = Some(4);
+        let chatgpt = settings.chatgpt.as_mut().unwrap();
+        assert_eq!(chatgpt.account, Some(id));
+        assert_eq!(chatgpt.model(), Some("gpt-6-luna"));
+        assert_eq!(
+            settings
+                .custom
+                .as_ref()
+                .unwrap()
+                .stream_idle_timeout_seconds,
+            Some(77)
+        );
+        assert_eq!(chatgpt.stream_idle_timeout_seconds, Some(77));
+        chatgpt.retries = 2;
+        chatgpt.connect_timeout_seconds = 3;
+        chatgpt.stream_idle_timeout_seconds = Some(4);
         let plan = Agent::new(config.clone());
         assert_eq!(plan.base_url, models::CHATGPT_RESPONSES_URL);
         assert!(!plan.header.contains_key("Authorization"));
@@ -2025,7 +2050,7 @@ mod tests {
         let newer = LEGACY.replace("router/model", "latest/model");
         fs::write(&file.0, &newer).unwrap();
         let settings = migrate_locked(&file.0).unwrap().llm_request_settings;
-        assert_eq!(settings.custom.body["model"], "latest/model");
+        assert_eq!(settings.active().body["model"], "latest/model");
         assert_eq!(fs::read_to_string(file.backup()).unwrap(), newer);
         assert_eq!(
             migrate_locked(&file.0).unwrap().llm_request_settings,
@@ -2037,7 +2062,8 @@ mod tests {
     fn only_the_active_provider_section_is_required() {
         let defaults: Value =
             serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
-        for &name in PROVIDERS {
+        for provider in Provider::ALL {
+            let name = provider.section();
             let mut root = defaults.clone();
             let settings = &mut root["llm_request_settings"];
             settings["provider"] = name.into();
@@ -2066,6 +2092,15 @@ mod tests {
             let file = File::new(&original);
             let config = load(&file.0).unwrap();
             assert_eq!(config.llm_request_settings.active_model(), Some("example"));
+            let mut settings = config.llm_request_settings.clone();
+            for other in Provider::ALL {
+                if other != provider {
+                    assert!(settings.get(other).is_none());
+                    assert!(settings.get_mut(other).is_none());
+                    assert!(settings.saved_model(other).is_none());
+                }
+            }
+            assert_eq!(settings, config.llm_request_settings);
             assert_eq!(fs::read_to_string(&file.0).unwrap(), original);
             assert!(!file.backup().exists());
             let saved: Value = serde_json::from_str(&config.to_jsonc()).unwrap();
@@ -2088,8 +2123,9 @@ mod tests {
             models::CHATGPT_RESPONSES_URL
         );
         assert!(settings.get("base_url").is_none());
-        for name in PROVIDERS {
-            let section = &settings[*name];
+        for provider in Provider::ALL {
+            let name = provider.section();
+            let section = &settings[name];
             assert!(section["header"].is_object(), "{name}");
             assert_eq!(section["body"]["model"], "", "{name}");
             assert_eq!(section["body"]["stream"], true, "{name}");

@@ -227,37 +227,21 @@ impl Provider {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LlmRequestSettings {
     pub provider: Provider,
-    pub openrouter: RequestSettings,
-    pub custom: RequestSettings,
-    pub chatgpt: RequestSettings,
-    pub zai: RequestSettings,
-    pub fireworks: RequestSettings,
-    pub litellm: RequestSettings,
-    // The picker can use defaults for absent providers without adding them on save.
-    omitted: Vec<Provider>,
-}
-
-impl serde::Serialize for LlmRequestSettings {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("provider", &self.provider)?;
-        for provider in Provider::ALL {
-            let section = self.get(provider);
-            if provider != self.provider
-                && self.omitted.contains(&provider)
-                && section == &provider.defaults()
-            {
-                continue;
-            }
-            map.serialize_entry(provider.section(), section)?;
-        }
-        map.end()
-    }
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openrouter: Option<RequestSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom: Option<RequestSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chatgpt: Option<RequestSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zai: Option<RequestSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fireworks: Option<RequestSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub litellm: Option<RequestSettings>,
 }
 
 // Match ergonomics return a reference, a mutable reference or the owned
@@ -276,24 +260,31 @@ macro_rules! request_section {
 }
 
 impl LlmRequestSettings {
-    pub fn get(&self, provider: Provider) -> &RequestSettings {
-        request_section!(self, provider)
+    pub fn get(&self, provider: Provider) -> Option<&RequestSettings> {
+        request_section!(self, provider).as_ref()
     }
 
-    pub fn get_mut(&mut self, provider: Provider) -> &mut RequestSettings {
-        request_section!(self, provider)
+    pub fn get_mut(&mut self, provider: Provider) -> Option<&mut RequestSettings> {
+        request_section!(self, provider).as_mut()
     }
 
+    pub fn get_or_insert_default(&mut self, provider: Provider) -> &mut RequestSettings {
+        request_section!(self, provider).get_or_insert_with(|| provider.defaults())
+    }
+
+    /// Config loading validates the selected section. When changing `provider`
+    /// programmatically, ensure its section exists before calling this method.
     pub fn active(&self) -> &RequestSettings {
         self.get(self.provider)
+            .expect("active provider must be configured")
     }
 
     pub(super) fn into_active(self) -> RequestSettings {
-        request_section!(self, self.provider)
+        request_section!(self, self.provider).expect("active provider must be configured")
     }
 
     pub(crate) fn saved_model(&self, provider: Provider) -> Option<&str> {
-        let settings = self.get(provider);
+        let settings = self.get(provider)?;
         settings.model().filter(|model| {
             provider != Provider::Fireworks
                 || KeyProvider::Fireworks.accepts_model(settings.api_key(), model)
@@ -536,14 +527,13 @@ impl AgentConfig {
                 ..ShellSettings::default()
             },
             llm_request_settings: LlmRequestSettings {
-                omitted: Vec::new(),
                 provider: Provider::OpenRouter,
-                chatgpt: RequestSettings::chatgpt_defaults(),
-                zai: KeyProvider::Zai.defaults(),
-                fireworks: KeyProvider::Fireworks.defaults(),
-                litellm: KeyProvider::LiteLlm.defaults(),
-                custom: RequestSettings::custom_defaults(),
-                openrouter: RequestSettings::openrouter_defaults(),
+                openrouter: Some(Provider::OpenRouter.defaults()),
+                custom: Some(Provider::Custom.defaults()),
+                chatgpt: Some(Provider::ChatGpt.defaults()),
+                zai: Some(Provider::Zai.defaults()),
+                fireworks: Some(Provider::Fireworks.defaults()),
+                litellm: Some(Provider::LiteLlm.defaults()),
             },
             skills: Default::default(),
             web_search: WebSearchSettings::default(),
@@ -635,8 +625,8 @@ mod tests {
     use crate::input::ShellHighlightStyle;
 
     use super::{
-        AgentConfig, AgentSettings, ImageInputSettings, KeyProvider, LlmRequestSettings,
-        McpServerConfig, McpTransport, Provider, RequestSettings, ShellSettings, WebSearchSettings,
+        AgentConfig, AgentSettings, ImageInputSettings, LlmRequestSettings, McpServerConfig,
+        McpTransport, Provider, RequestSettings, ShellSettings, WebSearchSettings,
         default_compact_prompt, default_system_prompt, models,
     };
 
@@ -647,6 +637,7 @@ mod tests {
             let name = json!(provider);
             settings
                 .get_mut(provider)
+                .unwrap()
                 .body
                 .insert("model".into(), name.clone());
             assert_eq!(settings.provider, Provider::OpenRouter);
@@ -659,9 +650,29 @@ mod tests {
             settings.provider = provider;
             let name = json!(provider);
             assert_eq!(settings.active_model(), name.as_str());
-            assert!(std::ptr::eq(settings.active(), settings.get(provider)));
+            assert!(std::ptr::eq(
+                settings.active(),
+                settings.get(provider).unwrap()
+            ));
             assert_eq!(&settings.clone().into_active(), settings.active());
         }
+    }
+
+    #[test]
+    fn inserting_a_missing_provider_is_explicit_and_preserves_existing_settings() {
+        let mut settings = AgentConfig::default_empty().llm_request_settings;
+        settings.litellm = None;
+        let provider = Provider::LiteLlm;
+        assert!(json!(&settings).get("litellm").is_none());
+        let gateway = settings.get_or_insert_default(provider);
+        assert_eq!(gateway, &provider.defaults());
+        assert_eq!(json!(&settings)["litellm"], json!(provider.defaults()));
+        settings.get_mut(provider).unwrap().base_url = "https://gateway.test/v1".into();
+        assert_eq!(
+            settings.get_or_insert_default(provider).base_url,
+            "https://gateway.test/v1"
+        );
+        assert_eq!(settings.provider, Provider::OpenRouter);
     }
 
     #[test]
@@ -669,10 +680,14 @@ mod tests {
         let mut settings = AgentConfig::default_empty().llm_request_settings;
         settings
             .fireworks
+            .as_mut()
+            .unwrap()
             .header
             .insert("Authorization".into(), "Bearer fpk_test".into());
         settings
             .fireworks
+            .as_mut()
+            .unwrap()
             .body
             .insert("model".into(), json!("accounts/fireworks/models/test"));
         assert_eq!(settings.saved_model(Provider::Fireworks), None);
@@ -681,6 +696,8 @@ mod tests {
         let router = "accounts/fireworks/routers/test";
         settings
             .fireworks
+            .as_mut()
+            .unwrap()
             .body
             .insert("model".into(), json!(router));
         assert_eq!(settings.active_model(), Some(router));
@@ -694,36 +711,27 @@ mod tests {
         assert_eq!(
             parsed
                 .llm_request_settings
-                .openrouter
+                .active()
                 .stream_idle_timeout_seconds,
             Some(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS)
         );
         assert!(
-            super::validate_stream_settings(&parsed.llm_request_settings.openrouter.body, None)
+            super::validate_stream_settings(&parsed.llm_request_settings.active().body, None)
                 .unwrap()
         );
         for stream in [None, Some(json!(false))] {
             let mut legacy = defaults.clone();
-            legacy
-                .llm_request_settings
-                .openrouter
-                .stream_idle_timeout_seconds = None;
-            legacy.llm_request_settings.openrouter.body.remove("stream");
+            let router = legacy.llm_request_settings.openrouter.as_mut().unwrap();
+            router.stream_idle_timeout_seconds = None;
+            router.body.remove("stream");
             if let Some(stream) = stream {
-                legacy
-                    .llm_request_settings
-                    .openrouter
-                    .body
-                    .insert("stream".into(), stream);
+                router.body.insert("stream".into(), stream);
             }
             let parsed = AgentConfig::from_jsonc(&legacy.to_jsonc()).unwrap();
             assert_eq!(parsed, legacy);
             assert!(
-                !super::validate_stream_settings(
-                    &parsed.llm_request_settings.openrouter.body,
-                    None
-                )
-                .unwrap()
+                !super::validate_stream_settings(&parsed.llm_request_settings.active().body, None)
+                    .unwrap()
             );
             assert_eq!(
                 crate::agent::Agent::new(parsed).stream_idle_timeout,
@@ -731,18 +739,10 @@ mod tests {
             );
         }
         let mut config = defaults;
-        config
-            .llm_request_settings
-            .openrouter
-            .stream_idle_timeout_seconds = Some(17);
-        config
-            .llm_request_settings
-            .openrouter
-            .body
-            .insert("stream".into(), json!(true));
-        config
-            .llm_request_settings
-            .openrouter
+        let router = config.llm_request_settings.openrouter.as_mut().unwrap();
+        router.stream_idle_timeout_seconds = Some(17);
+        router.body.insert("stream".into(), json!(true));
+        router
             .body
             .insert("stream_options".into(), json!({"include_usage":true}));
         let parsed = AgentConfig::from_jsonc(&config.to_jsonc()).unwrap();
@@ -757,34 +757,18 @@ mod tests {
     fn streaming_settings_reject_invalid_types_choices_and_idle_timeout() {
         for value in [json!(0), json!(2), json!("1"), json!(null)] {
             let mut config = AgentConfig::default_empty();
-            config
-                .llm_request_settings
-                .openrouter
-                .body
-                .insert("stream".into(), json!(true));
-            config
-                .llm_request_settings
-                .openrouter
-                .body
-                .insert("n".into(), value);
+            let router = config.llm_request_settings.openrouter.as_mut().unwrap();
+            router.body.insert("stream".into(), json!(true));
+            router.body.insert("n".into(), value);
             assert!(AgentConfig::from_jsonc(&config.to_jsonc()).is_err());
         }
         let mut config = AgentConfig::default_empty();
-        config
-            .llm_request_settings
-            .openrouter
-            .body
-            .insert("stream".into(), json!("true"));
+        let router = config.llm_request_settings.openrouter.as_mut().unwrap();
+        router.body.insert("stream".into(), json!("true"));
         assert!(AgentConfig::from_jsonc(&config.to_jsonc()).is_err());
-        config
-            .llm_request_settings
-            .openrouter
-            .body
-            .insert("stream".into(), json!(false));
-        config
-            .llm_request_settings
-            .openrouter
-            .stream_idle_timeout_seconds = Some(0);
+        let router = config.llm_request_settings.openrouter.as_mut().unwrap();
+        router.body.insert("stream".into(), json!(false));
+        router.stream_idle_timeout_seconds = Some(0);
         assert!(AgentConfig::from_jsonc(&config.to_jsonc()).is_err());
     }
 
@@ -805,72 +789,25 @@ mod tests {
                 .unwrap()
                 .contains(r#""save_command_output": true"#)
         );
+        let router = init
+            .config
+            .llm_request_settings
+            .openrouter
+            .as_ref()
+            .unwrap();
+        assert_eq!(router.base_url, models::DEFAULT_BASE_URL);
+        assert_eq!(router.body.get("model"), Some(&json!("")));
+        assert_eq!(router.body.get("stream"), Some(&json!(true)));
+        assert_eq!(router.body.get("tool_choice"), Some(&json!("auto")));
+        assert_eq!(router.body.get("parallel_tool_calls"), Some(&json!(true)));
+        assert_eq!(router.body.get("include_reasoning"), Some(&json!(true)));
         assert_eq!(
-            init.config.llm_request_settings.openrouter.base_url,
-            models::DEFAULT_BASE_URL
-        );
-        assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .body
-                .get("model"),
-            Some(&json!(""))
-        );
-        assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .body
-                .get("stream"),
-            Some(&json!(true))
-        );
-        assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .body
-                .get("tool_choice"),
-            Some(&json!("auto"))
-        );
-        assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .body
-                .get("parallel_tool_calls"),
-            Some(&json!(true))
-        );
-        assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .body
-                .get("include_reasoning"),
-            Some(&json!(true))
-        );
-        assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .body
-                .get("max_tokens"),
+            router.body.get("max_tokens"),
             Some(&json!(models::DEFAULT_MAX_COMPLETION_TOKENS))
         );
+        assert_eq!(router.header.get("Authorization"), Some(&String::new()));
         assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .header
-                .get("Authorization"),
-            Some(&String::new())
-        );
-        assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .header
-                .get("Content-Type"),
+            router.header.get("Content-Type"),
             Some(&"application/json".to_string())
         );
         assert_eq!(
@@ -941,29 +878,17 @@ mod tests {
             init.config.shell_settings.shell_highlight.get("command"),
             Some(&None)
         );
+        assert_eq!(router.retries, models::DEFAULT_LLM_REQUEST_RETRIES);
         assert_eq!(
-            init.config.llm_request_settings.openrouter.retries,
-            models::DEFAULT_LLM_REQUEST_RETRIES
-        );
-        assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .request_timeout_seconds,
+            router.request_timeout_seconds,
             models::DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS
         );
         assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .connect_timeout_seconds,
+            router.connect_timeout_seconds,
             models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS
         );
         assert_eq!(
-            init.config
-                .llm_request_settings
-                .openrouter
-                .stream_idle_timeout_seconds,
+            router.stream_idle_timeout_seconds,
             Some(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS)
         );
         assert!(init.config.web_search.api_key().is_none());
@@ -1085,21 +1010,21 @@ mod tests {
         let config = AgentConfig::from_jsonc(text).unwrap();
 
         assert_eq!(
-            config.llm_request_settings.custom.base_url,
+            config.llm_request_settings.active().base_url,
             "https://example.test/chat"
         );
         assert_eq!(
-            config.llm_request_settings.custom.body.get("model"),
+            config.llm_request_settings.active().body.get("model"),
             Some(&json!("test/model"))
         );
         assert_eq!(
-            config.llm_request_settings.custom.body.get("provider"),
+            config.llm_request_settings.active().body.get("provider"),
             Some(&json!({ "allow_fallbacks": true }))
         );
         assert_eq!(
             config
                 .llm_request_settings
-                .custom
+                .active()
                 .header
                 .get("Authorization"),
             Some(&"Bearer secret".to_string())
@@ -1138,7 +1063,7 @@ mod tests {
         assert_eq!(config.logging_settings.max_trajectories, 100);
         assert_eq!(config.agent_settings.tmp_files_ttl_min, 30);
         assert_eq!(config.agent_settings.build_in_tools, ["read_file", "bash"]);
-        assert!(config.llm_request_settings.custom.image_input);
+        assert!(config.llm_request_settings.active().image_input);
         assert_eq!(
             config.agent_settings.image_input,
             ImageInputSettings {
@@ -1154,13 +1079,13 @@ mod tests {
             config.agent_settings.compact_prompt,
             default_compact_prompt()
         );
-        assert_eq!(config.llm_request_settings.custom.retries, 4);
+        assert_eq!(config.llm_request_settings.active().retries, 4);
         assert_eq!(
-            config.llm_request_settings.custom.request_timeout_seconds,
+            config.llm_request_settings.active().request_timeout_seconds,
             240
         );
         assert_eq!(
-            config.llm_request_settings.custom.connect_timeout_seconds,
+            config.llm_request_settings.active().connect_timeout_seconds,
             45
         );
         let filesystem = config.mcp_servers.get("filesystem").unwrap();
@@ -1179,7 +1104,7 @@ mod tests {
         let config = AgentConfig::from_jsonc(text).unwrap();
 
         assert_eq!(
-            config.llm_request_settings.custom.base_url,
+            config.llm_request_settings.active().base_url,
             "https://example.test/a//b"
         );
     }
@@ -1216,7 +1141,7 @@ mod tests {
         let config = AgentConfig::from_jsonc(text).unwrap();
 
         assert_eq!(
-            config.llm_request_settings.custom.body.get("model"),
+            config.llm_request_settings.active().body.get("model"),
             Some(&json!("test/model"))
         );
         assert_eq!(config.agent_settings.build_in_tools, ["read_file"]);
@@ -1720,14 +1645,8 @@ mod tests {
             },
             shell_settings: ShellSettings::default(),
             llm_request_settings: LlmRequestSettings {
-                omitted: Vec::new(),
                 provider: Provider::Custom,
-                chatgpt: RequestSettings::chatgpt_defaults(),
-                zai: KeyProvider::Zai.defaults(),
-                fireworks: KeyProvider::Fireworks.defaults(),
-                litellm: KeyProvider::LiteLlm.defaults(),
-                openrouter: AgentConfig::default_empty().llm_request_settings.openrouter,
-                custom: RequestSettings {
+                custom: Some(RequestSettings {
                     account: None,
                     models_url: String::new(),
                     image_input: true,
@@ -1744,7 +1663,8 @@ mod tests {
                         ("Authorization".to_string(), "Bearer secret".to_string()),
                         ("Content-Type".to_string(), "application/json".to_string()),
                     ]),
-                },
+                }),
+                ..AgentConfig::default_empty().llm_request_settings
             },
             skills: Default::default(),
             web_search: WebSearchSettings::default(),

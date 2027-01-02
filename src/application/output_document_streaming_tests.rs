@@ -92,15 +92,10 @@ fn real_sse_usage_and_outcomes_reuse_source_cache_origins_and_prepared_lines() {
         let mut config = AgentConfig::default_empty();
         config.skills.enabled = false;
         config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
-        config.llm_request_settings.custom.base_url = url;
-        config
-            .llm_request_settings
-            .custom
-            .body
-            .insert("stream".into(), json!(true));
-        config
-            .llm_request_settings
-            .custom
+        let custom = config.llm_request_settings.custom.as_mut().unwrap();
+        custom.base_url = url;
+        custom.body.insert("stream".into(), json!(true));
+        custom
             .header
             .insert("Authorization".into(), "Bearer fixture".into());
         config.agent_settings.build_in_tools.clear();

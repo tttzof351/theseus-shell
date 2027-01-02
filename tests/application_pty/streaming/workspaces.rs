@@ -329,6 +329,14 @@ fn workspace_switch_requires_only_the_selected_provider() -> io::Result<()> {
     fs::write(&path, &valid)?;
     app.write("/workspace sparse\r")?;
     app.wait_until(|b| screen_text(b).contains("tester [sparse] theseus-shell>"))?;
+    app.write("/config\r\x1b[B\r")?;
+    app.wait_until(|b| screen_text(b).contains("Custom — Not configured"))?;
+    app.write("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r")?;
+    app.wait_until(|b| screen_text(b).contains("Custom Chat Completions URL"))?;
+    app.write("https://gateway.test/chat\r\r")?;
+    app.wait_until(|b| screen_text(b).contains("Select model (Custom)"))?;
+    app.write("\x03")?;
+    app.wait_until(|b| screen_text(b).contains("Config cancelled"))?;
     assert_eq!(fs::read(&path)?, valid);
     app.exit()
 }

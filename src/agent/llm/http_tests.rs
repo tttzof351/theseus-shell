@@ -61,13 +61,10 @@ fn agent(url: String) -> Agent {
     let mut config = AgentConfig::default_empty();
     config.skills.enabled = false;
     config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
-    config.llm_request_settings.custom.base_url = url;
-    config.llm_request_settings.custom.retries = 1;
-    config
-        .llm_request_settings
-        .custom
-        .body
-        .insert("stream".into(), json!(true));
+    let custom = config.llm_request_settings.custom.as_mut().unwrap();
+    custom.base_url = url;
+    custom.retries = 1;
+    custom.body.insert("stream".into(), json!(true));
     Agent::new(config)
 }
 fn assert_closed(stream: &mut TcpStream) {
@@ -364,14 +361,11 @@ fn active_streaming_requests_outlive_the_configured_total_timeout() {
         });
         let mut config = AgentConfig::default_empty();
         config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
-        config.llm_request_settings.custom.base_url = url;
-        config.llm_request_settings.custom.retries = 1;
-        config.llm_request_settings.custom.request_timeout_seconds = 1;
-        config
-            .llm_request_settings
-            .custom
-            .body
-            .insert("stream".into(), json!(true));
+        let custom = config.llm_request_settings.custom.as_mut().unwrap();
+        custom.base_url = url;
+        custom.retries = 1;
+        custom.request_timeout_seconds = 1;
+        custom.body.insert("stream".into(), json!(true));
         // Construct the real client with this config too: changing only the
         // coordinator's field would miss a hidden reqwest-wide total timeout.
         let mut agent = Agent::new(config);
@@ -915,23 +909,18 @@ fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
     crate::agent::test_http::install_skill(&mut config, &root);
     let settings = &mut config.llm_request_settings;
     settings.provider = Provider::Zai;
-    settings.zai.body.insert("model".into(), "glm-5.4".into());
-    settings
-        .zai
-        .header
+    let zai = settings.zai.as_mut().unwrap();
+    zai.body.insert("model".into(), "glm-5.4".into());
+    zai.header
         .insert("Authorization".into(), "Bearer old-key".into());
-    settings.zai.retries = 1;
-    settings.zai.body.insert("temperature".into(), json!(0.35));
-    settings
-        .zai
-        .header
-        .insert("X-Tenant".into(), "custom-zai".into());
-    settings
-        .openrouter
+    zai.retries = 1;
+    zai.body.insert("temperature".into(), json!(0.35));
+    zai.header.insert("X-Tenant".into(), "custom-zai".into());
+    let openrouter = settings.openrouter.as_mut().unwrap();
+    openrouter
         .header
         .insert("Authorization".into(), "Bearer router-secret".into());
-    settings
-        .openrouter
+    openrouter
         .body
         .insert("model".into(), json!("router-model"));
     let mut agent = Agent::new(config);
@@ -1009,15 +998,9 @@ fn zai_does_not_follow_redirects_to_metered_api() {
     let mut config = AgentConfig::default_empty();
     config.skills.enabled = false;
     config.llm_request_settings.provider = Provider::Zai;
-    config
-        .llm_request_settings
-        .zai
-        .body
-        .insert("model".into(), "fixture-model".into());
-    config
-        .llm_request_settings
-        .zai
-        .header
+    let zai = config.llm_request_settings.zai.as_mut().unwrap();
+    zai.body.insert("model".into(), "fixture-model".into());
+    zai.header
         .insert("Authorization".into(), "Bearer zai-fixture".into());
     let mut agent = Agent::new(config);
     agent.base_url = url;
@@ -1035,15 +1018,9 @@ fn zai_unauthorized_explains_key_replacement_without_echoing_the_response() {
     let mut config = AgentConfig::default_empty();
     config.skills.enabled = false;
     config.llm_request_settings.provider = Provider::Zai;
-    config
-        .llm_request_settings
-        .zai
-        .body
-        .insert("model".into(), "fixture-model".into());
-    config
-        .llm_request_settings
-        .zai
-        .header
+    let zai = config.llm_request_settings.zai.as_mut().unwrap();
+    zai.body.insert("model".into(), "fixture-model".into());
+    zai.header
         .insert("Authorization".into(), "Bearer abc1".into());
     let mut agent = Agent::new(config);
     agent.base_url = url;
@@ -1065,29 +1042,29 @@ fn fireworks_stream_uses_its_own_credentials_and_resumes_after_tools() {
     config.agent_settings.build_in_tools = vec!["bash".into()];
     let settings = &mut config.llm_request_settings;
     settings.provider = Provider::Fireworks;
-    settings
-        .fireworks
+    let fireworks = settings.fireworks.as_mut().unwrap();
+    fireworks
         .header
         .insert("Authorization".into(), "Bearer fw_fixture".into());
-    settings.fireworks.body.insert(
+    fireworks.body.insert(
         "model".into(),
         "accounts/fireworks/models/kimi-k3p2-flash".into(),
     );
-    settings.fireworks.retries = 1;
-    settings
-        .fireworks
-        .body
-        .insert("temperature".into(), json!(0.25));
-    settings
-        .fireworks
+    fireworks.retries = 1;
+    fireworks.body.insert("temperature".into(), json!(0.25));
+    fireworks
         .header
         .insert("X-Tenant".into(), "custom-fireworks".into());
     settings
         .zai
+        .as_mut()
+        .unwrap()
         .header
         .insert("Authorization".into(), "Bearer zai-secret".into());
     settings
         .openrouter
+        .as_mut()
+        .unwrap()
         .header
         .insert("Authorization".into(), "Bearer router-secret".into());
     let mut agent = Agent::new(config);
@@ -1229,7 +1206,7 @@ fn fireworks_and_litellm_reject_redirects_and_hide_invalid_keys() {
         let mut config = AgentConfig::default_empty();
         config.skills.enabled = false;
         config.llm_request_settings.provider = provider;
-        let settings = config.llm_request_settings.get_mut(provider);
+        let settings = config.llm_request_settings.get_mut(provider).unwrap();
         settings.body.insert("model".into(), "fixture-model".into());
         settings
             .header

@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(
             config
                 .llm_request_settings
-                .openrouter
+                .active()
                 .body
                 .get("model")
                 .and_then(Value::as_str),
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn litellm_model_edits_keep_options_only_on_the_same_gateway() {
         let mut config = AgentConfig::default_empty();
-        let gateway = &mut config.llm_request_settings.litellm;
+        let gateway = config.llm_request_settings.litellm.as_mut().unwrap();
         gateway.base_url = "https://gateway.test/v1/chat/completions/".into();
         gateway.header.insert("X-Private".into(), "private".into());
         gateway.body.insert("tenant".into(), "private".into());
@@ -445,7 +445,8 @@ mod tests {
         let saved = AgentConfig::from_jsonc(&same)
             .unwrap()
             .llm_request_settings
-            .litellm;
+            .litellm
+            .unwrap();
         assert_eq!(saved.header["X-Private"], "private");
         assert_eq!(saved.api_key(), "new");
         assert_eq!(saved.body["tenant"], "private");
@@ -455,7 +456,8 @@ mod tests {
         let saved = AgentConfig::from_jsonc(&moved)
             .unwrap()
             .llm_request_settings
-            .litellm;
+            .litellm
+            .unwrap();
         assert_eq!(saved.body["stream_options"]["include_usage"], true);
         assert_eq!(saved.model(), Some("corp/beta"));
         assert!(saved.image_input);
@@ -464,7 +466,7 @@ mod tests {
     #[test]
     fn custom_model_and_key_edits_preserve_options_only_for_the_same_url() {
         let mut config = AgentConfig::default_empty();
-        let custom = &mut config.llm_request_settings.custom;
+        let custom = config.llm_request_settings.custom.as_mut().unwrap();
         custom.base_url = "http://local.test/chat".into();
         custom
             .header
@@ -493,19 +495,19 @@ mod tests {
             .unwrap()
             .llm_request_settings;
         assert!(rotated.contains("/* keep */"));
-        assert!(parsed.custom.image_input);
-        assert_eq!(parsed.custom.header.len(), 2);
-        assert_eq!(parsed.custom.header["Authorization"], "Bearer new");
-        assert_eq!(parsed.custom.header["X-Private"], "private");
-        assert_eq!(parsed.custom.body["tenant"], "private");
+        assert!(parsed.active().image_input);
+        assert_eq!(parsed.active().header.len(), 2);
+        assert_eq!(parsed.active().header["Authorization"], "Bearer new");
+        assert_eq!(parsed.active().header["X-Private"], "private");
+        assert_eq!(parsed.active().body["tenant"], "private");
         assert_eq!(parsed.openrouter, config.llm_request_settings.openrouter);
         let moved = patch(&rotated, "http://other.test/chat", "");
         assert!(!moved.contains("private"));
         let parsed = AgentConfig::from_jsonc(&moved)
             .unwrap()
             .llm_request_settings;
-        assert!(parsed.custom.header.is_empty());
-        assert_eq!(parsed.custom.model(), Some("served-model"));
+        assert!(parsed.active().header.is_empty());
+        assert_eq!(parsed.active().model(), Some("served-model"));
     }
 
     #[test]
@@ -528,17 +530,17 @@ mod tests {
             assert_eq!(
                 config
                     .llm_request_settings
-                    .openrouter
+                    .active()
                     .stream_idle_timeout_seconds,
                 Some(17)
             );
-            assert_eq!(config.llm_request_settings.openrouter.body["stream"], true);
+            assert_eq!(config.llm_request_settings.active().body["stream"], true);
             assert_eq!(
-                config.llm_request_settings.openrouter.body["stream_options"]["include_usage"],
+                config.llm_request_settings.active().body["stream_options"]["include_usage"],
                 true
             );
             assert_eq!(
-                config.llm_request_settings.openrouter.body["model"],
+                config.llm_request_settings.active().body["model"],
                 "example/stream-model"
             );
         }

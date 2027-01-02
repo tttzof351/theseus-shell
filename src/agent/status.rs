@@ -372,14 +372,11 @@ mod tests {
     #[test]
     fn formats_status_from_trajectory_usage() {
         let mut config = AgentConfig::default_empty();
-        config
-            .llm_request_settings
-            .openrouter
+        let openrouter = config.llm_request_settings.openrouter.as_mut().unwrap();
+        openrouter
             .body
             .insert("model".into(), serde_json::json!("fixture/model"));
-        config
-            .llm_request_settings
-            .openrouter
+        openrouter
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
         let mut agent = Agent::new(config);

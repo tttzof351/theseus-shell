@@ -736,6 +736,8 @@ mod tests {
                 config
                     .llm_request_settings
                     .chatgpt
+                    .as_mut()
+                    .unwrap()
                     .body
                     .insert("model".into(), "test".into());
                 config.web_search.tavily_api_key = key.into();
@@ -787,12 +789,11 @@ mod tests {
         ] {
             let mut config = AgentConfig::default_empty();
             config.llm_request_settings.provider = provider;
-            config
-                .llm_request_settings
-                .fireworks
+            let fireworks = config.llm_request_settings.fireworks.as_mut().unwrap();
+            fireworks
                 .header
                 .insert("Authorization".into(), "Bearer fpk_test".into());
-            config.llm_request_settings.fireworks.body.insert(
+            fireworks.body.insert(
                 "model".into(),
                 "accounts/fireworks/models/not-a-router".into(),
             );
@@ -808,20 +809,15 @@ mod tests {
     #[test]
     fn completion_request_preserves_configured_body_and_overlays_runtime_fields() {
         let mut config = AgentConfig::default_empty();
-        config
-            .llm_request_settings
-            .openrouter
+        let openrouter = config.llm_request_settings.openrouter.as_mut().unwrap();
+        openrouter
             .body
             .insert("model".into(), json!("fixture/model"));
         config.agent_settings.build_in_tools = vec!["read_file".to_string()];
-        config
-            .llm_request_settings
-            .openrouter
+        openrouter
             .body
             .insert("temperature".to_string(), json!(0.2));
-        config
-            .llm_request_settings
-            .openrouter
+        openrouter
             .body
             .insert("tool_choice".to_string(), json!("none"));
         let agent = Agent::new(config);
@@ -855,7 +851,7 @@ mod tests {
             let mut config = AgentConfig::default_empty();
             let settings = &mut config.llm_request_settings;
             settings.provider = provider;
-            let section = settings.get_mut(provider);
+            let section = settings.get_mut(provider).unwrap();
             section.body.insert("stream".into(), false.into());
             let agent = Agent::new(config);
             let request = agent
@@ -890,7 +886,7 @@ mod tests {
         for enabled in [true, false] {
             let mut config = AgentConfig::default_empty();
             config.llm_request_settings.provider = Provider::Custom;
-            let custom = &mut config.llm_request_settings.custom;
+            let custom = config.llm_request_settings.custom.as_mut().unwrap();
             custom.base_url = "http://gateway.invalid/v1/chat/completions".into();
             let options = json!({"include_usage": enabled, "extra": 42});
             custom.body.insert("stream_options".into(), options.clone());
@@ -919,6 +915,8 @@ mod tests {
         config
             .llm_request_settings
             .openrouter
+            .as_mut()
+            .unwrap()
             .body
             .remove("tool_choice");
         let agent = Agent::new(config);
@@ -1026,11 +1024,10 @@ mod tests {
         let (base_url, requests, server) = tool_network_error_chat_server();
         let mut config = AgentConfig::default_empty();
         config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
-        config.llm_request_settings.custom.base_url = base_url;
-        config.llm_request_settings.custom.retries = 2;
-        config
-            .llm_request_settings
-            .custom
+        let custom = config.llm_request_settings.custom.as_mut().unwrap();
+        custom.base_url = base_url;
+        custom.retries = 2;
+        custom
             .header
             .insert("Authorization".to_string(), "Bearer test".to_string());
         config.agent_settings.build_in_tools = vec!["read_file".to_string()];
@@ -1124,7 +1121,12 @@ mod tests {
             });
             let mut config = AgentConfig::default_empty();
             config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
-            config.llm_request_settings.custom.base_url = format!("http://{address}/chat");
+            config
+                .llm_request_settings
+                .custom
+                .as_mut()
+                .unwrap()
+                .base_url = format!("http://{address}/chat");
             let agent = Agent::new(config);
             let error = agent
                 .request_completion_once_cancellable(

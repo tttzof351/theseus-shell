@@ -170,11 +170,10 @@ fn compact_keeps_draft_and_old_context_on_cancel_or_error_and_commits_success_on
         let path = ui.directory.join(".theseus/config.jsonc");
         let mut config = AgentConfig::load_or_create_at(path.clone()).unwrap().config;
         config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
-        config.llm_request_settings.custom.base_url = server.url.clone();
-        config.llm_request_settings.custom.retries = 1;
-        config
-            .llm_request_settings
-            .custom
+        let custom = config.llm_request_settings.custom.as_mut().unwrap();
+        custom.base_url = server.url.clone();
+        custom.retries = 1;
+        custom
             .header
             .insert("Authorization".into(), "Bearer fixture-key".into());
         config.save_at(&path).unwrap();

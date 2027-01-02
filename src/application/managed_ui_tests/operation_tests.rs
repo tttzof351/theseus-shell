@@ -240,7 +240,12 @@ fn model_catalog_loading_keeps_ui_live_and_preserves_draft_on_cancel_or_selectio
             let init =
                 AgentConfig::load_or_create_at(ui.directory.join(".theseus/config.jsonc")).unwrap();
             assert_eq!(
-                init.config.llm_request_settings.openrouter.body["model"],
+                init.config
+                    .llm_request_settings
+                    .openrouter
+                    .as_ref()
+                    .unwrap()
+                    .body["model"],
                 "fixture/model-b"
             );
         }
@@ -373,9 +378,9 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
         }
     }
     assert_eq!(read().provider, Provider::ChatGpt);
-    assert_eq!(read().chatgpt.account, Some(id));
-    assert!(read().chatgpt.image_input);
-    assert_eq!(read().chatgpt.model(), Some("fixture-chatgpt"));
+    assert_eq!(read().chatgpt.unwrap().account, Some(id));
+    assert!(read().chatgpt.unwrap().image_input);
+    assert_eq!(read().chatgpt.unwrap().model(), Some("fixture-chatgpt"));
     ui.write("/config\r\r");
     ui.wait(|screen| screen.contents().contains("> fixture-chatgpt (current)"));
     ui.write("\x03");
@@ -385,7 +390,7 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
     ui.wait(|screen| screen.contents().contains("2. other@example.org"));
     ui.write("\x1b[B\r");
     ui.wait(|screen| screen.contents().contains("> fixture-chatgpt"));
-    assert_eq!(read().chatgpt.account, Some(id));
+    assert_eq!(read().chatgpt.unwrap().account, Some(id));
     ui.write("\r\r");
     ui.wait(|screen| {
         screen
@@ -394,7 +399,7 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
             .count()
             == 2
     });
-    assert_eq!(read().chatgpt.account, Some(other_id));
+    assert_eq!(read().chatgpt.unwrap().account, Some(other_id));
     cache_openrouter_models(&ui);
     open_providers(&mut ui);
     ui.write("\r");
@@ -410,10 +415,10 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
     });
     assert_eq!(read().provider, Provider::OpenRouter);
     assert_eq!(
-        read().openrouter.header["Authorization"],
+        read().openrouter.unwrap().header["Authorization"],
         "Bearer saved-key"
     );
-    assert_eq!(read().openrouter.body["model"], "openrouter/free");
+    assert_eq!(read().openrouter.unwrap().body["model"], "openrouter/free");
     let text = fs::read_to_string(path).unwrap();
     assert!(text.contains("// user comment"));
     assert!(text.contains("fake-refresh"));
@@ -454,7 +459,7 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
     ui.write("fixture-key\r");
     ui.wait(|screen| screen.contents().contains("fixture/model-b"));
     assert_eq!(
-        read().openrouter.header["Authorization"],
+        read().openrouter.unwrap().header["Authorization"],
         "Bearer fixture-key"
     );
     assert_eq!(read().provider, Provider::ChatGpt);
@@ -462,7 +467,7 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
     ui.write("\x03");
     ui.wait(|screen| screen.contents().contains("Config cancelled"));
     assert_eq!(read().provider, Provider::ChatGpt);
-    assert_eq!(read().openrouter.body["model"], "");
+    assert_eq!(read().openrouter.unwrap().body["model"], "");
 
     open_providers(&mut ui);
     ui.write("\r");
@@ -472,7 +477,7 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
     ui.write("Bearer replacement-key\r");
     ui.wait(|screen| screen.contents().contains("fixture/model-b"));
     assert_eq!(
-        read().openrouter.header["Authorization"],
+        read().openrouter.unwrap().header["Authorization"],
         "Bearer replacement-key"
     );
     assert_eq!(read().provider, Provider::ChatGpt);
@@ -484,9 +489,12 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
     });
     let settings = read();
     assert_eq!(settings.provider, Provider::OpenRouter);
-    assert_eq!(settings.openrouter.body["model"], "fixture/model-b");
-    assert_eq!(settings.chatgpt.account, Some(id));
-    assert_eq!(settings.chatgpt.model(), Some("plan-model"));
+    assert_eq!(
+        settings.openrouter.unwrap().body["model"],
+        "fixture/model-b"
+    );
+    assert_eq!(settings.chatgpt.as_ref().unwrap().account, Some(id));
+    assert_eq!(settings.chatgpt.unwrap().model(), Some("plan-model"));
 }
 
 #[test]

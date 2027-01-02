@@ -677,6 +677,8 @@ mod tests {
             config
                 .llm_request_settings
                 .chatgpt
+                .as_mut()
+                .unwrap()
                 .body
                 .insert("model".into(), "fixture".into());
             let mut agent = Agent::new(config);

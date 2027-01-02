@@ -268,20 +268,15 @@ mod tests {
         let id = Uuid::new_v4();
         let settings = &mut config.llm_request_settings;
         settings.provider = Provider::ChatGpt;
-        settings.chatgpt.account = Some(id);
-        settings
-            .chatgpt
-            .body
-            .insert("model".into(), "fixture".into());
-        settings
-            .openrouter
-            .body
-            .insert("stream".into(), json!(false));
-        settings
-            .openrouter
+        let chatgpt = settings.chatgpt.as_mut().unwrap();
+        chatgpt.account = Some(id);
+        chatgpt.body.insert("model".into(), "fixture".into());
+        let openrouter = settings.openrouter.as_mut().unwrap();
+        openrouter.body.insert("stream".into(), json!(false));
+        openrouter
             .header
             .insert("Authorization".into(), "Bearer router-secret".into());
-        settings.custom.base_url = "http://127.0.0.1:1/never".into();
+        settings.custom.as_mut().unwrap().base_url = "http://127.0.0.1:1/never".into();
         config.save_at(&path).unwrap();
         let mut root: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         root["chatgpt_auth"] = json!({"host":Uuid::new_v4(),"accounts":[{
