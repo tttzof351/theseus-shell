@@ -209,14 +209,22 @@ impl ThemePicker {
                             .iter()
                             .any(|k| self.base["palette"].get(k).is_some())));
             let custom_messages = !PRESETS.iter().any(|p| {
-                let palette = themes::message_changes(&self.base, p);
-                let existing = &self.base["shell_settings"]["message_palette"];
-                let mut expected = palette["shell_settings"]["message_palette"].clone();
+                let mut expected = themes::message_changes(&self.base, p);
+                let shell = &self.base["shell_settings"];
+                expected["shell_settings"]["message_backgrounds"] =
+                    shell["message_backgrounds"].clone();
                 // Previous versions omitted the user fill from every preset.
-                if existing["user"].is_null() {
-                    expected["user"] = Value::Null;
+                if shell["message_palette"]["user"].is_null() {
+                    let user = &mut expected["shell_settings"]["message_palette"]["user"];
+                    if let Some(name) = user
+                        .take()
+                        .as_str()
+                        .and_then(|s| s.strip_prefix("#palette:"))
+                    {
+                        expected["palette"].as_object_mut().unwrap().remove(name);
+                    }
                 }
-                matches_patch(existing, &expected)
+                matches_patch(&self.base, &expected)
             });
             if custom_terminal || custom_messages {
                 self.confirm = Some(match self.section {
@@ -540,6 +548,86 @@ mod tests {
         }
     }
 
+    // Inspect the file written by /themes, before loading resolves references.
+    fn assert_rgb_only_in_palette(text: &str, terminal: &str, messages: &str) {
+        fn check(value: &Value, path: &str) {
+            match value {
+                Value::Object(map) => {
+                    for (name, value) in map {
+                        check(value, &format!("{path}.{name}"));
+                    }
+                }
+                Value::Array(items) => {
+                    for (i, value) in items.iter().enumerate() {
+                        check(value, &format!("{path}[{i}]"));
+                    }
+                }
+                Value::String(s) => assert!(
+                    !matches!(TerminalColor::parse(s), Some(TerminalColor::Rgb(..))),
+                    "unexpected RGB literal {s} at {path}"
+                ),
+                _ => {}
+            }
+        }
+        let mut root: Value = serde_json::from_str(text).unwrap();
+        let palette = root.as_object_mut().unwrap().remove("palette").unwrap();
+        assert!(palette.as_object().is_some_and(|map| !map.is_empty()));
+        check(&root, &format!("{terminal}/{messages}"));
+    }
+
+    #[test]
+    fn applying_any_theme_writes_rgb_only_in_the_root_palette() {
+        let config = AgentConfig::default_empty();
+        let base = themes::snapshot(&config);
+        for preset in PRESETS {
+            let patch = Section::Terminal.patch(&base, preset.name);
+            let text =
+                patch_config_jsonc_text(&config.to_jsonc(), ConfigPatch::Theme(patch)).unwrap();
+            assert_rgb_only_in_palette(&text, preset.name, preset.name);
+        }
+    }
+
+    #[test]
+    fn theme_message_colors_are_independent_and_do_not_overwrite_shared_names() {
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        root["palette"]["message-user"] = "#abcdef".into();
+        root["palette"]["message-tool-call"] = "#123456".into();
+        root["shell_settings"]["message_palette"]["tool_call"] =
+            "#palette:message-tool-call".into();
+        root["shell_settings"]["shell_highlight"]["command"] =
+            serde_json::json!(["bold", "#palette:message-tool-call"]);
+        let snapshot = themes::snapshot(&AgentConfig::from_jsonc(&root.to_string()).unwrap());
+        let patch = Section::Messages.patch(&snapshot, "Mist");
+        let text = patch_config_jsonc_text(&root.to_string(), ConfigPatch::Theme(patch)).unwrap();
+        let mut saved: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved["palette"]["message-user"], "#abcdef");
+        assert_eq!(saved["palette"]["message-tool-call"], "#123456");
+        assert_eq!(saved["palette"]["message-user-2"], "#E6DEF2");
+        assert_eq!(saved["palette"]["message-tool-call-2"], "#F3E3D5");
+        let config = AgentConfig::from_jsonc(&text).unwrap();
+        let base = themes::snapshot(&config);
+        assert_eq!(Section::Messages.current(&base), "Mist");
+        saved["palette"]["message-llm-reasoning"] = "#abcdef".into();
+        let edited = AgentConfig::from_jsonc(&saved.to_string()).unwrap();
+        let fills = edited.shell_settings.message_palette;
+        assert_eq!(fills.llm_reasoning, TerminalColor::parse("#abcdef"));
+        assert_eq!(fills.llm_content, TerminalColor::parse("#D5EBE6"));
+        assert_eq!(
+            Section::Messages.current(&themes::snapshot(&edited)),
+            "Custom"
+        );
+        let mut picker = ThemePicker::new(&edited);
+        picker.choose_backgrounds(&edited);
+        assert!(
+            picker
+                .save(std::path::Path::new("unused"), "Mist")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(picker.confirm, Some("Replace custom message backgrounds?"));
+    }
+
     #[test]
     fn themes_preview_matches_saved_config_across_all_transitions() {
         let mut names = HashSet::new();
@@ -600,8 +688,24 @@ mod tests {
                 let patch = menu.section.patch(&menu.base, fills.name);
                 let preview = themes::preview(&menu.base, &patch).unwrap();
                 let updated = patch_config_jsonc_text(&text, ConfigPatch::Theme(patch)).unwrap();
+                assert_rgb_only_in_palette(&updated, theme.name, fills.name);
                 let applied = AgentConfig::from_jsonc(&updated).unwrap();
-                assert_eq!(applied.palette, saved.palette);
+                let snapshot = themes::snapshot(&applied);
+                for (name, value) in menu.base["palette"].as_object().unwrap() {
+                    if !name.starts_with("message-") {
+                        assert_eq!(&snapshot["palette"][name], value);
+                    }
+                }
+                for value in snapshot["shell_settings"]["message_palette"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                {
+                    if !value.is_null() {
+                        let name = value.as_str().unwrap().strip_prefix("#palette:").unwrap();
+                        assert!(snapshot["palette"][name].is_string());
+                    }
+                }
                 assert_eq!(
                     applied.shell_settings.appearance,
                     saved.shell_settings.appearance
@@ -614,7 +718,6 @@ mod tests {
                     applied.shell_settings.message_palette,
                     preview.message_palette
                 );
-                let snapshot = themes::snapshot(&applied);
                 assert_eq!(Section::Terminal.current(&snapshot), theme.name);
                 assert_eq!(Section::Messages.current(&snapshot), fills.name);
             }

@@ -346,8 +346,9 @@ fn themes_preview_cancel_save_and_restore_terminal_colors() -> io::Result<()> {
 
     assert_eq!(
         config["shell_settings"]["message_palette"]["user"],
-        "#352E49"
+        "#palette:message-user"
     );
+    assert_eq!(config["palette"]["message-user"], "#352E49");
     app.write("ocean")?;
     let messages = app.wait_until(|b| {
         let screen = screen_text(b);
@@ -364,11 +365,12 @@ fn themes_preview_cancel_save_and_restore_terminal_colors() -> io::Result<()> {
     let applied = app.wait_until(|b| b.len() > messages.len() && settled_prompt_is_visible(b))?;
     assert!(find_bytes(&applied[saved.len()..], b"\x1b]11;").is_none());
     let themed: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    assert_eq!(themed["palette"], config["palette"]);
+    assert_eq!(themed["palette"]["canvas"], config["palette"]["canvas"]);
     assert_eq!(
         themed["shell_settings"]["message_palette"]["user"],
-        "#282F51"
+        "#palette:message-user"
     );
+    assert_eq!(themed["palette"]["message-user"], "#282F51");
 
     app.write("/themes\r\r")?;
     app.wait_until(|b| screen_text(b).contains("Current — Ocean"))?;
@@ -400,8 +402,9 @@ fn themes_preview_cancel_save_and_restore_terminal_colors() -> io::Result<()> {
     let updated: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
     assert_eq!(
         updated["shell_settings"]["message_palette"]["user"],
-        "#281D39"
+        "#palette:message-user"
     );
+    assert_eq!(updated["palette"]["message-user"], "#281D39");
     assert_eq!(updated["shell_settings"]["message_backgrounds"], true);
     app.write("/help\r")?;
     let help = app.wait_until(|b| {

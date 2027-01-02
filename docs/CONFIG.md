@@ -404,19 +404,21 @@ already in terminal scrollback keep their original styling.
 | Blossom · rose quartz | Nebula · midnight violet |
 | Glacier · ice blue | Espresso · roasted coffee |
 
-Theseus saves concrete colors and [palette references](#color-palette) in
-the active workspace config or the file selected with `--config`. You can
-edit any of them afterwards. For example, to keep Dark and change only its
-background, replace `shell_settings.background` with `"#18202A"`. Theseus
-reads that value on the next launch and shows **Current — Custom**.
-No theme name is required.
+Built-in themes store RGB values in the top-level [`palette`](#color-palette).
+The color settings in `shell_settings` use references such as `#palette:canvas`.
+Theseus saves the changes in the active workspace config or the file selected
+with `--config`. To change the Dark background, edit `palette.canvas`.
+The next launch shows **Current — Custom**.
 
-A terminal preset updates shared palette entries, which also affects
-other references to those entries. The second step changes only
-`shell_settings.message_backgrounds` and `shell_settings.message_palette`.
-Choosing a preset enables fills. Theseus asks before replacing custom colors
-or applying a preview over colors changed by another session. It keeps
-comments, unrelated palette names, syntax attributes and disabled highlights.
+A terminal preset updates shared palette entries, which also affects other
+references to those entries. The second step updates the message colors in
+`palette`, their references in `shell_settings.message_palette` and the
+`message_backgrounds` switch. If a terminal style uses a message color,
+Theseus gives the new fill a separate name to preserve that style.
+
+Theseus asks before replacing custom colors or applying a preview over colors
+changed by another session. It keeps comments, unrelated palette names,
+syntax attributes and disabled highlights.
 
 New and upgraded configs start with the following fields in `shell_settings`.
 Migration adds only missing fields and leaves existing colors intact.
@@ -510,7 +512,7 @@ It keeps unmatched colors, styles, comments and `null` values.
 
 All 20 default colors use fixed RGB values so the same palette works across
 truecolor terminals. The 16 ANSI shades match Ghostty’s Apple System Colors
-Light theme. Migration leaves an existing `palette` object unchanged.
+Light theme.
 
 ## Message backgrounds
 
@@ -519,6 +521,35 @@ tool calls, tool output, reasoning and replies. `message_palette.user`
 applies to questions sent to the agent, including follow-ups. It defaults
 to `null` in new and existing configs until you choose a colored preset.
 Drafts and commands you run yourself keep the terminal background.
+
+For example, the Mist preset saves these colors and references in `config.jsonc`.
+
+```jsonc
+{
+  "palette": {
+    "message-user": "#E6DEF2",
+    "message-tool-call": "#F3E3D5",
+    "message-tool-output": "#D8E4F5",
+    "message-llm-content": "#D5EBE6",
+    "message-llm-reasoning": "#D5EBE6"
+  },
+  "shell_settings": {
+    "message_palette": {
+      "user": "#palette:message-user",
+      "tool_call": "#palette:message-tool-call",
+      "tool_output": "#palette:message-tool-output",
+      "llm_content": "#palette:message-llm-content",
+      "llm_reasoning": "#palette:message-llm-reasoning"
+    }
+  }
+}
+```
+
+Edit `palette.message-llm-reasoning` to change the reasoning background
+independently of replies. On startup, Theseus moves older sets of five
+RGB literals into an existing palette when they exactly match a built-in
+preset and the new names are free. Partial sets, custom colors and existing
+references stay as written.
 
 When mixing light and dark presets, Theseus picks a contrasting text color
 if its RGB text would be hard to read on the fill. External programs keep

@@ -353,27 +353,101 @@ pub(crate) fn changes(base: &Value, preset: &Preset) -> Value {
     patch
 }
 
-pub(crate) fn message_changes(base: &Value, preset: &Preset) -> Value {
-    let palette = match preset.messages {
-        Some([user, call, output, answer]) => {
-            let color = |rgb: u32| {
+impl Preset {
+    pub(super) fn message_colors(
+        &self,
+    ) -> [(&'static str, &'static str, Option<TerminalColor>); 5] {
+        let [user, call, output, answer] = match self.messages {
+            Some(fills) => fills.map(|rgb| {
                 let [_, r, g, b] = rgb.to_be_bytes();
                 Some(TerminalColor::Rgb(r, g, b))
+            }),
+            None => {
+                let classic = super::MessagePalette::default();
+                [
+                    None,
+                    classic.tool_call,
+                    classic.tool_output,
+                    classic.llm_content,
+                ]
+            }
+        };
+        [
+            ("user", "message-user", user),
+            ("tool_call", "message-tool-call", call),
+            ("tool_output", "message-tool-output", output),
+            ("llm_content", "message-llm-content", answer),
+            ("llm_reasoning", "message-llm-reasoning", answer),
+        ]
+    }
+}
+
+fn uses_reference(value: &Value, reference: &str) -> bool {
+    match value {
+        Value::Object(fields) => fields.values().any(|v| uses_reference(v, reference)),
+        Value::Array(items) => items.iter().any(|v| uses_reference(v, reference)),
+        _ => value == reference,
+    }
+}
+
+pub(crate) fn message_changes(base: &Value, preset: &Preset) -> Value {
+    let shell = &base["shell_settings"];
+    let mut colors = json!({});
+    let mut refs = json!({});
+    for (index, (field, name, fill)) in preset.message_colors().into_iter().enumerate() {
+        let Some(fill) = fill else {
+            refs[field] = Value::Null;
+            continue;
+        };
+        let rgb = fill.literal();
+        // Classic uses the original default references when available.
+        if preset.messages.is_none() {
+            let pale = match field {
+                "tool_call" => "pale-orange",
+                "tool_output" => "pale-blue",
+                _ => "pale-green",
             };
-            super::MessagePalette {
-                user: color(user),
-                tool_call: color(call),
-                tool_output: color(output),
-                llm_content: color(answer),
-                llm_reasoning: color(answer),
+            if base["palette"][pale]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&rgb))
+            {
+                refs[field] = json!(format!("#palette:{pale}"));
+                continue;
             }
         }
-        None => super::MessagePalette::default(),
-    };
-    let colors = Palette::read(base.as_object().unwrap()).expect("validated theme snapshot");
-    json!({"shell_settings":{
+        // A user may already own this name or share it with terminal styles.
+        // Reuse our slot on subsequent selections, otherwise allocate a free one.
+        let mut key = name.to_owned();
+        let mut suffix = 2;
+        loop {
+            let reference = format!("#palette:{key}");
+            // Classic leaves the previous preset's slots unused. They can
+            // be reused unless a terminal setting now refers to them.
+            let reusable = shell["message_palette"][field] == reference
+                || PRESETS.iter().any(|p| {
+                    p.message_colors()[index]
+                        .2
+                        .is_some_and(|c| base["palette"][&key] == c.literal())
+                });
+            if base["palette"].get(&key).is_none()
+                || (reusable
+                    && !shell
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .any(|(k, v)| k != "message_palette" && uses_reference(v, &reference)))
+            {
+                colors[&key] = json!(rgb);
+                refs[field] = json!(reference);
+                break;
+            }
+            key = format!("{name}-{suffix}");
+            suffix += 1;
+        }
+    }
+    json!({"palette":colors,"shell_settings":{
         "message_backgrounds":true,
-        "message_palette":palette.to_json(&colors)
+        "message_palette":refs
     }})
 }
 

@@ -59,6 +59,7 @@ struct SectionUpdates {
     add_tool_output_lines: bool,
     add_message_backgrounds: bool,
     add_message_palette: bool,
+    legacy_fills: Option<&'static super::themes::Preset>,
     add_theme_fields: bool,
     add_palette: bool,
     add_auto_compact: bool,
@@ -80,6 +81,7 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
         && !updates.add_tool_output_lines
         && !updates.add_message_backgrounds
         && !updates.add_message_palette
+        && updates.legacy_fills.is_none()
         && !updates.add_theme_fields
         && !updates.add_palette
         && !updates.add_auto_compact
@@ -196,6 +198,24 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     }
     if updates.add_palette {
         migrate_colors(&object);
+    }
+    if let Some(preset) = updates.legacy_fills {
+        let palette = object
+            .object_value("palette")
+            .ok_or_else(|| invalid("Expected palette"))?;
+        let messages = object
+            .object_value("shell_settings")
+            .and_then(|s| s.object_value("message_palette"))
+            .ok_or_else(|| invalid("Expected message_palette"))?;
+        for (field, key, color) in preset.message_colors() {
+            let Some(color) = color else { continue };
+            let literal = messages
+                .get(field)
+                .and_then(|p| p.value()?.as_string_lit())
+                .ok_or_else(|| invalid("Expected color literal"))?;
+            palette.append(key, color.literal().into());
+            literal.set_raw_value(serde_json::json!(format!("#palette:{key}")).to_string());
+        }
     }
     if updates.add_message_palette {
         let colors = if updates.add_palette {
@@ -577,6 +597,28 @@ fn migrate_logging_limit(object: &jsonc_parser::cst::CstObject, limit: usize) ->
     Ok(())
 }
 
+// Only convert complete preset fills. Leave aliases, partial overrides and
+// existing names in a user palette alone, even if a single RGB matches.
+fn legacy_message_preset(root: &Object<'_>) -> Option<&'static super::themes::Preset> {
+    let palette = root.get_object("palette")?;
+    let messages = root
+        .get_object("shell_settings")?
+        .get_object("message_palette")?;
+    if messages.get_string("user")?.value.len() != 7 {
+        return None;
+    }
+    super::themes::PRESETS.iter().find(|preset| {
+        preset.message_colors().iter().all(|(field, key, color)| {
+            palette.get(key).is_none()
+                && color.is_some_and(|rgb| {
+                    messages
+                        .get_string(field)
+                        .is_some_and(|s| s.value.eq_ignore_ascii_case(&rgb.literal()))
+                })
+        })
+    })
+}
+
 fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)> {
     let parsed = parse_to_ast(
         text,
@@ -748,6 +790,7 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
             || workspace.is_none_or(|s| s.get("env").is_none())
             || prompt.is_none_or(|p| p.get("show_workspace").is_none()),
         add_palette: root.get("palette").is_none(),
+        legacy_fills: legacy_message_preset(root),
         add_auto_compact: root
             .get_object("agent_settings")
             .is_some_and(|s| s.get("auto_compact").is_none()),
@@ -1312,6 +1355,47 @@ mod tests {
                     .to_string()
                     .contains("shell_settings.background")
             );
+        }
+    }
+
+    #[test]
+    fn theme_migration_moves_matching_message_fills_once_and_preserves_overrides() {
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        root["shell_settings"]["message_palette"] = serde_json::json!({
+            "user":"#E6DEF2", "tool_call":"#F3E3D5", "tool_output":"#D8E4F5",
+            "llm_content":"#D5EBE6", "llm_reasoning":"#D5EBE6"
+        });
+        root["shell_settings"]["message_backgrounds"] = false.into();
+        let old = root
+            .to_string()
+            .replace(r##""#D8E4F5""##, r##"/* preserve */ "#D8E4F5""##);
+        let file = File::new(&old);
+        let before = AgentConfig::parse_normalized(&old).unwrap();
+        let saved = load(&file.0).unwrap();
+        assert_eq!(before.shell_settings, saved.shell_settings);
+        let text = fs::read_to_string(&file.0).unwrap();
+        assert!(text.contains("/* preserve */"));
+        let snapshot = super::super::themes::snapshot(&saved);
+        assert_eq!(snapshot["palette"]["message-tool-output"], "#D8E4F5");
+        assert_eq!(
+            snapshot["shell_settings"]["message_palette"]["llm_reasoning"],
+            "#palette:message-llm-reasoning"
+        );
+        assert_eq!(
+            snapshot["shell_settings"]["message_palette"]["llm_content"],
+            "#palette:message-llm-content"
+        );
+        assert!(matches!(normalize(&text).unwrap(), Cow::Borrowed(_)));
+        for modified in [
+            old.replace("#D8E4F5", "#123456"),
+            old.replace("#D8E4F5", "#palette:pale-blue"),
+            old.replace(
+                r#""palette":{"#,
+                r##""palette":{"message-user":"#123456","##,
+            ),
+        ] {
+            assert!(matches!(normalize(&modified).unwrap(), Cow::Borrowed(_)));
         }
     }
 
