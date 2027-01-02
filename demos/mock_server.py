@@ -25,10 +25,15 @@ class Scenario:
         messages = request["messages"]
         previous = self.steps[self.index - 1] if self.index else {}
         if "tool" in previous:
-            last = messages[-1]
+            follow_up = step.get("follow_up", False)
+            last = messages[-2] if follow_up else messages[-1]
             if last["role"] != "tool" or last["tool_call_id"] != f"call_{self.index}":
                 raise ValueError("missing result for the previous tool call")
             text = last["content"]
+            if follow_up:
+                if json.loads(text)["status"] != "running" or messages[-1]["role"] != "user":
+                    raise ValueError("expected a question while the tool was running")
+                text = messages[-1]["content"]
         else:
             text = "\n".join(m["content"] for m in messages if m["role"] == "user")
         for expected in step.get("expect", []):

@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {
+      "expect": ["what is left to do?"],
+      "tool": "bash",
+      "arguments": {"command": "cat tasks.txt"}
+    },
+    {
+      "expect": ["[x] Write release notes", "[ ] Publish the package"],
+      "content": "One task left — **publish the package**."
+    }
+  ]
+}

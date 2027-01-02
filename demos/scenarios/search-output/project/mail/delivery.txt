@@ -1,0 +1,6 @@
+09:41:10  INFO   Queued 3 messages
+09:41:11  OK     #104  Welcome
+09:41:12  OK     #105  Order receipt
+09:41:17  ERROR  #106  Password reset — SMTP timeout
+09:41:22  RETRY  #106  Delivered on attempt 2
+09:41:22  INFO   Queue empty

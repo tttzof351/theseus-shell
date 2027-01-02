@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "expect": ["run the mail tests"],
+      "tool": "bash",
+      "arguments": {"command": "python3 -u test_delivery.py"}
+    },
+    {
+      "follow_up": true,
+      "expect": ["what are you running?"],
+      "content": "I’m running **test_delivery.py**."
+    },
+    {
+      "expect": ["<tool_completed>", "<exit_code>0</exit_code>", "PASS: delivered on the second attempt"],
+      "content": "**Passed.** The retry succeeded after the timeout."
+    }
+  ]
+}
