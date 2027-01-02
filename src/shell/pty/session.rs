@@ -76,28 +76,8 @@ pub struct PersistentShellSession {
     resize_thread: Option<thread::JoinHandle<()>>,
 }
 
-/// The editor and the agent worker take turns owning the PTY protocol.
-#[derive(Clone)]
-pub(crate) struct SharedShell(Arc<Mutex<PersistentShellSession>>);
-
-impl std::fmt::Debug for SharedShell {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SharedShell").finish_non_exhaustive()
-    }
-}
-
-impl SharedShell {
-    pub(crate) fn start(config: PersistentShellConfig) -> io::Result<Self> {
-        let session = PersistentShellSession::start(config)?;
-        Ok(Self(Arc::new(Mutex::new(session))))
-    }
-
-    pub(crate) fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, PersistentShellSession>> {
-        self.0
-            .lock()
-            .map_err(|_| io::Error::other("shell session poisoned"))
-    }
-}
+#[cfg(unix)]
+pub(crate) use subshell::ToolShell;
 
 impl PersistentShellSession {
     pub fn start(config: PersistentShellConfig) -> io::Result<Self> {
@@ -927,9 +907,13 @@ mod tests {
             .unwrap();
             assert_success(&mut session, ". ./activate; cd project", "");
             let initial_dir = session.current_working_dir().unwrap();
-            let mut run = |cmd: &str| {
+            let tools = session.tool_shell().unwrap();
+            assert_success(&mut session, "cd ..; local_var=updated", "");
+            let run = |cmd: &str| {
                 let mut streams = [Vec::new(), Vec::new()];
-                let status = session
+                let status = tools
+                    .lock()
+                    .unwrap()
                     .run_subshell(cmd, &CancellationEvent::new(), |stream, bytes| {
                         streams[stream as usize].extend_from_slice(bytes);
                         Ok(())
@@ -955,11 +939,11 @@ mod tests {
             let (status, _) = run("printf 'unterminated");
             assert_ne!(status, 0, "{shell}");
             assert_eq!(
-                initial_dir,
+                initial_dir.parent().unwrap(),
                 session.current_working_dir().unwrap(),
                 "{shell}"
             );
-            assert_success(&mut session, "from_rc", "private:active");
+            assert_success(&mut session, "from_rc", "updated:active");
         }
     }
 
@@ -981,6 +965,10 @@ mod tests {
             ];
             let mut streams = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
             let statuses = session
+                .tool_shell()
+                .unwrap()
+                .lock()
+                .unwrap()
                 .run_subshells(&commands, &CancellationEvent::new(), |i, stream, bytes| {
                     streams[2 * i + stream as usize].extend_from_slice(bytes);
                     Ok(())
@@ -1008,7 +996,7 @@ mod tests {
                 let _home = home;
                 let cancel = CancellationEvent::new();
                 let mut output = Vec::new();
-                let result = session.run_subshell(
+                let result = session.tool_shell().unwrap().lock().unwrap().run_subshell(
                     "session_value=agent; sleep 12 & printf 'ready\\n'; wait",
                     &cancel,
                     |_, bytes| {

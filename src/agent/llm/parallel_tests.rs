@@ -3,10 +3,14 @@ use super::*;
 use crate::{
     agent::AgentRunContext,
     common::{events::BlockKind, tmp_files::JobDirectory},
-    shell::pty::{PersistentShellConfig, SharedShell},
+    shell::pty::{PersistentShellConfig, PersistentShellSession},
 };
 
-fn setup(url: String, dir: &JobDirectory, interactive: bool) -> (Agent, AgentRunContext) {
+fn setup(
+    url: String,
+    dir: &JobDirectory,
+    interactive: bool,
+) -> (Agent, AgentRunContext, Option<PersistentShellSession>) {
     let mut agent = agent(url);
     agent
         .header
@@ -17,18 +21,16 @@ fn setup(url: String, dir: &JobDirectory, interactive: bool) -> (Agent, AgentRun
         tmp_dir: Some(dir.0.clone()),
         ..Default::default()
     };
-    if interactive {
-        context.shell_session = Some(
-            SharedShell::start(PersistentShellConfig {
-                shell: context.shell.clone(),
-                env_vars: vec![("HOME".into(), dir.0.display().to_string())],
-                working_dir: context.working_dir.clone(),
-            })
-            .unwrap(),
-        );
-    }
-
-    (agent, context)
+    let mut shell = interactive.then(|| {
+        PersistentShellSession::start(PersistentShellConfig {
+            shell: context.shell.clone(),
+            env_vars: vec![("HOME".into(), dir.0.display().to_string())],
+            working_dir: context.working_dir.clone(),
+        })
+        .unwrap()
+    });
+    context.shell_session = shell.as_mut().map(|s| s.tool_shell().unwrap());
+    (agent, context, shell)
 }
 
 #[test]
@@ -102,7 +104,7 @@ fn parallel_tool_turn_round_trips_ordered_results_for_both_shell_modes() {
                 stream.write_all(done().as_bytes()).unwrap();
             }
         });
-        let (mut agent, mut context) = setup(url, &dir, interactive);
+        let (mut agent, mut context, _shell) = setup(url, &dir, interactive);
         let (sink, events) = EventSink::channel(context.cancellation.clone());
         context.output = Some(sink);
         let reader = thread::spawn(move || {
@@ -156,8 +158,7 @@ fn parallel_cancel_stops_both_commands_and_pairs_pending_calls() {
             let frame = json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":calls},"finish_reason":"tool_calls"}]});
             write!(stream, "data: {frame}\n\ndata: [DONE]\n\n").unwrap();
         });
-        let (mut agent, mut context) = setup(url, &dir, interactive);
-        let shell = context.shell_session.clone();
+        let (mut agent, mut context, shell) = setup(url, &dir, interactive);
         let cancel = context.cancellation.clone();
         let (sink, events) = EventSink::channel(cancel.clone());
         context.output = Some(sink);
@@ -217,8 +218,8 @@ fn parallel_cancel_stops_both_commands_and_pairs_pending_calls() {
             assert_eq!(msg.tool_call_id.as_ref().unwrap(), &format!("c{i}"));
             assert!(msg.content_text().unwrap().contains("interrupted"));
         }
-        if let Some(shell) = shell {
-            let out = shell.lock().unwrap().run_command("printf READY").unwrap();
+        if let Some(mut shell) = shell {
+            let out = shell.run_command("printf READY").unwrap();
             assert!(out.transcript_lossy().contains("READY"));
         }
     }
@@ -261,7 +262,7 @@ fn parallel_opt_in_does_not_cross_an_unmarked_command() {
         let body = json!({"choices":[{"message":message}]}).to_string();
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     });
-    let (mut agent, mut context) = setup(url, &dir, false);
+    let (mut agent, mut context, _shell) = setup(url, &dir, false);
     agent.tool_output_lines = Some(0);
     let (sink, events) = EventSink::channel(context.cancellation.clone());
     context.output = Some(sink);
@@ -350,13 +351,10 @@ fn background_bash_releases_the_shell_and_exposes_live_log_to_next_tool() {
             write!(stream, "data: {frame}\n\n").unwrap();
             stream.write_all(b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n").unwrap();
         });
-        let (mut agent, mut context) = setup(url, &dir, interactive);
-        if let Some(session) = &context.shell_session {
-            session
-                .lock()
-                .unwrap()
-                .run_command("export BG_VAR=fixture")
-                .unwrap();
+        let (mut agent, mut context, mut shell) = setup(url, &dir, interactive);
+        if let Some(session) = &mut shell {
+            session.run_command("export BG_VAR=fixture").unwrap();
+            context.shell_session = Some(session.tool_shell().unwrap());
         } else {
             context.env_vars.push(("BG_VAR".into(), "fixture".into()));
         }

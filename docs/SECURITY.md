@@ -21,9 +21,9 @@ the same cloud credentials as your shell.
 
 | Execution mode | What the command inherits |
 | --- | --- |
-| Interactive foreground | A fresh subshell of the live session, including its directory, variables, functions, aliases and active virtual environment. |
+| Interactive foreground | A fresh subshell with the directory, variables, functions, aliases and virtual environment captured when the agent task started. |
 | Non-interactive (`-p`) | A separate shell for each call with the invocation’s working directory and environment. |
-| Background (`background: true`) | A separate shell with the current directory and exported environment. |
+| Background (`background: true`) | A separate shell with the task’s working directory and exported environment. |
 
 The [subshell](CONFIG.md#shell-context) keeps changes such as `cd` and
 `export` local to the call. File changes and remote actions persist. Standard
@@ -34,8 +34,10 @@ separate settings and history but share the same operating system account.
 ## During and after execution
 
 - A [follow-up question](CONFIG.md#follow-up-questions) leaves running tools
-  active. Press **Ctrl+C** to cancel foreground work. Cancellation cannot
-  undo a file change or recall a network request.
+  active. At the Theseus prompt, **Ctrl+C** cancels the agent’s foreground
+  work. While your own shell command owns the terminal, **Ctrl+C** goes
+  to that command. Cancellation cannot undo a file change or recall a
+  network request.
 - [Parallel commands](CONFIG.md#parallel-tool-calls) share the filesystem.
   The model declares which calls are independent. Theseus does not check
   whether they touch the same files.

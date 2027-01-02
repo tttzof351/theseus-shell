@@ -64,7 +64,7 @@ pub struct Agent {
 pub struct AgentRunContext {
     pub shell: PathBuf,
     #[cfg(unix)]
-    pub(crate) shell_session: Option<crate::shell::pty::SharedShell>,
+    pub(crate) shell_session: Option<crate::shell::pty::ToolShell>,
     pub(crate) job_scope: uuid::Uuid,
     pub(crate) inbox: super::inbox::Inbox,
     pub(crate) live_status: Option<super::status::LiveStatus>,

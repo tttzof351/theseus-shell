@@ -39,6 +39,7 @@ pub(super) struct Store {
     session: String,
     draft: Option<i64>,
     running: Option<(i64, Instant)>,
+    running_agent: Option<(i64, Instant)>,
 }
 
 pub(super) struct Run {
@@ -85,6 +86,7 @@ impl Store {
             session: Uuid::new_v4().to_string(),
             draft: None,
             running: None,
+            running_agent: None,
         })
     }
 
@@ -314,7 +316,12 @@ impl Store {
         if let Some(id) = self.draft {
             tx.execute("DELETE FROM history WHERE id=?1", [id])?;
         }
-        if let Some((id, _)) = self.running {
+        let slot = if entry.kind == HistoryKind::Agent {
+            &mut self.running_agent
+        } else {
+            &mut self.running
+        };
+        if let Some((id, _)) = *slot {
             tx.execute("UPDATE history SET owner_pid=NULL WHERE id=?1", [id])?;
         }
         // Keep running input visible to the editor, but protect it from
@@ -334,12 +341,12 @@ impl Store {
             ],
         )?;
         let id = tx.last_insert_rowid();
-        if !running || self.running.is_some() {
+        if !running || slot.is_some() {
             Self::prune_input(&tx, self.limits)?;
         }
         tx.commit()?;
         self.draft = None;
-        self.running = running.then(|| (id, Instant::now()));
+        *slot = running.then(|| (id, Instant::now()));
         Ok(())
     }
 
@@ -386,7 +393,8 @@ impl Store {
         shared: bool,
         output: Option<&shell_history::Output>,
     ) -> rusqlite::Result<Option<i64>> {
-        let Some((id, started)) = self.running.take() else {
+        // A terminal lease always finishes before polling agent completion.
+        let Some((id, started)) = self.running.take().or_else(|| self.running_agent.take()) else {
             return Ok(None);
         };
         let tx = self
@@ -1114,6 +1122,26 @@ mod tests {
             fixture.open().snapshot(None).unwrap().entries,
             [shell("one"), shell("two")]
         );
+    }
+
+    #[test]
+    fn shell_exit_does_not_complete_a_running_question() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        let question = HistoryEntry {
+            kind: HistoryKind::Agent,
+            ..shell("question")
+        };
+        store.record(&question, None).unwrap();
+        store.record(&shell("false"), None).unwrap();
+        store.finish(Some(1), false, None).unwrap();
+        let runs = store.runs().unwrap();
+        assert_eq!(runs[0].code, Some(1));
+        assert!(runs[1].running);
+        store.finish(Some(0), false, None).unwrap();
+        let runs = store.runs().unwrap();
+        assert_eq!(runs[1].code, Some(0));
+        assert!(!runs[1].running);
     }
 
     #[test]

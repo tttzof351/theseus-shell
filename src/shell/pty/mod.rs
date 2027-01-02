@@ -5,7 +5,9 @@ mod session;
 use portable_pty::{PtyPair, PtySize, native_pty_system};
 
 pub(crate) use output::PtyOutput;
-pub(crate) use session::{PersistentShellConfig, SharedShell};
+#[cfg(unix)]
+pub(crate) use session::ToolShell;
+pub(crate) use session::{PersistentShellConfig, PersistentShellSession};
 
 pub fn open_pty(size: PtySize) -> std::io::Result<PtyPair> {
     // Concurrent openpty calls can fail with errno -6 on macOS. Only guard

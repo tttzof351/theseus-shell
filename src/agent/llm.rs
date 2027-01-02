@@ -362,7 +362,7 @@ impl Agent {
         }
         let mut request = self.body.clone();
         if matches!(available, AvailableTools::WaitOnly) {
-            // A pinned tool may be absent while a foreground job owns the PTY.
+            // A pinned tool may be absent while a foreground job is outstanding.
             request.remove("tool_choice");
         }
         if self.chatgpt.is_some() {

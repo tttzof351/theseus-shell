@@ -276,6 +276,27 @@ impl OutputDocument {
             }
         }
     }
+    /// Reserve the position of the shell transcript before agent events
+    /// resume. Even a terminal clear only affects the pre-lease document.
+    pub(super) fn shell_boundary(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub(super) fn insert_shell_output(
+        &mut self,
+        boundary: usize,
+        lines: Vec<RenderLine>,
+        cleared: bool,
+    ) -> Option<u64> {
+        let deferred = self.blocks.split_off(boundary);
+        if cleared {
+            self.clear_visible();
+        }
+        let id = self.append_lines(lines);
+        self.blocks.extend(deferred);
+        id
+    }
+
     pub(super) fn append_lines(&mut self, lines: Vec<RenderLine>) -> Option<u64> {
         if lines.is_empty() {
             return None;

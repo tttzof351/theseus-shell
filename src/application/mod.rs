@@ -4,7 +4,7 @@ use crate::{
     agent::{AgentConfig, ShellCommandContext, config::model_catalog},
     common::{self, tmp_files::cleanup_expired_tmp_files_async},
     logging::AppLogger,
-    shell::pty::SharedShell,
+    shell::pty::PersistentShellSession,
     terminal_renderer::{IndexedPhysicalLayout, RenderLine, VirtualScreen},
 };
 use editor::UnifiedEditor;
@@ -111,7 +111,7 @@ struct Application {
     prompt: prompt::Prompt,
     shell_commands: crate::shell::command_routing::ShellCommands,
     completions: editor::completion::Service,
-    shell_session: Option<SharedShell>,
+    shell_session: Option<PersistentShellSession>,
     background: crate::agent::background::Jobs,
     last_shell_command: Option<ShellCommandContext>,
     active_draft: Option<(HistoryKind, HistoryMode)>,
@@ -120,6 +120,7 @@ struct Application {
     last_output_streamed: bool,
     last_command_status: i32,
     pending_command_log: Option<String>,
+    agent_command_log: Option<String>,
     plain: Option<plain::PlainFrontend>,
     pending_skills: Option<std::sync::mpsc::Receiver<Vec<crate::agent::skills::Skill>>>,
     pending_models: Option<std::sync::mpsc::Receiver<model_catalog::ModelCatalog>>,
@@ -205,6 +206,7 @@ impl Application {
             last_output_streamed: false,
             last_command_status: 0,
             pending_command_log: None,
+            agent_command_log: None,
             terminal: None,
             plain: None,
             pending_skills: None,

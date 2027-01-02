@@ -121,6 +121,23 @@ export const scenarios = {
       spinner: false,
     },
   },
+  'shell-during-tool': {
+    final: {
+      osc133: commands(0), spinner: false,
+      normalOnce: ['TOOL_READY', 'local-listing', 'LOCAL_WAIT', 'TOOL_DONE', 'FINISHED_TOOL'],
+    },
+  },
+  'vim-during-agent': {
+    editing: {
+      osc133: running, alternate: true, spinner: false,
+      screenContains: ['LIVE_EDITOR_ONLY'], screenExcludes: ['DURING_VIM', 'AFTER_VIM'],
+    },
+    final: {
+      osc133: commands(0), alternate: false, spinner: false,
+      normalOnce: ['BEFORE_VIM', 'DURING_VIM', 'AFTER_VIM'],
+      normalExcludes: ['LIVE_EDITOR'],
+    },
+  },
   'local-commands-tool': {
     final: {
       normalOnce: ['TOOL_START', '> /status', 'llm calls', 'TOOL_END', 'DONE_TOOL'],

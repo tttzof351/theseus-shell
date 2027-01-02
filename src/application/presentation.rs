@@ -300,6 +300,10 @@ impl Application {
 
     pub(super) fn clear_output(&mut self) {
         self.document.clear_visible();
+        self.clear_layout();
+    }
+
+    pub(super) fn clear_layout(&mut self) {
         self.transcript.clear();
         self.pending_submissions.clear();
         self.transcript_changed = true;

@@ -14,7 +14,11 @@ impl Application {
         let context = AgentRunContext {
             shell: self.shell_path.clone(),
             #[cfg(unix)]
-            shell_session: self.shell_session.clone(),
+            shell_session: self
+                .shell_session
+                .as_mut()
+                .map(|s| s.tool_shell())
+                .transpose()?,
             background: self.background.clone(),
             ui_colors: self.config.shell_settings.appearance.ui,
             shell_prompt: self.prompt.ansi(),
@@ -53,6 +57,10 @@ impl Application {
             .then_some(settings.message_palette);
         self.document.appearance = settings.appearance;
         self.document.start_operation(active.id, palette);
+        if active.ran_agent {
+            // Multiline /ask already owns a pending log entry.
+            self.agent_command_log = self.pending_command_log.take();
+        }
         self.active_operation = Some(active);
         Ok(())
     }
@@ -73,33 +81,13 @@ impl Application {
             match active.events.try_recv() {
                 Ok(event) => {
                     output_bytes += event.event.payload_bytes();
-                    let terminal =
-                        matches!(event.event, common::events::OutputEvent::Finished { .. });
-                    let operation = event.operation;
-                    let sequence = event.sequence;
-                    let (kind, block) = event.event.identity();
-                    let accepted = if operation != active.id {
-                        false
-                    } else if let Some(plain) = &mut self.plain {
-                        let rejected = plain.rejected_events;
-                        plain.apply(event, &mut io::stdout(), &mut io::stderr())?;
-                        plain.rejected_events == rejected
-                    } else {
-                        self.document.apply(event)
-                    };
-                    if accepted {
-                        active.finished |= terminal;
-                        changed = true;
-                    } else {
-                        log_rejected_backend_event(
-                            &self.logger,
-                            active.id,
-                            operation,
-                            sequence,
-                            kind,
-                            block,
-                        );
-                    }
+                    changed |= apply_event(
+                        active,
+                        &mut self.document,
+                        self.plain.as_mut(),
+                        &self.logger,
+                        event,
+                    )?;
                     if output_bytes >= 32 * 1024 && !active.cancellation.is_cancelled() {
                         break;
                     }
@@ -226,7 +214,13 @@ impl Application {
             // /config completes when the picker is submitted or cancelled.
             return Ok(true);
         }
-        self.finish_pending_command_log();
+        if ran_agent {
+            if let Some(input) = self.agent_command_log.take() {
+                self.log_command_finish(&input, None);
+            }
+        } else {
+            self.finish_pending_command_log();
+        }
         Ok(true)
     }
 
@@ -264,6 +258,69 @@ impl Application {
     pub(super) fn compact_agent(&mut self) -> io::Result<()> {
         self.start_operation(Operation::Compact)
     }
+}
+
+fn apply_event(
+    active: &mut crate::agent::worker::ActiveOperation,
+    document: &mut super::output_document::OutputDocument,
+    plain: Option<&mut plain::PlainFrontend>,
+    logger: &AppLogger,
+    event: common::events::BackendEvent,
+) -> io::Result<bool> {
+    let terminal = matches!(event.event, common::events::OutputEvent::Finished { .. });
+    let operation = event.operation;
+    let sequence = event.sequence;
+    let (kind, block) = event.event.identity();
+    let accepted = if operation != active.id {
+        false
+    } else if let Some(plain) = plain {
+        let rejected = plain.rejected_events;
+        plain.apply(event, &mut io::stdout(), &mut io::stderr())?;
+        plain.rejected_events == rejected
+    } else {
+        document.apply(event)
+    };
+    if accepted {
+        active.finished |= terminal;
+    } else {
+        log_rejected_backend_event(logger, active.id, operation, sequence, kind, block);
+    }
+
+    Ok(accepted)
+}
+
+/// The shell owns input and physical output until the terminal lease ends.
+/// Keep draining the bounded event channel without drawing over the shell.
+pub(super) fn during_shell<T>(
+    active: &mut crate::agent::worker::ActiveOperation,
+    document: &mut super::output_document::OutputDocument,
+    logger: &AppLogger,
+    run: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    use std::{
+        sync::mpsc::{RecvTimeoutError, TryRecvError, channel},
+        time::Duration,
+    };
+    std::thread::scope(|scope| {
+        // Disconnection also releases the reader if the command unwinds.
+        let (lease, released) = channel::<()>();
+        let drain = scope.spawn(move || -> io::Result<()> {
+            while !active.finished && released.try_recv() == Err(TryRecvError::Empty) {
+                match active.events.recv_timeout(Duration::from_millis(10)) {
+                    Ok(event) => {
+                        apply_event(active, document, None, logger, event)?;
+                    }
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            Ok(())
+        });
+        let output = run();
+        drop(lease);
+        drain.join().expect("agent event reader panicked")?;
+        output
+    })
 }
 
 pub(super) fn log_rejected_backend_event(

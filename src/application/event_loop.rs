@@ -117,7 +117,7 @@ pub(super) fn run_interactive_application(
             let presentation = match action {
                 TerminalAction::Command(command) => {
                     let previous_dir = app.working_dir.clone();
-                    if integration {
+                    if integration && app.active_operation.is_none() {
                         terminal::start_output(&mut stdout)?;
                     }
                     let result = app.run_shell_now(&command);
@@ -125,7 +125,7 @@ pub(super) fn run_interactive_application(
                         app.log_command_finish(&input, result.as_ref().err());
                     }
                     let presentation = result?.expect("managed command has a terminal lease");
-                    if integration {
+                    if integration && app.active_operation.is_none() {
                         app.prompt_due = false;
                         next_prompt = Some(PromptMark::Completed(app.last_command_status));
                     }

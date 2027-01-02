@@ -466,3 +466,103 @@ fn completion_during_generation_waits_for_the_answer_and_is_saved_once() -> io::
     }
     ui.app.exit()
 }
+
+#[test]
+fn user_shell_runs_while_agent_bash_is_waiting() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    fs::write(ui.app.home.join("local-listing"), "")?;
+    ui.app.write("/ask run tool\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.delta(tool_delta(
+        "printf 'TOOL_%s\\n' READY; while [ ! -f \"$HOME/release\" ]; do sleep 0.02; done; printf 'TOOL_%s\\n' DONE"
+    ))?;
+    ui.server.finish("tool_calls")?;
+    ui.wait(|s| s.contents().contains("TOOL_READY"))?;
+    ui.app.write("\x1b[200~ls \"$HOME\"\x1b[201~")?;
+    ui.wait(|s| {
+        s.contents().trim_end().ends_with("ls \"$HOME\"") && !s.contents().contains("local-listing")
+    })?;
+    ui.app.write("\r")?;
+    ui.wait(|s| s.contents().contains("local-listing") && spinner(s).is_some())?;
+    ui.app.write("printf 'LOCAL_%s\\n' WAIT; sleep 60\r")?;
+    ui.wait(|s| s.contents().contains("LOCAL_WAIT"))?;
+    ui.app.write("\x03")?;
+    ui.wait(|s| spinner(s).is_some() && s.contents().trim_end().ends_with('>'))?;
+    ui.app.write("/shell touch \"$HOME/release\"\r")?;
+    let request = ui.server.request()?;
+    let result = messages(&request).last().unwrap();
+    assert_eq!(result["role"], "tool");
+    assert!(result["content"].as_str().unwrap().contains("TOOL_DONE"));
+    assert!(!request.to_string().contains("local-listing"));
+    reply(&ui, "FINISHED_TOOL")?;
+    ui.wait(|s| spinner(s).is_none())?;
+    let events = log_events(&ui.app.home)?;
+    for input in [
+        "/ask run tool",
+        "ls \"$HOME\"",
+        "/shell touch \"$HOME/release\"",
+    ] {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["event"] == "command_finish" && e["fields"]["input"] == input)
+                .count(),
+            1,
+            "{input}"
+        );
+    }
+    ui.export_xterm("shell-during-tool")?;
+    ui.app.exit()
+}
+
+#[test]
+fn vim_owns_the_terminal_while_agent_streams_and_runs_a_tool() -> io::Result<()> {
+    let mut ui = Ui::start()?;
+    let file = ui.app.home.join("during-agent.txt");
+    ui.app.write("/ask keep working\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.content("BEFORE_VIM ")?;
+    ui.wait(|s| s.contents().contains("BEFORE_VIM"))?;
+    ui.app.write(&format!(
+        "vim -u NONE -U NONE -i NONE -n -N --cmd 'set t_RV= t_u7=' '{}'\r",
+        file.display()
+    ))?;
+    ui.wait(|s| s.alternate_screen() && s.contents().contains("during-agent.txt"))?;
+    ui.app.write("iLIVE_EDITOR")?;
+    ui.wait(|s| s.contents().contains("LIVE_EDITOR"))?;
+
+    // More events than the backend channel can hold. The next request
+    // must arrive before Vim releases the terminal.
+    for _ in 0..128 {
+        ui.server.content("word ")?;
+    }
+    ui.server.delta(tool_delta("printf 'DURING_%s\\n' VIM"))?;
+    ui.server.finish("tool_calls")?;
+    let request = ui.server.request()?;
+    let result = messages(&request).last().unwrap();
+    assert!(result["content"].as_str().unwrap().contains("DURING_VIM"));
+    ui.server.headers()?;
+    ui.server.content("AFTER_VIM")?;
+    ui.server.finish("stop")?;
+    ui.app.write("_ONLY")?;
+    ui.wait(|s| {
+        s.alternate_screen()
+            && s.contents().contains("LIVE_EDITOR_ONLY")
+            && !s.contents().contains("AFTER_VIM")
+    })?;
+    ui.xterm_checkpoint("editing");
+    ui.app.write("\x1b:wq\r")?;
+    ui.wait(|s| {
+        !s.alternate_screen() && s.contents().contains("AFTER_VIM") && spinner(s).is_none()
+    })?;
+    assert_eq!(fs::read_to_string(file)?, "LIVE_EDITOR_ONLY\n");
+    let history = ui.history();
+    assert!(!history.contains("LIVE_EDITOR"));
+    for marker in ["BEFORE_VIM", "DURING_VIM", "AFTER_VIM"] {
+        assert_eq!(history.matches(marker).count(), 1, "{history}");
+    }
+    ui.export_xterm("vim-during-agent")?;
+    ui.app.exit()
+}

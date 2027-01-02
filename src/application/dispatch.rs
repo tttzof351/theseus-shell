@@ -94,13 +94,23 @@ impl Application {
                 "renderer": "diff",
             }),
         );
+        let idle = self.active_operation.is_none();
         let result = self.execute_command_inner(input);
         if result.is_ok()
             && (interaction_needs_input(&self.interaction)
                 || self.active_operation.is_some()
                 || self.pending_shell.is_some())
         {
-            self.pending_command_log = Some(input.to_string());
+            if idle
+                && self
+                    .active_operation
+                    .as_ref()
+                    .is_some_and(|op| op.ran_agent)
+            {
+                self.agent_command_log = Some(input.into());
+            } else {
+                self.pending_command_log = Some(input.into());
+            }
         } else {
             self.log_command_finish(input, result.as_ref().err());
         }

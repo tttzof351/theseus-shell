@@ -151,18 +151,27 @@ impl Application {
                         && !active.cancellation.is_cancelled()
                         && key.code == KeyCode::Enter
                     {
+                        let hint =
+                            editor.route_hint(&self.shell_commands, self.working_dir.as_deref());
+                        if editor.mode == EditorMode::Shell
+                            || hint.is_some_and(|hint| {
+                                hint.route == crate::shell::command_routing::CommandRoute::Shell
+                            })
+                        {
+                            let outcome = editor.handle_enter();
+                            if matches!(outcome, EditorOutcome::Submit(_)) {
+                                self.document.split_for_command(active.id);
+                            }
+                            return self.finish_editor_outcome(outcome);
+                        }
                         let mode = match editor.mode {
-                            EditorMode::Command => editor
-                                .route_hint(&self.shell_commands, self.working_dir.as_deref())
-                                .and_then(|hint| {
-                                    (hint.route
-                                        == crate::shell::command_routing::CommandRoute::Agent)
-                                        .then_some(if hint.manual {
-                                            HistoryMode::SingleLineAsk
-                                        } else {
-                                            HistoryMode::SingleLine
-                                        })
-                                }),
+                            EditorMode::Command => hint.map(|hint| {
+                                if hint.manual {
+                                    HistoryMode::SingleLineAsk
+                                } else {
+                                    HistoryMode::SingleLine
+                                }
+                            }),
                             EditorMode::Ask => Some(HistoryMode::MultiLineAsk),
                             _ => None,
                         };

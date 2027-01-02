@@ -79,8 +79,8 @@ impl Job {
     }
 }
 
-// A foreground batch owns the PTY until completion. Never detach a worker on
-// early return, cancellation or a failed HTTP continuation.
+// Join the worker before releasing the shell snapshot, including on
+// cancellation or a failed HTTP continuation.
 pub(super) struct RunJobs<'a> {
     context: &'a AgentRunContext,
     foreground: HashMap<String, Job>,

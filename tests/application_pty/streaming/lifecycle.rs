@@ -369,7 +369,7 @@ fn streaming_paste_clear_and_multiline_history_keep_draft_until_explicit_enter()
     ui.wait(|screen| screen.contents().contains("BEFORE_CLEAR"))?;
     let marker = ui.app.home.join("draft-executed");
     let draft = format!("printf done > '{}'", marker.display());
-    ui.app.write(&format!("\x1b[200~{draft}\n\x1b[201~\r"))?;
+    ui.app.write(&format!("\x1b[200~{draft}\n\x1b[201~"))?;
     ui.wait(|screen| screen.contents().contains("draft-executed"))?;
     assert!(!marker.exists());
     ui.app.write("\x0c")?;

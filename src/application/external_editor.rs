@@ -45,15 +45,10 @@ impl Application {
             writeln!(file, "{original}")?;
         }
         drop(file);
-        let mut session = self
-            .shell_session
-            .as_ref()
-            .expect("interactive shell")
-            .lock()?;
+        let session = self.shell_session.as_mut().expect("interactive shell");
         let command = session.editor_command(&path)?;
         let output =
             session.run_command_with_terminal(&command, lease.input.clone(), &mut lease.writer)?;
-        drop(session);
         match output.status_code {
             Some(0) => {}
             Some(127) => return Err(io::Error::other("editor not found (check $EDITOR)")),

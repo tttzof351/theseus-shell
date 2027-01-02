@@ -371,9 +371,9 @@ fn managed_request_keeps_pasted_draft_and_requires_explicit_submit_after_complet
         .map_err(io::Error::other)?;
     app.wait_until(|bytes| waiting_spinner_row(bytes).is_some())?;
     let draft = format!("printf done > '{}'", marker.display());
-    app.write(&format!("\x1b[200~{draft}\n\x1b[201~\r"))?;
+    app.write(&format!("\x1b[200~{draft}\n\x1b[201~"))?;
     app.wait_until(|bytes| screen_text(bytes).contains("draft-executed"))?;
-    assert!(!marker.exists(), "busy paste or Enter executed a command");
+    assert!(!marker.exists(), "paste executed a command without Enter");
     held.release.send(()).map_err(io::Error::other)?;
     app.wait_until(|bytes| {
         let text = screen_text(bytes);

@@ -195,9 +195,10 @@ return exit code 2 with a diagnostic on stderr.
 
 ## Shell context
 
-In an interactive session, each foreground `bash` call runs in a fresh subshell of
-your current shell. It inherits the working directory, variables, functions,
-aliases and active virtual environment. Standard input comes from `/dev/null`.
+When you start an agent task, Theseus takes a snapshot of your interactive
+shell. Each foreground `bash` call runs in a fresh subshell with the working
+directory, variables, functions, aliases and virtual environment from that
+snapshot. Standard input comes from `/dev/null`.
 The agent can change files, but its `cd`, `export` and `exit` affect only that
 call. Run dependent commands in one call, or activate the environment yourself
 to make it available to every call. With `-p`, each call starts a separate shell.
@@ -232,9 +233,17 @@ limit and run `/compact` manually.
 ## Follow-up questions
 
 Type a question and press Enter while the agent is working. Use Ctrl+G to
-switch the draft to Agent or use `/ask`. Shell commands stay in the editor
-until the agent finishes and you submit them. Pasting alone never sends a
-question.
+switch the draft to Agent or use `/ask`. Pasting alone never sends a question.
+
+You can also run shell commands such as `ls` or `vim` while the agent works.
+Use `/shell` to force a command to the shell. The command owns the terminal
+until it exits. Ctrl+C goes to the foreground command during that time.
+The agent keeps working and its output appears when the command returns.
+
+A local `cd` or `export` affects your shell immediately. The current agent task,
+including follow-up questions, keeps its original shell snapshot. The next
+task picks up your changes and the last shell command. Both sides share files,
+so take care when editing a file the agent may also change.
 
 Use `/status`, `/help`, `/mcp`, `/history` or **Ctrl+R** during a model
 request or tool call without interrupting it. These commands stay out of the
@@ -253,8 +262,8 @@ Follow-up questions depend on what the agent is doing.
   or use `wait(job_id)`. Another question interrupts that wait. While a
   foreground group is outstanding, `wait` is the only available tool.
 - Each foreground result reaches the conversation once, through a direct
-  reply, a wait or a completion reminder. Ctrl+C cancels the current
-  operation and its foreground jobs. `/resume` restores saved results.
+  reply, a wait or a completion reminder. At the Theseus prompt, Ctrl+C
+  cancels the current operation and its foreground jobs. `/resume` restores saved results.
   It cannot reattach to processes from a saved conversation.
 
 The queue holds up to 32 pending questions or 1 MiB in total. If the queue
@@ -318,8 +327,8 @@ forces termination with SIGKILL if needed after 500 ms. Normal exit stops
 remaining jobs, including at the end of a `-p` invocation.
 
 Use the service's foreground mode without `&` or daemonization. Background
-jobs run in a separate shell with the current directory, exported variables
-and closed input. Shell-local functions, aliases and unexported variables
+jobs run in a separate shell with the task’s working directory, exported
+variables and closed input. Shell-local functions, aliases and unexported variables
 are unavailable. Background launches are scheduled individually even with
 `independent: true`. A program that leaves its process group can escape cleanup.
 

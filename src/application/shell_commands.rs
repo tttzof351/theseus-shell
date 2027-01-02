@@ -8,7 +8,7 @@ use super::{
 use crate::{
     agent::ShellCommandContext,
     common,
-    shell::pty::{PersistentShellConfig, SharedShell},
+    shell::pty::{PersistentShellConfig, PersistentShellSession},
 };
 use crossterm::{
     cursor::Show,
@@ -112,12 +112,12 @@ impl Drop for ExternalTerminalGuard {
 impl Application {
     pub(super) fn ensure_shell_session(&mut self) -> io::Result<()> {
         if self.shell_session.is_none() {
-            let session = SharedShell::start(PersistentShellConfig {
+            let session = PersistentShellSession::start(PersistentShellConfig {
                 shell: self.shell_path.clone(),
                 env_vars: self.shell_env.clone(),
                 working_dir: self.working_dir.clone(),
             })?;
-            self.shell_commands = session.lock()?.commands.clone();
+            self.shell_commands = session.commands.clone();
             self.shell_session = Some(session);
         }
         Ok(())
@@ -144,11 +144,7 @@ impl Application {
             None
         };
         self.physical_invalidated = true;
-        let mut session = self
-            .shell_session
-            .as_ref()
-            .expect("shell initialized")
-            .lock()?;
+        let session = self.shell_session.as_mut().expect("shell initialized");
         // The last-command reminder has its own independent preview budget.
         let limit = if self.config.shell_history_enabled()
             && self.config.shell_settings.save_command_output
@@ -164,12 +160,22 @@ impl Application {
             lease.writer.capture.history = common::shell_history::Capture::new(limit);
         }
         let started = Instant::now();
+        let boundary = self.document.shell_boundary();
         let output = match lease.as_mut() {
-            Some(lease) => session.run_command_with_terminal(
-                command,
-                lease.input.clone(),
-                &mut lease.writer,
-            )?,
+            Some(lease) => {
+                let mut run = || {
+                    session.run_command_with_terminal(
+                        command,
+                        lease.input.clone(),
+                        &mut lease.writer,
+                    )
+                };
+                if let Some(active) = &mut self.active_operation {
+                    super::operations::during_shell(active, &mut self.document, &self.logger, run)?
+                } else {
+                    run()?
+                }
+            }
             None => session.run_command(command)?,
         };
         let elapsed = started.elapsed();
@@ -195,7 +201,6 @@ impl Application {
             self.working_dir = Some(working_dir);
         }
         self.shell_commands = session.commands.clone();
-        drop(session);
         let history_id = self
             .finish_shell_history(output.status_code, &recorded)
             .filter(|_| !changed_dir);
@@ -209,14 +214,17 @@ impl Application {
         let empty = ShellCapture::default();
         let capture = lease.as_ref().map_or(&empty, |lease| &lease.writer.capture);
         let suffix = suffix_after_last_display_clear(&primary);
-        if suffix.is_some() || display.is_some_and(|display| display.cleared) {
+        let cleared = suffix.is_some() || display.is_some_and(|display| display.cleared);
+        if cleared {
             // The streamed terminal has already discarded everything that
             // preceded ED 2. Mirror that state transition in the
             // persistent virtual scene so the recovery frame cannot bring
             // the old transcript back.
-            self.clear_output();
+            self.clear_layout();
         }
-        let shell_block = self.document.append_lines(capture.decode(&primary).lines());
+        let shell_block =
+            self.document
+                .insert_shell_output(boundary, capture.decode(&primary).lines(), cleared);
         let published = shell_block.and_then(|block| {
             let end = display?.published_byte?.min(output.transcript.len());
             let prefix = primary_screen_output(&String::from_utf8_lossy(&output.transcript[..end]));

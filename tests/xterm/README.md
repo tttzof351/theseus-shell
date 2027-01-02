@@ -30,6 +30,8 @@ The traces cover the following scenarios.
   using a loopback HTTP server
 - Ctrl+C during continuous `yes` output, prompt recovery and reuse of the same shell
 - follow-up questions during a running command and a subsequent wait, with one copy of each question, answer and command output in scrollback
+- local shell commands and Ctrl+C during an agent tool call, plus a streamed
+  response and tool call while real Vim owns the alternate screen
 - shell and agent prompt colors, Ctrl+G overrides, submission and cancellation
 - configured shell prompt, failed commands, Git changes made by the agent,
   cursor position in a narrow window and leaving the repository
