@@ -91,7 +91,7 @@ and fetch `itoa` for `use-in-scripts`. No model credentials are needed.
 | --- | --- |
 | [follow-up](../demos/scenarios/follow-up/) | A local Python test waits five seconds before retrying. The agent receives a question while the command is running and a completion notification after it passes. |
 | [search-output](../demos/scenarios/search-output/) | The tape reads a sample delivery log, clears the screen, searches saved output for `timeout` and opens the matching run. |
-| [workspaces](../demos/scenarios/workspaces/) | Setup clones the temporary default config into `work` and sets different `APP_ENV` values. The same script prints both API URLs without contacting either server. |
+| [workspaces](../demos/scenarios/workspaces/) | The prompt keeps `[work]` as Alex moves from `billing` to `payments` and then to `orbit-game`. Selecting `home` in `/workspace` changes the provider from LiteLLM to ChatGPT. The picker reads example model names from local configs without contacting either provider. |
 | [themes](../demos/scenarios/themes/) | The light recording combines Sage and Blossom. The dark one combines Forest and Nebula. Both finish with the same task list. |
 
 ## How it works

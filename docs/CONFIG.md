@@ -561,6 +561,13 @@ the request. Agent tools and slash commands leave the last shell result intact.
 
 ## Terminal integration
 
+On supported terminals, Theseus sets the tab or window title to the current
+folder name. For example, in `~/Projects/mail` the title is `mail` in the
+`default` workspace and `[work]mail` in the `work` workspace. Theseus updates
+the title on startup, when you switch workspaces and when the prompt returns
+after a shell command or external editor. On exit, it restores the previous
+title if the terminal supports a title stack. Otherwise it clears its title.
+
 In an interactive session Theseus reports the working directory via OSC 7.
 It also sends OSC 133 markers for the prompt, input, output and exit status.
 Terminals that support these markers can offer command navigation and output
@@ -571,7 +578,7 @@ In Ghostty on macOS, hold Command and triple-click a line of output to select
 the command's entire output. Theseus restores prompt and input markers when
 it repaints the screen so the selection excludes the command itself.
 
-Theseus skips OSC 133 for `TERM=dumb`, redirected output and one-shot commands.
+Theseus skips title updates and OSC 133 for `TERM=dumb`, redirected output and one-shot commands.
 `NO_COLOR` and `shell_settings.prompt.show_route` only affect appearance.
 
 ## Shell or agent

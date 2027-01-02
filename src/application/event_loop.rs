@@ -40,6 +40,9 @@ pub(super) fn run_interactive_application(
     let mut renderer = ManagedRenderer::default();
     let integration = !exit_when_command_editor_returns
         && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
+    if integration {
+        app.sync_title(&mut stdout)?;
+    }
     if integration
         && (std::env::var_os("TERM_PROGRAM").is_some_and(|term| term == "ghostty")
             || std::env::var_os("TERM").is_some_and(|term| term == "xterm-ghostty"))
@@ -138,6 +141,8 @@ pub(super) fn run_interactive_application(
                 TerminalAction::EditDraft => app.edit_draft_now()?,
             };
             if integration {
+                // Shell hooks and editors can replace the title even without a cd.
+                app.sync_title(&mut stdout)?;
                 app.sync_colors(&mut stdout, true)?;
             }
             let (width, height) = crossterm::terminal::size()?;

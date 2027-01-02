@@ -1,34 +1,50 @@
-# Crop 156
-Set TypingSpeed 78ms
+# Crop 456
+Set TypingSpeed 76ms
 Hide
 Type@1ms "./start"
 Enter
-Wait+Screen /alex shop>/
-Sleep 200ms
+Wait+Screen /alex .*work.*billing>/
 Ctrl+L
 Sleep 300ms
 Show
-Sleep 400ms
-Type "python3 config.py"
-Sleep 400ms
+Sleep 650ms
+Type "cd ../payments"
+Sleep 350ms
 Enter
-Wait+Screen /localhost:8080/
-Sleep 1400ms
-Type "/workspace work"
-Sleep 800ms
+Wait+Screen /alex .*work.*payments>/
+Sleep 1000ms
+Type "cd ../orbit-game"
+Sleep 350ms
+Enter
+Wait+Screen /alex .*work.*orbit-game>/
+Sleep 1100ms
+Type "/workspace"
+Sleep 350ms
+Enter
+Wait+Screen /LiteLLM .*GLM-5.4/
+Wait+Screen /ChatGPT .*GPT-6.3 Astra/
+Sleep 2200ms
+Up
+Wait+Screen /> home /
+Sleep 1100ms
 Hide
 Enter
-Sleep 800ms
+Wait+Screen /alex .*home.*orbit-game>/
 Ctrl+L
-Wait+Screen /alex .*work.*shop>/
-Sleep 200ms
+Sleep 280ms
 Show
 Sleep 750ms
-Type "python3 config.py"
-Sleep 400ms
+Type "ls"
+Sleep 350ms
 Enter
-Wait+Screen /staging.example.com/
-Sleep 2800ms
+Wait+Screen /assets.*levels.*src/
+Sleep 1100ms
+Type "/workspace"
+Enter
+Wait+Screen /> home .*ChatGPT .*GPT-6.3 Astra/
+Sleep 2600ms
 Hide
+Escape
+Sleep 200ms
 Type@1ms "/exit"
 Enter

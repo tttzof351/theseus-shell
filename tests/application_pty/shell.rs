@@ -50,13 +50,26 @@ fn interactive_shell_reports_startup_and_changed_directories_to_the_terminal() -
         reqwest::Url::from_file_path(&cwd).unwrap().path()
     );
     assert!(raw.contains(&format!("{prefix}\x1b\\")));
+    assert!(raw.contains("\x1b[22;0t\x1b]0;theseus-shell\x1b\\"));
 
     // The directory can change even if the command ultimately fails.
     app.write(&format!("cd '{subdir}' && false\r"))?;
     let changed = app.wait_until(|bytes| screen_text(bytes).contains("tester папка #1%>"))?;
     let report = format!("{prefix}/%D0%BF%D0%B0%D0%BF%D0%BA%D0%B0%20%231%25\x1b\\");
     assert!(find_bytes(&changed, report.as_bytes()).is_some());
+    let title = format!("\x1b]0;{subdir}\x1b\\");
+    assert!(find_bytes(&changed, title.as_bytes()).is_some());
     assert!(!screen_text(&changed).contains("file://"));
+
+    // A child can change the title without changing the working directory.
+    let offset = app.transcript_len();
+    app.write("printf '\\033]0;temporary\\007'\r")?;
+    app.wait_until(|bytes| {
+        let output = String::from_utf8_lossy(&bytes[offset..]);
+        output
+            .split_once("\x1b]0;temporary\x07")
+            .is_some_and(|(_, rest)| rest.contains(&title))
+    })?;
 
     app.write("cd missing-directory\r")?;
     app.wait_until(|bytes| {
@@ -72,7 +85,11 @@ fn interactive_shell_reports_startup_and_changed_directories_to_the_terminal() -
     let raw = String::from_utf8_lossy(&bytes);
     assert_eq!(raw.matches("\x1b]7;").count(), 3);
     assert_eq!(raw.matches(&format!("{prefix}\x1b\\")).count(), 2);
-    app.exit()
+    assert_eq!(raw.matches("\x1b]0;theseus-shell\x1b\\").count(), 2);
+    assert_eq!(raw.matches("\x1b[22;0t").count(), 1);
+    app.write("/exit\r")?;
+    app.wait_until(|bytes| find_bytes(bytes, b"\x1b[23;0t").is_some())?;
+    app.wait_for_exit()
 }
 
 #[test]
@@ -85,6 +102,7 @@ fn redirected_shell_output_excludes_directory_reports() -> io::Result<()> {
         .output()?;
     assert!(output.status.success(), "{output:?}");
     assert!(find_bytes(&output.stdout, b"\x1b]7;").is_none());
+    assert!(find_bytes(&output.stdout, b"\x1b]0;").is_none());
     assert!(find_bytes(&output.stdout, b"\x1b]133;").is_none());
     fs::remove_dir_all(home)
 }
@@ -98,6 +116,8 @@ fn dumb_terminal_runs_commands_without_osc133() -> io::Result<()> {
             && settled_prompt_is_visible(bytes)
     })?;
     assert!(find_bytes(&bytes, b"\x1b]133;").is_none());
+    assert!(find_bytes(&bytes, b"\x1b]0;").is_none());
+    assert!(find_bytes(&bytes, b"\x1b[22;0t").is_none());
     app.exit()
 }
 

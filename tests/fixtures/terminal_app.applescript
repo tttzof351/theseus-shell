@@ -59,6 +59,7 @@ on run argv
                 set original to my readPalette(t)
                 do script "start" in t
                 my awaitText(t, dev, "tester project>", 120)
+                if (custom title of t) is not "project" then error "Unexpected Theseus title"
                 repeat 40 times
                     set themed to my readPalette(t)
                     if item 1 of themed is not item 1 of original and item 2 of themed is not item 2 of original and item 3 of themed is not item 3 of original then exit repeat
@@ -68,6 +69,7 @@ on run argv
                 do script "/exit" in t
                 my awaitText(t, dev, "TEST-RETURNED-0", 60)
                 set restored to my readPalette(t)
+                if (custom title of t) is "project" then error "Theseus left its title behind"
                 do script "finish" in t
                 log {"Before", original, "During", themed, "After", restored}
                 repeat with i from 1 to 3

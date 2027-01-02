@@ -44,9 +44,9 @@
   {
     "id": "workspaces",
     "title": "Switch workspaces",
-    "description": "Keep separate settings, history and conversations. Switch from local to staging with /workspace work in the same project directory.",
+    "description": "Keep separate settings, shell history and agent conversations for work and personal projects.",
     "doc": "CONFIG.md#workspaces",
-    "alt": "The same script shows the local API, then the staging API after the workspace switch."
+    "alt": "The work workspace stays active through two directory changes. In orbit-game, Alex switches from GLM-5.4 via LiteLLM to GPT-6.3 Astra via ChatGPT."
   },
   {
     "id": "themes",

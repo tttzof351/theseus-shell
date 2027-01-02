@@ -17,8 +17,9 @@ for the app running the test. Leave the new window untouched until it closes.
 
 The [Rust test](../tests/terminal_app.rs) creates a temporary home, project
 and config. The [AppleScript](../tests/fixtures/terminal_app.applescript)
-starts Theseus, waits for the prompt, sends `/exit` and checks that control
-returns to zsh with exit status zero.
+starts Theseus, checks that the title is `project` at the prompt, sends
+`/exit` and checks that Theseus clears its title and returns to zsh with
+exit status zero.
 
 ## Read the result
 

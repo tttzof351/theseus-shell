@@ -47,10 +47,66 @@ pub(super) fn start_output(output: &mut impl Write) -> io::Result<()> {
     output.flush()
 }
 
+fn supports_title(term: &str) -> bool {
+    const FAMILIES: &[&str] = &[
+        "xterm",
+        "screen",
+        "tmux",
+        "rxvt",
+        "alacritty",
+        "foot",
+        "ghostty",
+        "kitty",
+        "wezterm",
+        "st",
+        "vte",
+        "konsole",
+        "contour",
+        "iterm2",
+    ];
+    let family = term.split_once('-').map_or(term, |(family, _)| family);
+    FAMILIES.contains(&family)
+}
+
+fn terminal_title(workspace: &str, path: &Path) -> String {
+    let mut title = if workspace == crate::workspace::DEFAULT {
+        String::new()
+    } else {
+        format!("[{workspace}]")
+    };
+    let directory = path.file_name().unwrap_or(path.as_os_str());
+    title.push_str(&directory.to_string_lossy());
+    // A filename can contain BEL or ESC, including a complete OSC terminator.
+    title.replace(char::is_control, "�")
+}
+
+impl super::Application {
+    pub(super) fn sync_title(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let (Some(terminal), Some(path)) = (&mut self.terminal, &self.working_dir) else {
+            return Ok(());
+        };
+        if !terminal.title_saved {
+            if !std::env::var("TERM").is_ok_and(|term| supports_title(&term)) {
+                return Ok(());
+            }
+            // Save once for the outer terminal, even across workspace switches.
+            out.write_all(b"\x1b[22;0t")?;
+            terminal.title_saved = true;
+        }
+        write!(
+            out,
+            "\x1b]0;{}\x1b\\",
+            terminal_title(&self.workspace.name, path)
+        )?;
+        out.flush()
+    }
+}
+
 pub(super) struct TerminalController {
     input: SharedInput,
     leased: Arc<AtomicBool>,
     output: Arc<Mutex<TerminalOutput>>,
+    title_saved: bool,
 }
 
 struct TerminalOutput {
@@ -134,6 +190,7 @@ impl TerminalController {
         terminal::enable_raw_mode()?;
         let controller = Self {
             input,
+            title_saved: false,
             leased: Arc::new(AtomicBool::new(false)),
             output: Arc::new(Mutex::new(TerminalOutput {
                 stdout: io::stdout(),
@@ -235,6 +292,11 @@ impl Drop for TerminalController {
     fn drop(&mut self) {
         let mut output = io::stdout();
         let _ = execute!(output, DisableBracketedPaste, Print("\x1b[0m"), Show);
+        if self.title_saved {
+            // Clear our title on terminals without a title stack, then pop it
+            // on terminals that support restoring the previous title.
+            let _ = output.write_all(b"\x1b]0;\x1b\\\x1b[23;0t");
+        }
         let _ = terminal::disable_raw_mode();
         let _ = write!(output, "\r\n");
         let _ = output.flush();
@@ -295,5 +357,29 @@ impl Drop for ShellLease {
             EnableBracketedPaste
         );
         self.leased.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_uses_only_the_last_component_and_cannot_inject_terminal_controls() {
+        assert_eq!(terminal_title("default", Path::new("/")), "/");
+        assert_eq!(
+            terminal_title("work", Path::new("/private/a\x07\x1b]2;other\u{9c}\n")),
+            "[work]a��]2;other��"
+        );
+    }
+
+    #[test]
+    fn title_requires_a_known_terminal_family() {
+        for term in ["xterm-ghostty", "xterm-256color", "tmux-256color", "screen"] {
+            assert!(supports_title(term));
+        }
+        for term in ["dumb", "linux", "vt100", "unknown", ""] {
+            assert!(!supports_title(term));
+        }
     }
 }

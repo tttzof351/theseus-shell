@@ -105,14 +105,23 @@ fn workspace_picker_clones_config_and_switch_keeps_directory_but_resets_shell() 
     app.write("cd ~/project && export PREVIOUS_SHELL=yes\r")?;
     app.wait_until(|b| screen_text(b).contains("tester project>"))?;
     app.write("/workspace work\r")?;
-    app.wait_until(|b| screen_text(b).contains("tester [work] project>"))?;
+    let bytes = app.wait_until(|b| screen_text(b).contains("tester [work] project>"))?;
+    assert!(find_bytes(&bytes, b"\x1b]0;[work]project\x1b\\").is_some());
     app.write("printf 'ENV_%s_%s\\n' \"$WS_ONLY\" \"${PREVIOUS_SHELL:-clean}\"\r")?;
     app.wait_until(|b| screen_text(b).contains("ENV_company_clean"))?;
     assert!(cli(&home, &["/status"])?.contains("Workspace: work"));
     assert!(cli(&home, &["-w", "default", "/status"])?.contains("Workspace: default"));
     assert!(cli(&home, &["--list-workspaces"])?.contains("* work"));
+    let offset = app.transcript_len();
     app.write("/workspace default\r")?;
-    app.wait_until(|b| screen_text(b).trim_end().ends_with("tester project>"))?;
+    let bytes = app.wait_until(|b| screen_text(b).trim_end().ends_with("tester project>"))?;
+    assert!(find_bytes(&bytes[offset..], b"\x1b]0;project\x1b\\").is_some());
+    assert_eq!(
+        String::from_utf8_lossy(&bytes)
+            .matches("\x1b[22;0t")
+            .count(),
+        1
+    );
     app.write("printf 'BACK_%s\\n' \"${WS_ONLY:-empty}\"\r")?;
     app.wait_until(|b| screen_text(b).contains("BACK_empty"))?;
     let default = cli(&home, &["--export-logs"])?;

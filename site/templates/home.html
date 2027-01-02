@@ -104,6 +104,71 @@
         </svg>
       </div>
     </section>
+    <section id="workspaces" class="ruled" aria-labelledby="workspaces-title">
+      <div class="wrap how">
+        <div>
+          <p class="eyebrow"><span class="dash"></span>Workspaces</p>
+          <h2 id="workspaces-title">Keep work and home separate</h2>
+          <p class="copy">Use your company’s private LiteLLM gateway for both billing and payments. Switch to your personal ChatGPT account to build a game.</p>
+          <p class="copy">Under <code>~/.theseus/workspaces/</code>, <code>work/</code> and <code>home/</code> each have their own settings, shell history and agent conversations.</p>
+          <p class="copy">Changing folders with <code>cd</code> keeps your workspace active. Use <code>/workspace</code> to switch in the current tab. New tabs follow your choice. Other open tabs stay as they are.</p>
+          <div class="workspace-links">
+            <a class="guide-link" href="docs/configuration/#workspaces">Workspace guide <svg viewBox="0 0 24 24"><use href="#right"/></svg></a>
+            <a class="guide-link" href="#demo/workspaces">Watch the demo <svg viewBox="0 0 24 24"><use href="#right"/></svg></a>
+          </div>
+        </div>
+        <svg class="workspace-map" viewBox="0 0 480 416" role="img" aria-labelledby="workspace-map-title workspace-map-desc">
+          <title id="workspace-map-title">Work and home workspace examples</title>
+          <desc id="workspace-map-desc">Use GLM-5.4 through a private LiteLLM gateway for billing and payments, and GPT-6.3 Astra through ChatGPT for orbit-game. Each workspace has its own config.jsonc for settings, persist/persist.sqlite3 for shell history and logs/logs.sqlite3 for agent conversations. Changing folders does not change your workspace.</desc>
+          <defs>
+            <path id="project-folder" d="M0 2h7l3 3h10v12H0zM0 7h20"/>
+            <g id="workspace-db">
+              <ellipse cx="10" cy="4" rx="9" ry="3.5"/>
+              <path d="M1 4v13a9 3.5 0 0 0 18 0V4M1 10.5a9 3.5 0 0 0 18 0"/>
+            </g>
+            <g id="workspace-files">
+              <path class="divider" d="M2 131h224"/>
+              <path d="M23 149h11l6 6v15H23zM34 149v6h6m-13 5h9m-9 5h6"/>
+              <text x="56" y="157">Settings</text>
+              <text class="code" x="56" y="177">config.jsonc</text>
+              <use href="#workspace-db" x="21" y="202"/>
+              <text x="56" y="210">Shell history</text>
+              <text class="code" x="56" y="230">persist.sqlite3</text>
+              <use href="#workspace-db" x="21" y="255"/>
+              <text x="56" y="263">Agent conversations</text>
+              <text class="code" x="56" y="283">logs.sqlite3</text>
+            </g>
+          </defs>
+          <g class="office">
+            <rect x="1" y="1" width="226" height="300" rx="10"/>
+            <path d="M101 29v-4q0-2 2-2h7q2 0 2 2v4m-15 0h19q2 0 2 2v12q0 2-2 2H97q-2 0-2-2V31q0-2 2-2ZM95 35q11 5 23 0m-11 1v4" transform="translate(-37 -5)"/>
+            <text class="label" x="129" y="37">work</text>
+            <path class="divider" d="M2 56h224"/>
+            <text class="model" x="114" y="87">GLM-5.4</text>
+            <text x="114" y="112">Private LiteLLM gateway</text>
+            <use href="#workspace-files"/>
+            <path class="tree" d="M31 302v84q0 8 8 8h10M31 338q0 8 8 8h10"/>
+            <use href="#project-folder" x="59" y="336"/>
+            <text class="code" x="91" y="351">billing</text>
+            <use href="#project-folder" x="59" y="384"/>
+            <text class="code" x="91" y="399">payments</text>
+          </g>
+          <g class="personal" transform="translate(252 0)">
+            <rect x="1" y="1" width="226" height="300" rx="10"/>
+            <path d="M57 28l12-10 12 10M60 26v13h6v-8h6v8h6V26"/>
+            <text class="label" x="129" y="37">home</text>
+            <path class="divider" d="M2 56h224"/>
+            <text class="model" x="114" y="87">GPT-6.3 Astra</text>
+            <text x="114" y="112">Personal ChatGPT account</text>
+            <use href="#workspace-files"/>
+            <path class="tree" d="M31 302v36q0 8 8 8h10"/>
+            <use href="#project-folder" x="59" y="336"/>
+            <text class="code" x="91" y="351">orbit-game</text>
+          </g>
+        </svg>
+      </div>
+    </section>
+
     <section id="setup" class="ruled" aria-labelledby="setup-title">
       <div class="wrap">
         <h2 class="eyebrow" id="setup-title"><span class="dash"></span>Agent setup</h2>
