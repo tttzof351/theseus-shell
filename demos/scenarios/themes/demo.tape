@@ -16,14 +16,14 @@ Sleep 450ms
 Enter
 Wait+Screen /Terminal · 1/
 Sleep 950ms
-Type "sage"
-Wait+Screen /> Sage/
+Type "{terminal}"
+Wait+Screen /> {terminal}/
 Sleep 1500ms
 Enter
 Wait+Screen /Message backgrounds/
 Sleep 1300ms
-Type "bloss"
-Wait+Screen /> Blossom/
+Type "{messages}"
+Wait+Screen /> {messages}/
 Sleep 1800ms
 Enter
 Sleep 700ms

@@ -1,21 +1,66 @@
-# Recording the README demos
+# Theseus demos
 
-Run from the repository root. Each recording replaces its matching
-[`assets/<scenario>.gif`](../assets/) after the scenario and GIF checks pass.
+## Gallery
+
+The [README](../README.md#usage) shows two demos in both themes. On the website,
+choose a scenario from **All demos** to compare the light and dark recordings
+side by side. On narrow screens the recordings stack vertically. Click either
+recording to enlarge it or use **Replay** to restart both.
+
+| Scenario | Light theme | Dark theme |
+| --- | --- | --- |
+| Fix a build error | [Light](../assets/fix-this.gif) | [Dark](../assets/fix-this-dark.gif) |
+| Ask a question while tests run | [Light](../assets/follow-up.gif) | [Dark](../assets/follow-up-dark.gif) |
+| Navigate and autocomplete | [Light](../assets/navigate-and-autocomplete.gif) | [Dark](../assets/navigate-and-autocomplete-dark.gif) |
+| Use your existing environment | [Light](../assets/shell-environment.gif) | [Dark](../assets/shell-environment-dark.gif) |
+| Ask about command output | [Light](../assets/command-output.gif) | [Dark](../assets/command-output-dark.gif) |
+| Find a command by its output | [Light](../assets/search-output.gif) | [Dark](../assets/search-output-dark.gif) |
+| Switch workspaces | [Light](../assets/workspaces.gif) | [Dark](../assets/workspaces-dark.gif) |
+| Customize terminal colors | [Light](../assets/themes.gif) | [Dark](../assets/themes-dark.gif) |
+| Use project skills | [Light](../assets/project-skills.gif) | [Dark](../assets/project-skills-dark.gif) |
+| Run Theseus in scripts | [Light](../assets/use-in-scripts.gif) | [Dark](../assets/use-in-scripts-dark.gif) |
+
+## Preview the website
+
+From the repository root, use Python 3 to build and serve the existing GIFs.
+This works without Rust, VHS or a model account.
+
+```sh
+python3 site/build.py
+python3 -m http.server 8164 --bind 127.0.0.1 --directory target/site
+```
+
+Open [the gallery](http://127.0.0.1:8164/#demos) or link directly to a
+[scenario](http://127.0.0.1:8164/#demo/follow-up). Rebuild after changes
+and reload the browser. Press Ctrl+C to stop the server.
+
+## Publish with GitHub Pages
+
+In **Settings → Pages**, select **GitHub Actions** as the source. Run
+[Pages](../.github/workflows/pages.yml) on `master` for the first deployment.
+Changes to the site, recordings or scenario tapes trigger subsequent builds.
+Pull requests only check the build. The workflow uploads just `target/site`
+when Pages is enabled.
+
+## Record demos
+
+Run from the repository root. The light recording is `<scenario>.gif` and
+the dark one is `<scenario>-dark.gif`. Both live in [assets](../assets/).
 
 ```sh
 python3 demos/record.py --help                 # List scenarios
-python3 demos/record.py --check                # Check all without writing GIFs
-python3 demos/record.py --check fix-this       # Check one
-python3 demos/record.py fix-this               # Record one
-python3 demos/record.py                        # Record all
+python3 demos/record.py --check                # Check both themes without writing GIFs
+python3 demos/record.py --check fix-this       # Check one pair
+python3 demos/record.py fix-this               # Record one pair
+python3 demos/record.py --theme dark fix-this  # Record only the dark version
+python3 demos/record.py                        # Record all pairs
 ```
 
 ## Requirements
 
 - [Rust and Cargo](DEV.md#build-and-run), Bash, Git and Python 3.10+ with `venv` and pip.
 - [VHS](https://github.com/charmbracelet/vhs) (tested with 0.11.0), ttyd,
-  Chrome or Chromium, FFmpeg and Fira Code.
+  Chrome or Chromium, FFmpeg (including `ffprobe`) and Fira Code.
 - For key captions in `navigate-and-autocomplete` and `search-output`, install
   Node.js, `rsvg-convert` (librsvg) and Roboto.
 
@@ -29,14 +74,24 @@ and fetch `itoa` for `use-in-scripts`. No model credentials are needed.
 | [follow-up](../demos/scenarios/follow-up/) | A local Python test waits five seconds before retrying. The agent receives a question while the command is running and a completion notification after it passes. |
 | [search-output](../demos/scenarios/search-output/) | The tape reads a sample delivery log, clears the screen, searches saved output for `timeout` and opens the matching run. |
 | [workspaces](../demos/scenarios/workspaces/) | Setup clones the temporary default config into `work` and sets different `APP_ENV` values. The same script prints both API URLs without contacting either server. |
-| [themes](../demos/scenarios/themes/) | The picker previews Sage and Blossom. The agent then reads a real task list using the new colors. |
+| [themes](../demos/scenarios/themes/) | The light recording combines Sage and Blossom. The dark one combines Forest and Nebula. Both finish with the same task list. |
 
 ## How it works
 
 [`record.py`](../demos/record.py) builds Theseus and gives each run a temporary
-home, config and project under `target/demos/`. The demos use a
-[light terminal theme](../demos/theme.tape) with the default Theseus message
-colors. A [local HTTP server](../demos/mock_server.py)
+home, config and project under `target/demos/`. The [preset tape](../demos/preset.tape)
+selects **Light** or **Dark** through `/themes` before the recording starts.
+Both variants use the same actions and [terminal dimensions](../demos/theme.tape)
+with matching [light](../demos/light.tape) and [dark](../demos/dark.tape)
+terminal palettes and keyboard captions.
+
+When recording a pair, the recorder checks both GIFs before replacing them.
+It extends the last frame of the shorter recording so the loops have the same
+duration. A browser may start the two files at different times. Use
+`--theme light` or `--theme dark` for individual previews and record the
+pair together after editing a scenario.
+
+A [local HTTP server](../demos/mock_server.py)
 returns scripted model replies. Theseus runs the actual commands and edits
 the project copy. Only run trusted scenarios. The temporary home is not a sandbox.
 
@@ -52,7 +107,7 @@ Copy [fix-this](../demos/scenarios/fix-this/) to a new directory under
 - Put one sample directory in `project/`. Its name appears in the prompt.
 - Optionally add `setup.sh`. Bash runs it with `-eu` in the project copy.
 - Start `demo.tape` with `# Crop HEIGHT` in pixels. The recorder adds the output
-  and [theme](../demos/theme.tape). Type `./start` to open Theseus in the project,
+  and terminal settings. Type `./start` to open Theseus in the project,
   `./start home` to start in the temporary home or `./start bash` to demo the CLI.
   Use `Wait+Screen` for checkpoints and `Sleep` for reading time.
 - To show keyboard shortcuts, add a [footer.mjs](../demos/scenarios/search-output/footer.mjs)
@@ -67,3 +122,7 @@ Copy [fix-this](../demos/scenarios/fix-this/) to a new directory under
   and matches `expect` against the new question.
   See [use-in-scripts](../demos/scenarios/use-in-scripts/responses.json)
   for the alternate `ci` model. Omit the file for shell-only demos.
+- Add the scenario to [showcases.json](../site/showcases.json) with its directory
+  name as the ID. Include a title, description, link relative to `docs/` and
+  alternative text. Record both themes, update the gallery table above and run
+  `python3 site/build.py` to verify the pair.

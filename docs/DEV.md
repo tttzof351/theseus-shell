@@ -20,7 +20,7 @@ The release build produces an optimized binary at `target/release/theseus`.
 cargo build --locked --workspace --release
 ```
 
-See [Recording the README demos](DEMOS.md) to check or regenerate the GIFs.
+See [Recording the demos](DEMOS.md#record-demos) to check or regenerate the GIFs.
 
 ## Workspace boundaries
 

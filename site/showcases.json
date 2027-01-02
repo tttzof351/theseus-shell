@@ -1,0 +1,72 @@
+[
+  {
+    "id": "fix-this",
+    "title": "Fix a build error",
+    "description": "When cargo check fails, type “fix this”. Theseus reads the error, edits the file and runs the program.",
+    "doc": "CONFIG.md#shell-context",
+    "alt": "Theseus replaces a string with a number in Rust. The program prints 120 minutes."
+  },
+  {
+    "id": "follow-up",
+    "title": "Ask a question while tests run",
+    "description": "Send a follow-up without stopping the test. The agent answers immediately and reports the result when the test finishes.",
+    "doc": "CONFIG.md#follow-up-questions",
+    "alt": "The agent identifies test_delivery.py during a five-second retry, then reports that the test passed."
+  },
+  {
+    "id": "navigate-and-autocomplete",
+    "title": "Navigate and autocomplete",
+    "description": "Press Tab to complete a project path or a Git branch. Use the right arrow to accept a suggestion from this directory’s history.",
+    "doc": "CONFIG.md#tab-completion",
+    "alt": "Theseus completes a path and a Git branch, then suggests cargo test --locked."
+  },
+  {
+    "id": "shell-environment",
+    "title": "Use your existing environment",
+    "description": "Activate a virtual environment and export APP_ENV. The agent runs your tests with the same Python interpreter and variables.",
+    "doc": "CONFIG.md#shell-context",
+    "alt": "The agent fixes an environment check in mailer.py and confirms that the sandbox test now passes."
+  },
+  {
+    "id": "command-output",
+    "title": "Ask about command output",
+    "description": "Run du to check disk usage, then ask what you can clean up. The agent already has the last command and its output.",
+    "doc": "CONFIG.md#shell-context",
+    "alt": "Theseus identifies target as the largest directory and suggests a dry run before cleaning build files."
+  },
+  {
+    "id": "search-output",
+    "title": "Find a command by its output",
+    "description": "Open /history and press Ctrl+F to search for an error. Press Ctrl+O to inspect the saved output without rerunning the command.",
+    "doc": "CONFIG.md#browse-history",
+    "alt": "Searching for timeout reveals a mail delivery log and a successful second attempt."
+  },
+  {
+    "id": "workspaces",
+    "title": "Switch workspaces",
+    "description": "Keep separate settings, history and conversations. Switch from local to staging with /workspace work in the same project directory.",
+    "doc": "CONFIG.md#workspaces",
+    "alt": "The same script shows the local API, then the staging API after the workspace switch."
+  },
+  {
+    "id": "themes",
+    "title": "Customize terminal colors",
+    "description": "Preview a terminal theme in /themes, then choose message backgrounds. Compare Sage with Blossom and Forest with Nebula.",
+    "doc": "CONFIG.md#themes",
+    "alt": "The user selects terminal and message colors, then asks the agent to check a task list."
+  },
+  {
+    "id": "project-skills",
+    "title": "Use project skills",
+    "description": "Open /skills to find a project’s review instructions. Select a skill to add it to the conversation before asking for a code review.",
+    "doc": "SKILLS.md",
+    "alt": "After activating rust-review, the agent flags an unchecked unwrap and suggests an invalid port test."
+  },
+  {
+    "id": "use-in-scripts",
+    "title": "Run Theseus in scripts",
+    "description": "Use -p to run one request and exit. Add --config to use a separate model configuration for a CI task.",
+    "doc": "CONFIG.md#choose-a-config-file",
+    "alt": "Theseus reviews staged code and uses a CI config to check for an update without changing Cargo.lock."
+  }
+]
