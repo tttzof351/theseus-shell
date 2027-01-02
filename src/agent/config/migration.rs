@@ -34,6 +34,14 @@ const ROUTER: &[&str] = &[
     "body",
     "header",
 ];
+const PROVIDERS: &[&str] = &[
+    "openrouter",
+    "custom",
+    "chatgpt",
+    "zai",
+    "fireworks",
+    "litellm",
+];
 const PLAN: &[&str] = &["chatgpt_account", "chatgpt_model"];
 
 pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
@@ -42,6 +50,8 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
 }
 
 struct SectionUpdates {
+    add_custom: bool,
+    migrate_image_input: bool,
     legacy_limit: Option<usize>,
     add_show_route: bool,
     workspace: bool,
@@ -59,7 +69,9 @@ struct SectionUpdates {
 fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     let (providers, updates) = normalize_providers(text)?;
     let upgraded_providers = matches!(providers, Cow::Owned(_));
-    if updates.legacy_limit.is_none()
+    if !updates.add_custom
+        && !updates.migrate_image_input
+        && updates.legacy_limit.is_none()
         && !updates.workspace
         && !updates.add_show_route
         && !updates.add_shell_history
@@ -78,6 +90,12 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     let object = root
         .object_value()
         .ok_or_else(|| invalid("Expected config object"))?;
+    if updates.add_custom {
+        migrate_custom(&object)?;
+    }
+    if updates.migrate_image_input {
+        migrate_image_input(&object)?;
+    }
     if let Some(limit) = updates.legacy_limit {
         migrate_logging_limit(&object, limit)?;
     }
@@ -215,6 +233,77 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
             );
     }
     Ok((Cow::Owned(root.to_string()), upgraded_providers))
+}
+
+// Run after moving legacy custom endpoints so the flag follows the selected model.
+fn migrate_image_input(object: &jsonc_parser::cst::CstObject) -> io::Result<()> {
+    let settings = object
+        .object_value("llm_request_settings")
+        .ok_or_else(|| invalid("Expected llm_request_settings"))?;
+    let active = settings
+        .get("provider")
+        .and_then(|p| p.value()?.as_string_lit()?.decoded_value().ok());
+    let legacy = object
+        .object_value("agent_settings")
+        .and_then(|s| s.object_value("image_input"))
+        .and_then(|s| s.get("enable"));
+    let enabled = if let Some(property) = legacy {
+        let flag = property
+            .value()
+            .and_then(|v| v.as_boolean_lit())
+            .ok_or_else(|| invalid("agent_settings.image_input.enable must be a boolean"))?;
+        let value = flag.value();
+        property.remove();
+        value
+    } else {
+        false
+    };
+    for &name in PROVIDERS {
+        if let Some(section) = settings.object_value(name)
+            && section.get("image_input").is_none()
+        {
+            section.append(
+                "image_input",
+                (enabled && active.as_deref() == Some(name)).into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn migrate_custom(object: &jsonc_parser::cst::CstObject) -> io::Result<()> {
+    let settings = object
+        .object_value("llm_request_settings")
+        .ok_or_else(|| invalid("Expected llm_request_settings"))?;
+    let router = settings
+        .object_value("openrouter")
+        .ok_or_else(|| invalid("Expected openrouter settings"))?;
+    let string = |obj: &jsonc_parser::cst::CstObject, key: &str| {
+        obj.get(key)?.value()?.as_string_lit()?.decoded_value().ok()
+    };
+    let defaults = AgentConfig::default_empty().llm_request_settings;
+    if string(&router, "base_url").is_some_and(|url| url != models::DEFAULT_BASE_URL) {
+        // Rename in place so even comments within opaque request bodies survive.
+        // Never copy credentials from a private endpoint to OpenRouter.
+        settings
+            .get("openrouter")
+            .and_then(|p| p.name()?.as_string_lit())
+            .ok_or_else(|| invalid("Expected openrouter property"))?
+            .set_raw_value(r#""custom""#.into());
+        if string(&settings, "provider").as_deref() == Some("openrouter") {
+            settings.get("provider").unwrap().set_value("custom".into());
+        }
+        settings.append(
+            "openrouter",
+            super::config_input(serde_json::json!(defaults.openrouter)),
+        );
+    } else {
+        settings.append(
+            "custom",
+            super::config_input(serde_json::json!(defaults.custom)),
+        );
+    }
+    Ok(())
 }
 
 fn migrate_colors(object: &jsonc_parser::cst::CstObject) {
@@ -369,7 +458,25 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
                 .any(|v| v.as_string_lit().is_some_and(|s| s.value == old))
         })
     });
+    let settings = root
+        .get_object("llm_request_settings")
+        .ok_or_else(|| invalid("config field `llm_request_settings` must be an object"))?;
+    unique_keys(settings, "llm_request_settings")?;
+    let image_input = root
+        .get_object("agent_settings")
+        .and_then(|s| s.get_object("image_input"));
+    if let Some(limits) = image_input {
+        unique_keys(limits, "agent_settings.image_input")?;
+    }
     let updates = SectionUpdates {
+        migrate_image_input: settings.get("openrouter").is_none()
+            || image_input.is_some_and(|s| s.get("enable").is_some())
+            || PROVIDERS.iter().any(|key| {
+                settings
+                    .get_object(key)
+                    .is_some_and(|s| s.get("image_input").is_none())
+            }),
+        add_custom: settings.get("custom").is_none(),
         workspace: old_paths
             || workspace.is_none_or(|s| s.get("env").is_none())
             || prompt.is_none_or(|p| p.get("show_workspace").is_none()),
@@ -393,11 +500,7 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
     if let Some(web) = root.get_object("web_search") {
         unique_keys(web, "web_search")?;
     }
-    let settings = root
-        .get_object("llm_request_settings")
-        .ok_or_else(|| invalid("config field `llm_request_settings` must be an object"))?;
-    unique_keys(settings, "llm_request_settings")?;
-    for key in ["zai", "fireworks", "litellm"] {
+    for key in ["zai", "fireworks", "litellm", "custom"] {
         if let Some(section) = settings.get_object(key) {
             unique_keys(section, &format!("llm_request_settings.{key}"))?;
         }
@@ -619,6 +722,78 @@ mod tests {
     impl Drop for File {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn image_input_migrates_once_to_the_active_provider_and_keeps_limits() {
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let settings = &mut root["llm_request_settings"];
+        for &name in PROVIDERS {
+            assert_eq!(
+                settings[name]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("image_input"),
+                Some(Value::Bool(false))
+            );
+        }
+        settings["provider"] = "zai".into();
+        settings["zai"]["model"] = "example".into();
+        settings["zai"]["api_key"] = "fixture".into();
+        root["agent_settings"]["image_input"] = serde_json::json!({
+            "enable":true, "max_width":320, "max_height":240
+        });
+        let file = File::new(&format!("// retained\n{root}"));
+        let config = load(&file.0).unwrap();
+        let text = fs::read_to_string(&file.0).unwrap();
+        assert!(text.starts_with("// retained"));
+        assert!(!file.backup().exists());
+        assert!(matches!(normalize(&text).unwrap(), Cow::Borrowed(_)));
+        let migrated: Value =
+            jsonc_parser::parse_to_serde_value(&text, &jsonc_parse_options()).unwrap();
+        assert_eq!(
+            migrated["agent_settings"]["image_input"],
+            serde_json::json!({"max_width":320,"max_height":240})
+        );
+        for &name in PROVIDERS {
+            assert_eq!(
+                migrated["llm_request_settings"][name]["image_input"],
+                name == "zai"
+            );
+        }
+        assert!(
+            Agent::new(config)
+                .status_text()
+                .contains("| **image input** | enabled (320×240) |")
+        );
+
+        root["llm_request_settings"]["zai"]["image_input"] = false.into();
+        root["llm_request_settings"]["chatgpt"]["image_input"] = true.into();
+        let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+        assert!(config.llm_request_settings.chatgpt.image_input);
+        assert!(
+            Agent::new(config)
+                .status_text()
+                .contains("| **image input** | disabled |")
+        );
+    }
+
+    #[test]
+    fn invalid_image_flags_leave_the_original_config_untouched() {
+        for path in [
+            "/agent_settings/image_input/enable",
+            "/llm_request_settings/custom/image_input",
+        ] {
+            let mut root: Value =
+                serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+            root["agent_settings"]["image_input"]["enable"] = true.into();
+            *root.pointer_mut(path).unwrap() = "yes".into();
+            let original = root.to_string();
+            let file = File::new(&original);
+            assert!(load(&file.0).unwrap_err().to_string().contains("boolean"));
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), original);
         }
     }
 
@@ -1049,8 +1224,8 @@ mod tests {
         assert!(!init.config.skills.enabled);
         assert!(init.config.skills.project_dirs.is_empty());
         let settings = &init.config.llm_request_settings;
-        assert_eq!(settings.provider, Provider::OpenRouter);
-        let router = &settings.openrouter;
+        assert_eq!(settings.provider, Provider::Custom);
+        let router = &settings.custom;
         assert_eq!(router.base_url, "https://proxy.test/a//b");
         assert_eq!(router.header["Authorization"], "Bearer fixture");
         assert_eq!(router.header["X-Other"], "v");
@@ -1112,7 +1287,7 @@ mod tests {
         assert_eq!(settings.provider, Provider::ChatGpt);
         assert_eq!(settings.chatgpt.account, Some(id));
         assert_eq!(settings.chatgpt.model.as_deref(), Some("gpt-6-luna"));
-        assert_eq!(settings.openrouter.stream_idle_timeout_seconds, Some(77));
+        assert_eq!(settings.custom.stream_idle_timeout_seconds, Some(77));
         assert_eq!(settings.chatgpt.stream_idle_timeout_seconds, 77);
         settings.chatgpt.retries = 2;
         settings.chatgpt.connect_timeout_seconds = 3;
@@ -1125,7 +1300,7 @@ mod tests {
         assert_eq!(plan.llm_request_retries, 2);
         assert_eq!(plan.llm_connect_timeout, Duration::from_secs(3));
         assert_eq!(plan.stream_idle_timeout, Duration::from_secs(4));
-        config.llm_request_settings.provider = Provider::OpenRouter;
+        config.llm_request_settings.provider = Provider::Custom;
         let router = Agent::new(config);
         assert_eq!(router.llm_request_retries, 7);
         assert_eq!(router.llm_connect_timeout, Duration::from_secs(9));
@@ -1232,9 +1407,52 @@ mod tests {
     }
 
     #[test]
+    fn nested_custom_endpoint_moves_once_without_leaking_keys_or_switching_other_providers() {
+        let defaults = AgentConfig::default_empty();
+        for provider in ["openrouter", "zai"] {
+            let mut root: Value = serde_json::from_str(&defaults.to_jsonc()).unwrap();
+            let settings = &mut root["llm_request_settings"];
+            settings.as_object_mut().unwrap().remove("custom");
+            settings["provider"] = provider.into();
+            settings["openrouter"]["base_url"] = "https://gateway.test/deployment?version=1".into();
+            settings["openrouter"]["header"]["Authorization"] = "Bearer private".into();
+            settings["openrouter"]["header"]["X-Tenant"] = "private".into();
+            settings["openrouter"]["body"]["options"] = serde_json::json!({"temperature":0.4});
+            let source = root
+                .to_string()
+                .replace(r#""options":"#, r#"/* preserve */ "options":"#);
+            let file = File::new(&source);
+            let migrated = load(&file.0).unwrap().llm_request_settings;
+            assert_eq!(
+                migrated.provider,
+                if provider == "openrouter" {
+                    Provider::Custom
+                } else {
+                    Provider::Zai
+                }
+            );
+            assert_eq!(
+                migrated.openrouter,
+                defaults.llm_request_settings.openrouter
+            );
+            assert_eq!(
+                serde_json::to_value(migrated.custom).unwrap(),
+                root["llm_request_settings"]["openrouter"]
+            );
+            let text = fs::read_to_string(&file.0).unwrap();
+            assert_eq!(text.matches("/* preserve */").count(), 1);
+            assert!(matches!(normalize(&text).unwrap(), Cow::Borrowed(_)));
+            assert!(!file.backup().exists());
+        }
+    }
+
+    #[test]
     fn invalid_or_ambiguous_configs_are_never_rewritten() {
         let new = AgentConfig::default_empty().to_jsonc();
         for text in [
+            new.replace(models::DEFAULT_BASE_URL, "https://conflict.test/chat"),
+            new.replace(r#""custom": {"#, r#""custom": {"base_url":"duplicate","#),
+            new.replace(r#""provider": "openrouter""#, r#""provider": "custom""#),
             new.replace(
                 r#""show_route": true"#,
                 r#""show_route": false, "show_route": true"#,
@@ -1333,7 +1551,7 @@ mod tests {
         let newer = LEGACY.replace("router/model", "latest/model");
         fs::write(&file.0, &newer).unwrap();
         let settings = migrate_locked(&file.0).unwrap().llm_request_settings;
-        assert_eq!(settings.openrouter.body["model"], "latest/model");
+        assert_eq!(settings.custom.body["model"], "latest/model");
         assert_eq!(fs::read_to_string(file.backup()).unwrap(), newer);
         assert_eq!(
             migrate_locked(&file.0).unwrap().llm_request_settings,

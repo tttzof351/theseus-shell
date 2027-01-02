@@ -212,7 +212,7 @@ impl Application {
                     }
                     None
                 }
-                Interaction::Workspace(picker, _) | Interaction::Models(picker, _)
+                Interaction::Workspace(picker, _) | Interaction::Models(picker, ..)
                     if picker.searchable =>
                 {
                     if let Event::Paste(text) = &event {
@@ -247,7 +247,11 @@ impl Application {
                 let outcome = picker.handle_key(*key);
                 self.finish_config_picker(outcome)
             }
-            Interaction::Models(picker, _) => {
+            Interaction::ImageInput(picker, ..) => {
+                let outcome = picker.handle_key(*key);
+                self.finish_image_input(outcome)
+            }
+            Interaction::Models(picker, ..) => {
                 let outcome = picker.handle_key(*key);
                 self.finish_model_picker(outcome)
             }
@@ -386,9 +390,9 @@ impl Application {
                     }
                     Some(EditorMode::Ask) => self.append_text("\nAsk cancelled.\n"),
                     Some(EditorMode::Shell) => self.append_text("\nShell cancelled.\n"),
-                    Some(EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl) => {
-                        self.append_text("Config cancelled.\n")
-                    }
+                    Some(
+                        EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl | EditorMode::CustomUrl,
+                    ) => self.append_text("Config cancelled.\n"),
                     None => self.append_text("Cancelled.\n"),
                 }
                 self.return_to_command_editor();
@@ -415,7 +419,7 @@ impl Application {
     }
 
     pub(super) fn return_to_command_editor(&mut self) {
-        self.pending_litellm_url = None;
+        self.pending_provider_url = None;
         self.history.cancel();
         self.active_draft = None;
         if self.pending_shell.is_none() {

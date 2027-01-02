@@ -2,11 +2,7 @@ use std::{io, path::PathBuf};
 
 use serde_json::Value;
 
-use super::{
-    config::{ImageInputSettings, WebSearchSettings},
-    core::AgentRunContext,
-    messages::ToolCall,
-};
+use super::{config::WebSearchSettings, core::AgentRunContext, messages::ToolCall};
 
 mod args;
 mod bash;
@@ -117,7 +113,7 @@ pub(super) fn built_in_tool_names() -> Vec<String> {
 
 pub(super) fn tool_schemas(
     enabled_tools: &[String],
-    image_input: &ImageInputSettings,
+    image_input: bool,
     web: &WebSearchSettings,
 ) -> Vec<Value> {
     registry::enabled_tools(enabled_tools, image_input, web)

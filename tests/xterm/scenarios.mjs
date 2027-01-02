@@ -466,7 +466,7 @@ export const scenarios = {
     },
     final: {
       normalOnce: ['Fireworks AI activated · accounts/fireworks/models/kimi-k3p2-flash',
-        'Fireworks AI activated · accounts/fireworks/models/glm-5p3-flash', 'OpenRouter activated · test/model'],
+        'Fireworks AI activated · accounts/fireworks/models/glm-5p3-flash', 'Custom activated · test/model'],
       normalExcludes: ['fw_fixture_hidden', 'Select model (Fireworks AI, cache)'],
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
@@ -526,21 +526,35 @@ export const scenarios = {
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
   },
+  'custom-provider': {
+    masked: {
+      screenContains: ['Custom Bearer token', '****'],
+      normalExcludes: ['hidden-custom-key'],
+    },
+    images: {
+      screenContains: ['Does this model support images?', 'local/model', '> 2. No — Text only'],
+      normalExcludes: ['hidden-custom-key'],
+    },
+    final: {
+      normalOnce: ['Config cancelled', 'Custom activated · local/model', 'CUSTOM_LOCAL_OK'],
+      normalExcludes: ['hidden-custom-key', 'Select model (Custom)'],
+      cursorAfter: 'tester theseus-shell> ', spinner: false,
+    },
+  },
   'model-providers': {
     main: {
-      screenContains: ['1. Select model — test/model', '2. Model providers — OpenRouter', '3. Web search providers — None'],
+      screenContains: ['1. Select model — test/model', '2. Model providers — Custom', '3. Web search providers — None'],
     },
     'zai-models': {
       screenContains: ['Select model (Z.ai GLM Coding Plan, cache)', '> glm-from-catalog', 'glm-5.3-flash'],
       normalExcludes: ['abcdef01'],
     },
-    'router-models': {
-      screenContains: ['Select model (OpenRouter, cache)', '> test/model (current)'],
-      normalExcludes: ['updated-fixture'],
+    'custom-models': {
+      screenContains: ['Select model (Custom)', '> test/model (current)'],
     },
     final: {
-      normalOnce: ['BEFORE_KEY_CHANGE', 'Config cancelled', 'OpenRouter activated · test/model', 'AFTER_KEY_CHANGE'],
-      normalExcludes: ['abcdef01', 'updated-fixture', 'Use saved API key', 'glm-from-catalog'],
+      normalOnce: ['BEFORE_KEY_CHANGE', 'Config cancelled', 'Custom activated · test/model', 'AFTER_KEY_CHANGE'],
+      normalExcludes: ['abcdef01', 'Use saved API key', 'glm-from-catalog'],
       cursorAfter: 'tester theseus-shell> ', spinner: false,
     },
   },

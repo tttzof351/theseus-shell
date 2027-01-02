@@ -502,7 +502,7 @@ fn legacy_chatgpt_config_migrates_before_status_and_openrouter_key_edit() -> io:
     let original = serde_json::to_vec_pretty(&serde_json::json!({
         "llm_request_settings": {
             "provider":"chatgpt", "chatgpt_account":account, "chatgpt_model":"fixture-plan-model",
-            "base_url":"http://127.0.0.1:1/chat", "retries":2, "connect_timeout_seconds":8,
+            "base_url":"https://openrouter.ai/api/v1/chat/completions", "retries":2, "connect_timeout_seconds":8,
             "request_timeout_seconds":30, "stream_idle_timeout_seconds":17,
             "body":{"model":"fixture-router"}, "header":{"Authorization":"Bearer old-key"}
         },
@@ -681,14 +681,21 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
     app.write("\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("glm-5.3-flash"))?;
     app.write("flash\r")?;
+    app.wait_until(|bytes| screen_text(bytes).contains("> 2. No — Text only"))?;
+    assert_eq!(read()?, saved);
+    app.write("\x1b[A\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Z.ai activated · glm-5.3-flash"))?;
     app.write("/status\r")?;
     app.wait_until(|bytes| {
         let screen = screen_text(bytes);
-        screen.contains("Z.ai GLM Coding Plan") && screen.contains("glm-5.3-flash")
+        screen.contains("Z.ai GLM Coding Plan")
+            && screen.contains("glm-5.3-flash")
+            && screen.contains("image input")
+            && screen.contains("enabled (640×640)")
     })?;
     let selected = read()?;
     assert_eq!(selected["llm_request_settings"]["provider"], "zai");
+    assert_eq!(selected["llm_request_settings"]["zai"]["image_input"], true);
     assert_eq!(
         selected["llm_request_settings"]["zai"]["model"],
         "glm-5.3-flash"
@@ -697,10 +704,14 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
     app.wait_until(|bytes| screen_text(bytes).contains("Select model — glm-5.3-flash"))?;
     app.write("\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("> glm-5.3-flash (current)"))?;
-    app.write("\x1b[A\r")?;
+    app.write("\x1b[A\r\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Z.ai activated · glm-5.3\n"))?;
     let selected = read()?;
     assert_eq!(selected["llm_request_settings"]["zai"]["model"], "glm-5.3");
+    assert_eq!(
+        selected["llm_request_settings"]["zai"]["image_input"],
+        false
+    );
     cache_router_catalog(&app.home, "openrouter/free")?;
     app.write("/config\r\x1b[B\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Z.ai — Active"))?;
@@ -709,7 +720,7 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
     app.write("\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("> openrouter/free (saved)"))?;
     assert_eq!(read()?, selected);
-    app.write("\r")?;
+    app.write("\r\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("OpenRouter activated · openrouter/free"))?;
     let mut restored = read()?;
     assert_eq!(
@@ -725,7 +736,7 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
     app.wait_until(|bytes| screen_text(bytes).contains("> openrouter/free (current)"))?;
     app.write("\x1b[200~custom/private-deployment\x1b[201~")?;
     app.wait_until(|bytes| screen_text(bytes).contains("> Use custom model ID"))?;
-    app.write("\r")?;
+    app.write("\r\r")?;
     app.wait_until(|bytes| {
         screen_text(bytes).contains("OpenRouter activated · custom/private-deployment")
     })?;

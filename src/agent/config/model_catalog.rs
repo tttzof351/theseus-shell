@@ -26,12 +26,15 @@ pub(crate) struct ModelOption {
     pub id: String,
     pub name: Option<String>,
     pub context_length: Option<u64>,
+    #[serde(default)]
+    pub supports_images: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModelCatalogSource {
     ChatGpt(uuid::Uuid),
-    LiteLlm(LiteLlmConnection, CatalogStatus),
+    Custom(Option<ProviderConnection>),
+    LiteLlm(ProviderConnection, CatalogStatus),
     Api(Option<KeyProvider>, CatalogStatus),
 }
 
@@ -60,8 +63,20 @@ struct ModelsResponse {
 struct ApiModel {
     #[serde(flatten)]
     model: ModelOption,
+    #[serde(default)]
+    architecture: serde_json::Value,
+    #[serde(default)]
+    input_modalities: serde_json::Value,
+    #[serde(default)]
+    supports_vision: serde_json::Value,
     supports_chat: Option<bool>,
     supports_tools: Option<bool>,
+}
+
+pub(crate) fn has_image_modality(modalities: &serde_json::Value) -> bool {
+    modalities
+        .as_array()
+        .is_some_and(|items| items.iter().any(|m| m == "image"))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -73,14 +88,14 @@ struct CachedModels {
 // Keep the pending URL and credential together through discovery and model
 // selection. Only the final selection commits the connection to the config.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct LiteLlmConnection {
+pub(crate) struct ProviderConnection {
     pub base_url: String,
     pub api_key: String,
 }
 
-impl std::fmt::Debug for LiteLlmConnection {
+impl std::fmt::Debug for ProviderConnection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LiteLlmConnection").finish_non_exhaustive()
+        f.debug_struct("ProviderConnection").finish_non_exhaustive()
     }
 }
 
@@ -89,7 +104,7 @@ impl std::fmt::Debug for LiteLlmConnection {
 pub(crate) enum CatalogRequest {
     OpenRouter,
     Key(KeyProvider, String),
-    LiteLlm(LiteLlmConnection),
+    LiteLlm(ProviderConnection),
 }
 
 impl CatalogRequest {
@@ -213,7 +228,13 @@ impl CatalogRequest {
             .filter(|entry| {
                 entry.supports_chat != Some(false) && entry.supports_tools != Some(false)
             })
-            .map(|entry| entry.model)
+            .map(|entry| {
+                let mut model = entry.model;
+                model.supports_images |= entry.supports_vision == true
+                    || has_image_modality(&entry.input_modalities)
+                    || has_image_modality(&entry.architecture["input_modalities"]);
+                model
+            })
             .filter(|model| !model.id.trim().is_empty() && !model.id.chars().any(char::is_control))
             .filter(|model| match self {
                 Self::OpenRouter | Self::LiteLlm(_) => true,
@@ -292,7 +313,7 @@ mod tests {
                 assert!(headers.starts_with("get /models "));
                 match request {
                     CatalogRequest::Key(_, key)
-                    | CatalogRequest::LiteLlm(LiteLlmConnection { api_key: key, .. }) => {
+                    | CatalogRequest::LiteLlm(ProviderConnection { api_key: key, .. }) => {
                         assert!(headers.contains(&format!("authorization: bearer {key}\r\n")));
                     }
                     CatalogRequest::OpenRouter => assert!(!headers.contains("authorization:")),
@@ -317,12 +338,14 @@ mod tests {
             {"id":"z","supports_chat":true,"supports_tools":true,"context_length":64000},
             {"id":"embeddings","supports_tools":false},
             {"id":"completion","supports_chat":false},
-            {"id":"a"},{"id":"z"},{"id":" "}
+            {"id":"a","architecture":{"input_modalities":["text","image"]}},{"id":"z"},{"id":" "}
         ]}"#,
         )
         .unwrap();
         assert_eq!(catalog.models.len(), 2);
         assert_eq!(catalog.models[0].id, "a");
+        assert!(catalog.models[0].supports_images);
+        assert!(!catalog.models[1].supports_images);
         assert_eq!(catalog.models[1].context_length, Some(64000));
         let db = cache::open(&path).unwrap();
         assert_eq!(
@@ -355,6 +378,7 @@ mod tests {
                     id: "stale".into(),
                     name: None,
                     context_length: None,
+                    supports_images: false,
                 }],
             )
             .unwrap();
@@ -387,7 +411,7 @@ mod tests {
 
     #[test]
     fn litellm_distinguishes_invalid_keys_from_restricted_catalogs() {
-        let connection = LiteLlmConnection {
+        let connection = ProviderConnection {
             base_url: "https://proxy.test/v1".into(),
             api_key: "sk-fixture".into(),
         };
@@ -470,6 +494,7 @@ mod tests {
                 id: "cached/model".to_string(),
                 name: Some("Cached Model".to_string()),
                 context_length: Some(128_000),
+                supports_images: true,
             }],
         };
         fs::write(&legacy, serde_json::to_string(&cache).unwrap()).unwrap();

@@ -169,8 +169,7 @@ mod tests {
 
     #[test]
     fn parallel_bash_requires_explicit_boolean_opt_in() {
-        let schema =
-            super::super::tool_schemas(&["bash".into()], &Default::default(), &Default::default());
+        let schema = super::super::tool_schemas(&["bash".into()], false, &Default::default());
         let params = &schema[0]["function"]["parameters"];
         assert_eq!(params["properties"]["independent"]["default"], false);
         assert_eq!(params["required"], json!(["command"]));

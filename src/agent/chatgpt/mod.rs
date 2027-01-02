@@ -216,6 +216,9 @@ fn catalog(id: Uuid, body: &Value) -> io::Result<ModelCatalog> {
                     .to_owned(),
                 name: m["display_name"].as_str().map(str::to_owned),
                 context_length: m["context_window"].as_u64(),
+                supports_images: super::config::model_catalog::has_image_modality(
+                    &m["input_modalities"],
+                ),
             })
         })
         .collect();
@@ -275,7 +278,7 @@ mod tests {
             .openrouter
             .header
             .insert("Authorization".into(), "Bearer router-secret".into());
-        settings.openrouter.base_url = "http://127.0.0.1:1/never".into();
+        settings.custom.base_url = "http://127.0.0.1:1/never".into();
         config.save_at(&path).unwrap();
         let mut root: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         root["chatgpt_auth"] = json!({"host":Uuid::new_v4(),"accounts":[{
@@ -567,13 +570,15 @@ mod tests {
         let result = catalog(
             Uuid::new_v4(),
             &json!({"models":[
-                {"slug":"z","display_name":"Z","visibility":"list"},
+                {"slug":"z","display_name":"Z","visibility":"list","input_modalities":["text","image"]},
                 {"slug":"hidden","visibility":"hide"},
                 {"slug":"a","visibility":"list"}
             ]}),
         )
         .unwrap();
         assert_eq!(result.models[0].id, "z");
+        assert!(result.models[0].supports_images);
+        assert!(!result.models[1].supports_images);
         assert_eq!(result.models[1].id, "a");
         assert_eq!(result.models.len(), 2);
         assert!(api_error(StatusCode::TOO_MANY_REQUESTS, &Value::Null).contains(USAGE));

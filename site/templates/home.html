@@ -1,0 +1,136 @@
+  <main>
+    <section class="hero wrap" aria-labelledby="headline">
+      <div class="intro">
+        <p class="eyebrow"><span class="dash"></span> Shell wrapper</p>
+        <h1 id="headline">Your shell is<br><em>your AI agent.</em></h1>
+      </div>
+      <div class="overview">
+        <p class="lead">Theseus gives each terminal tab its own AI agent. Run commands and ask questions at the same prompt. The agent sees your working directory, your last command and its output.</p>
+        <section id="install" aria-labelledby="install-title">
+          <h2 id="install-title">Install on macOS &amp; Linux</h2>
+          <div class="command">
+            <span aria-hidden="true">$</span><code>curl -fsSL https://raw.<wbr>githubusercontent.com/<wbr>tttzof351/<wbr>theseus-shell/<wbr>master/<wbr><span>install.sh | bash</span></code>
+            <button id="copy-command" aria-label="Copy install command"><svg><use href="#copy"/></svg><span aria-live="polite">Copy</span></button>
+          </div>
+          <p>Run <code>theseus</code> and open <a href="docs/providers/"><code>/config</code></a> to connect a model.</p>
+          <p>By default, the agent can <a href="docs/security/">run commands without confirmation</a>.</p>
+        </section>
+      </div>
+    </section>
+
+    <section id="demos" class="ruled" aria-labelledby="demo-title">
+      <div class="wrap">
+        <div class="controls">
+          <span class="eyebrow"><span class="dash"></span>Demos</span>
+          <span id="position"></span>
+          <nav id="steps" aria-label="Jump to a demo"></nav>
+          <details id="catalog">
+            <summary>All demos <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <nav aria-label="Choose a demo"></nav>
+          </details>
+          <button id="replay" aria-label="Replay both recordings" title="Replay"><svg><use href="#icon-replay"/></svg></button>
+          <button id="prev" aria-label="Previous demo"><svg><use href="#right"/></svg></button>
+          <button id="next" aria-label="Next demo"><svg><use href="#right"/></svg></button>
+        </div>
+        <div aria-live="polite" aria-atomic="true">
+          <h2 id="demo-title"></h2>
+          <p id="description"></p>
+        </div>
+        <div class="pair">
+          <button class="screen light" aria-label="Enlarge light recording">
+            <span class="chrome"><i></i><svg><use href="#sun"/></svg>Light<svg class="expand"><use href="#expand-icon"/></svg></span>
+            <img alt="" fetchpriority="high">
+          </button>
+          <button class="screen dark" aria-label="Enlarge dark recording">
+            <span class="chrome"><i></i><svg><use href="#moon"/></svg>Dark<svg class="expand"><use href="#expand-icon"/></svg></span>
+            <img alt="" fetchpriority="high">
+          </button>
+        </div>
+        <a id="learn">Read the docs <svg class="small" viewBox="0 0 24 24"><use href="#right"/></svg></a>
+        <noscript><a href="https://github.com/tttzof351/theseus-shell/tree/master/assets">Open the recordings on GitHub</a></noscript>
+      </div>
+    </section>
+
+    <section id="how-it-works" class="ruled" aria-labelledby="how-title">
+      <div class="wrap how">
+        <div>
+          <p class="eyebrow"><span class="dash"></span>How it works</p>
+          <h2 id="how-title">What’s a shell wrapper?</h2>
+          <p class="copy">Type a command or ask a question at the Theseus prompt. Theseus handles editing, autocomplete and history search, then routes your input.</p>
+          <p class="copy">Commands go to a running Bash or Zsh session. Your aliases and functions from <code>.bashrc</code> or <code>.zshrc</code> still work.</p>
+          <p class="copy">Questions go to the agent along with your working directory, last command and its output. The agent can run foreground commands in a subshell that inherits your environment.</p>
+          <p class="copy">Theseus displays both command output and agent replies in the same terminal tab.</p>
+        </div>
+        <svg viewBox="0 0 480 444" role="img" aria-labelledby="flow-title flow-desc">
+          <title id="flow-title">From keyboard input to terminal output</title>
+          <desc id="flow-desc">You type into the Theseus prompt in your terminal. Theseus sends commands to Bash or Zsh and questions with shell context to the agent. Shell output and agent replies return through Theseus to your terminal screen. The agent can run foreground commands in a subshell and read the results.</desc>
+          <defs>
+            <marker id="request-tip" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5 0 7Z" fill="var(--accent)" stroke="none"/></marker>
+            <marker id="return-tip" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5 0 7Z" fill="var(--return)" stroke="none"/></marker>
+          </defs>
+          <rect class="terminal" x="1" y="1" width="478" height="50" rx="9"/>
+          <path d="m151 20 6 6-6 6m9 0h7" stroke="var(--accent)" stroke-width="2"/>
+          <text class="label" x="254" y="33">Your terminal</text>
+          <path class="request" d="M112 52V74 M112 100V123"/>
+          <text class="in" x="112" y="92">Keyboard input</text>
+          <path class="response" d="M368 125V102 M368 76V53"/>
+          <text class="out" x="368" y="92">Screen output</text>
+
+          <rect class="wrapper" x="1" y="126" width="478" height="68" rx="9"/>
+          <text class="label" x="240" y="154">Theseus wrapper</text>
+          <text x="240" y="178">Prompt · Autocomplete · History search</text>
+
+          <path class="request" d="M57 195V220 M57 249V273"/>
+          <text class="in" x="57" y="239">Command</text>
+          <path class="response" d="M167 275V250 M167 221V196"/>
+          <text class="out" x="167" y="239">Output</text>
+          <path class="request" d="M313 195V211 M313 258V273"/>
+          <text class="in" x="313" y="230">Question</text>
+          <text class="in" x="313" y="247">+ context</text>
+          <path class="response" d="M423 275V250 M423 221V196"/>
+          <text class="out" x="423" y="239">Answer</text>
+
+          <rect class="shell" x="1" y="276" width="222" height="68" rx="9"/>
+          <text class="label" x="112" y="305">Bash or Zsh</text>
+          <text class="code" x="112" y="328">.bashrc / .zshrc</text>
+          <rect class="agent" x="257" y="276" width="222" height="68" rx="9"/>
+          <text class="label" x="368" y="305">LLM agent</text>
+          <text x="368" y="328">Model + tools</text>
+
+          <path class="request" d="M378 345v25q0 9-9 9h-43m-172 0h-43q-9 0-9-9v-24"/>
+          <text class="in" x="240" y="384">Run in a subshell</text>
+          <path class="response" d="M57 345v66q0 9 9 9h119m110 0h119q9 0 9-9v-65"/>
+          <text class="out" x="240" y="425">Tool result</text>
+        </svg>
+      </div>
+    </section>
+    <section id="setup" class="ruled" aria-labelledby="setup-title">
+      <div class="wrap">
+        <h2 class="eyebrow" id="setup-title"><span class="dash"></span>Agent setup</h2>
+        <div class="setup-guides">
+          <div>
+            <h3>Connect a provider</h3>
+            <p>Open <code>/config</code> → <strong>Model providers</strong>. Sign in or enter an API key. Choose a model and confirm whether it supports images.</p>
+            <p>For your own Chat Completions endpoint, choose <a href="docs/providers/#custom">Custom</a>. You can set <code>base_url</code>, <code>header</code> and <code>body</code> in <code>config.jsonc</code>.</p>
+            <a class="guide-link" href="docs/providers/">Model providers <svg viewBox="0 0 24 24"><use href="#right"/></svg></a>
+          </div>
+          <div>
+            <h3>Add an MCP server</h3>
+            <p>Give the agent tools for tasks like reading PDFs. Add the server’s launch command and arguments under <code>mcp_servers</code> in <code>config.jsonc</code>.</p>
+            <p>Restart Theseus and run <code>/mcp</code> to check the server status and see which tools are available.</p>
+            <a class="guide-link" href="docs/mcp/">MCP configuration example <svg viewBox="0 0 24 24"><use href="#right"/></svg></a>
+          </div>
+          <div>
+            <h3>Create a skill</h3>
+            <p>Write your project’s code review checklist in <code>.agents/skills/review/SKILL.md</code> so the agent can reuse it.</p>
+            <p>Start the file with a YAML header containing <code>name: review</code> and a <code>description</code>. Open <code>/skills</code> to activate it.</p>
+            <a class="guide-link" href="docs/skills/">Skill file example <svg viewBox="0 0 24 24"><use href="#right"/></svg></a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <dialog aria-labelledby="zoom-label">
+    <div class="bar"><strong id="zoom-label"></strong><button aria-label="Close recording"><svg><use href="#close"/></svg></button></div>
+    <div class="zoom"><img alt=""></div>
+  </dialog>

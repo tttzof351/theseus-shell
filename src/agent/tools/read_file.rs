@@ -15,19 +15,14 @@ use super::{
 };
 use crate::agent::{AgentRunContext, config::ImageInputSettings};
 
+#[derive(Default)]
 pub(super) struct ReadFileTool {
-    image_input: ImageInputSettings,
+    image_input: bool,
 }
 
 impl ReadFileTool {
-    pub(super) fn new(image_input: ImageInputSettings) -> Self {
+    pub(super) fn new(image_input: bool) -> Self {
         Self { image_input }
-    }
-}
-
-impl Default for ReadFileTool {
-    fn default() -> Self {
-        Self::new(ImageInputSettings::default())
     }
 }
 
@@ -37,7 +32,7 @@ impl AgentTool for ReadFileTool {
     }
 
     fn schema(&self) -> Value {
-        let description = if self.image_input.enable {
+        let description = if self.image_input {
             "Read a UTF-8 text file or a local image file (JPEG, PNG, or WebP) from the local filesystem. Text output includes line numbers (e.g. '42│ content') so you can target specific lines in subsequent calls. Image output is attached to the LLM context."
         } else {
             "Read a UTF-8 text file from the local filesystem. Output includes line numbers (e.g. '42│ content') so you can target specific lines in subsequent calls."
@@ -115,7 +110,7 @@ impl AgentTool for ReadFileTool {
         read_file(
             arguments,
             context.working_dir.as_deref(),
-            &context.image_input,
+            context.image_input.as_ref(),
             context.max_tool_output_bytes,
         )
     }
@@ -124,7 +119,7 @@ impl AgentTool for ReadFileTool {
 fn read_file(
     arguments: &Value,
     working_dir: Option<&Path>,
-    image_input: &ImageInputSettings,
+    image_input: Option<&ImageInputSettings>,
     max_output_bytes: usize,
 ) -> io::Result<ToolOutput> {
     read_file_with_home(arguments, None, working_dir, image_input, max_output_bytes)
@@ -134,17 +129,17 @@ fn read_file_with_home(
     arguments: &Value,
     home_dir: Option<&Path>,
     working_dir: Option<&Path>,
-    image_input: &ImageInputSettings,
+    image_input: Option<&ImageInputSettings>,
     max_output_bytes: usize,
 ) -> io::Result<ToolOutput> {
     let path = expanded_path_arg_with_home(arguments, "path", home_dir, working_dir)?;
     if is_supported_image_path(&path) {
-        if !image_input.enable {
+        let Some(image_input) = image_input else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "image input is disabled",
             ));
-        }
+        };
         return read_image_file(&path, image_input);
     }
 
@@ -428,7 +423,7 @@ mod tests {
             &arguments,
             Some(&home),
             None,
-            &ImageInputSettings::default(),
+            None,
             crate::agent::config::models::DEFAULT_MAX_TOOL_OUTPUT_BYTES,
         )
         .unwrap();
@@ -449,7 +444,7 @@ mod tests {
             &arguments,
             None,
             Some(&base),
-            &ImageInputSettings::default(),
+            None,
             crate::agent::config::models::DEFAULT_MAX_TOOL_OUTPUT_BYTES,
         )
         .unwrap();
@@ -699,11 +694,10 @@ mod tests {
         image.save(&path).unwrap();
         let arguments = json!({ "path": path });
         let context = AgentRunContext {
-            image_input: ImageInputSettings {
-                enable: true,
+            image_input: Some(ImageInputSettings {
                 max_width: 2,
                 max_height: 2,
-            },
+            }),
             ..Default::default()
         };
 
@@ -733,13 +727,7 @@ mod tests {
     #[test]
     fn read_file_tool_description_mentions_images_only_when_enabled() {
         let disabled = ReadFileTool::default().schema().to_string();
-        let enabled = ReadFileTool::new(ImageInputSettings {
-            enable: true,
-            max_width: 640,
-            max_height: 640,
-        })
-        .schema()
-        .to_string();
+        let enabled = ReadFileTool::new(true).schema().to_string();
 
         assert!(!disabled.contains("local image"));
         assert!(enabled.contains("local image"));

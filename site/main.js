@@ -1,6 +1,4 @@
-/* global demos */
-const $ = selector => document.querySelector(selector);
-const root = document.documentElement;
+/* global demos, $, enableCopy */
 const catalog = $('#catalog');
 const dialog = $('dialog');
 const screens = document.querySelectorAll('.screen');
@@ -46,7 +44,7 @@ function render(i) {
   $('#position').textContent = pad(i + 1) + ' / ' + pad(demos.length);
   $('#demo-title').textContent = demo.title;
   $('#description').textContent = demo.description;
-  $('#learn').href = 'https://github.com/tttzof351/theseus-shell/blob/master/docs/' + demo.doc;
+  $('#learn').href = demo.doc;
   links.forEach((pair, j) => {
     for (const link of pair) {
       if (j === i) link.setAttribute('aria-current', 'true');
@@ -97,32 +95,4 @@ dialog.onclick = event => {
   if (event.target === dialog) dialog.close();
 };
 
-function setTheme(dark) {
-  root.dataset.theme = dark ? 'dark' : 'light';
-  $('#theme').setAttribute('aria-pressed', String(dark));
-  $('#theme').title = dark ? 'Use light theme' : 'Use dark theme';
-}
-setTheme(root.dataset.theme === 'dark');
-$('#theme').onclick = () => {
-  setTheme(root.dataset.theme !== 'dark');
-  try { localStorage.setItem('theseus-theme', root.dataset.theme); } catch {}
-};
-
-let copyTimer;
-$('#copy-command').onclick = async () => {
-  const code = $('.command code');
-  const label = $('#copy-command span');
-  clearTimeout(copyTimer);
-  try {
-    await navigator.clipboard.writeText(code.textContent);
-    label.textContent = 'Copied';
-    $('#copy-command use').setAttribute('href', '#check');
-  } catch {
-    window.getSelection().selectAllChildren(code);
-    label.textContent = 'Selected';
-  }
-  copyTimer = setTimeout(() => {
-    label.textContent = 'Copy';
-    $('#copy-command use').setAttribute('href', '#copy');
-  }, 2200);
-};
+enableCopy($('#copy-command'), $('.command code'));

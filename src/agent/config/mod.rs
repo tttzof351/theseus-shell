@@ -14,7 +14,7 @@ pub(crate) mod model_catalog;
 pub(crate) mod models;
 mod store;
 pub(crate) use jsonc::{config_input, jsonc_parse_options};
-pub(crate) use key_provider::{KeyProvider, litellm_base_url};
+pub(crate) use key_provider::{KeyProvider, litellm_base_url, provider_url};
 pub(crate) use store::{ConfigUpdate, default_config_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +94,6 @@ pub struct AgentSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageInputSettings {
-    pub enable: bool,
     pub max_width: usize,
     pub max_height: usize,
 }
@@ -192,20 +191,36 @@ pub enum Provider {
     Zai,
     Fireworks,
     LiteLlm,
+    Custom,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LlmRequestSettings {
     pub provider: Provider,
     pub openrouter: RequestSettings,
+    pub custom: RequestSettings,
     pub chatgpt: ChatGptSettings,
     pub zai: key_provider::ApiKeySettings,
     pub fireworks: key_provider::ApiKeySettings,
     pub litellm: key_provider::ApiKeySettings,
 }
 
+impl LlmRequestSettings {
+    pub(crate) fn image_input(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::OpenRouter => self.openrouter.image_input,
+            Provider::ChatGpt => self.chatgpt.image_input,
+            Provider::Zai => self.zai.image_input,
+            Provider::Fireworks => self.fireworks.image_input,
+            Provider::LiteLlm => self.litellm.image_input,
+            Provider::Custom => self.custom.image_input,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ChatGptSettings {
+    pub image_input: bool,
     pub base_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<uuid::Uuid>,
@@ -219,6 +234,7 @@ pub struct ChatGptSettings {
 impl Default for ChatGptSettings {
     fn default() -> Self {
         Self {
+            image_input: false,
             base_url: models::CHATGPT_RESPONSES_URL.into(),
             account: None,
             model: None,
@@ -229,8 +245,9 @@ impl Default for ChatGptSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RequestSettings {
+    pub image_input: bool,
     pub base_url: String,
     pub retries: usize,
     pub connect_timeout_seconds: usize,
@@ -239,6 +256,34 @@ pub struct RequestSettings {
     pub stream_idle_timeout_seconds: Option<usize>,
     pub body: Map<String, Value>,
     pub header: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for RequestSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestSettings").finish_non_exhaustive()
+    }
+}
+
+impl RequestSettings {
+    pub(crate) fn custom_defaults() -> Self {
+        Self {
+            image_input: false,
+            base_url: String::new(),
+            retries: models::DEFAULT_LLM_REQUEST_RETRIES,
+            request_timeout_seconds: models::DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS,
+            connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
+            stream_idle_timeout_seconds: Some(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS),
+            body: Map::from_iter([("model".into(), json!("")), ("stream".into(), json!(true))]),
+            header: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn model(&self) -> Option<&str> {
+        self.body
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+    }
 }
 
 pub(crate) fn has_authorization(header: &BTreeMap<String, String>) -> bool {
@@ -260,9 +305,7 @@ pub(crate) fn validate_stream_settings(
         None => false,
         Some(Value::Bool(value)) => *value,
         Some(_) => {
-            return Err(invalid(
-                "llm_request_settings.openrouter.body.stream must be a boolean",
-            ));
+            return Err(invalid("body.stream must be a boolean"));
         }
     };
     if stream && body.get("n").is_some_and(|n| n.as_u64() != Some(1)) {
@@ -366,7 +409,9 @@ impl AgentConfig {
                 zai: KeyProvider::Zai.defaults(),
                 fireworks: KeyProvider::Fireworks.defaults(),
                 litellm: KeyProvider::LiteLlm.defaults(),
+                custom: RequestSettings::custom_defaults(),
                 openrouter: RequestSettings {
+                    image_input: false,
                     base_url: models::DEFAULT_BASE_URL.to_string(),
                     retries: models::DEFAULT_LLM_REQUEST_RETRIES,
                     request_timeout_seconds: models::DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS,
@@ -402,7 +447,6 @@ impl Default for ShellSettings {
 impl Default for ImageInputSettings {
     fn default() -> Self {
         Self {
-            enable: false,
             max_width: 640,
             max_height: 640,
         }
@@ -785,7 +829,7 @@ mod tests {
             ],
         );
         assert_field_order(
-            &text,
+            text.split_once("\"agent_settings\"").unwrap().1,
             &[
                 "\"max_tool_output_bytes\"",
                 "\"max_tool_bash_bytes\"",
@@ -871,21 +915,21 @@ mod tests {
         let config = AgentConfig::from_jsonc(text).unwrap();
 
         assert_eq!(
-            config.llm_request_settings.openrouter.base_url,
+            config.llm_request_settings.custom.base_url,
             "https://example.test/chat"
         );
         assert_eq!(
-            config.llm_request_settings.openrouter.body.get("model"),
+            config.llm_request_settings.custom.body.get("model"),
             Some(&json!("test/model"))
         );
         assert_eq!(
-            config.llm_request_settings.openrouter.body.get("provider"),
+            config.llm_request_settings.custom.body.get("provider"),
             Some(&json!({ "allow_fallbacks": true }))
         );
         assert_eq!(
             config
                 .llm_request_settings
-                .openrouter
+                .custom
                 .header
                 .get("Authorization"),
             Some(&"Bearer secret".to_string())
@@ -924,10 +968,10 @@ mod tests {
         assert_eq!(config.logging_settings.max_trajectories, 100);
         assert_eq!(config.agent_settings.tmp_files_ttl_min, 30);
         assert_eq!(config.agent_settings.build_in_tools, ["read_file", "bash"]);
+        assert!(config.llm_request_settings.custom.image_input);
         assert_eq!(
             config.agent_settings.image_input,
             ImageInputSettings {
-                enable: true,
                 max_width: 320,
                 max_height: 240,
             }
@@ -940,19 +984,13 @@ mod tests {
             config.agent_settings.compact_prompt,
             default_compact_prompt()
         );
-        assert_eq!(config.llm_request_settings.openrouter.retries, 4);
+        assert_eq!(config.llm_request_settings.custom.retries, 4);
         assert_eq!(
-            config
-                .llm_request_settings
-                .openrouter
-                .request_timeout_seconds,
+            config.llm_request_settings.custom.request_timeout_seconds,
             240
         );
         assert_eq!(
-            config
-                .llm_request_settings
-                .openrouter
-                .connect_timeout_seconds,
+            config.llm_request_settings.custom.connect_timeout_seconds,
             45
         );
         let filesystem = config.mcp_servers.get("filesystem").unwrap();
@@ -971,7 +1009,7 @@ mod tests {
         let config = AgentConfig::from_jsonc(text).unwrap();
 
         assert_eq!(
-            config.llm_request_settings.openrouter.base_url,
+            config.llm_request_settings.custom.base_url,
             "https://example.test/a//b"
         );
     }
@@ -1008,7 +1046,7 @@ mod tests {
         let config = AgentConfig::from_jsonc(text).unwrap();
 
         assert_eq!(
-            config.llm_request_settings.openrouter.body.get("model"),
+            config.llm_request_settings.custom.body.get("model"),
             Some(&json!("test/model"))
         );
         assert_eq!(config.agent_settings.build_in_tools, ["read_file"]);
@@ -1504,7 +1542,6 @@ mod tests {
                 tmp_files_ttl_min: 60,
                 build_in_tools: vec!["read_file".to_string(), "edit_file".to_string()],
                 image_input: ImageInputSettings {
-                    enable: true,
                     max_width: 800,
                     max_height: 600,
                 },
@@ -1513,12 +1550,14 @@ mod tests {
             },
             shell_settings: ShellSettings::default(),
             llm_request_settings: LlmRequestSettings {
-                provider: Provider::OpenRouter,
+                provider: Provider::Custom,
                 chatgpt: Default::default(),
                 zai: KeyProvider::Zai.defaults(),
                 fireworks: KeyProvider::Fireworks.defaults(),
                 litellm: KeyProvider::LiteLlm.defaults(),
-                openrouter: RequestSettings {
+                openrouter: AgentConfig::default_empty().llm_request_settings.openrouter,
+                custom: RequestSettings {
+                    image_input: true,
                     base_url: "https://example.test/chat".to_string(),
                     retries: 5,
                     request_timeout_seconds: 300,

@@ -847,3 +847,84 @@ fn background_job_can_be_listed_and_stopped_while_agent_is_busy() -> io::Result<
     assert!(!Path::new(path).exists());
     Ok(())
 }
+
+#[test]
+fn image_input_controls_read_file_attachments_and_status_after_model_selection() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let path = home.join(".theseus/config.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["agent_settings"]["build_in_tools"] = json!(["read_file"]);
+    config["agent_settings"]["image_input"] = json!({"enable":true, "max_width":2, "max_height":2});
+    fs::write(path, serde_json::to_vec_pretty(&config)?)?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir_all(&cwd)?;
+    image::RgbImage::new(4, 2)
+        .save(cwd.join("sample.png"))
+        .map_err(io::Error::other)?;
+    let mut ui = Ui::start_in(home, server, &cwd)?;
+    for (enabled, expected, answer) in [
+        (true, "enabled (2×2)", "IMAGE_OK"),
+        (false, "disabled", "TEXT_ONLY_OK"),
+    ] {
+        if !enabled {
+            ui.app.write("/config\r\r\r")?;
+            ui.wait(|s| s.contents().contains("> 1. Yes — Enable image input"))?;
+            ui.app.write("\x1b[B\r")?;
+            ui.wait(|s| s.contents().contains("Config saved") && !s.hide_cursor())?;
+        }
+        ui.app.write("/status\r")?;
+        ui.wait(|s| {
+            s.contents()
+                .lines()
+                .any(|l| l.contains("image input") && l.contains(expected))
+        })?;
+        ui.app.write("/ask read sample.png\r")?;
+        let request = ui.server.request()?;
+        assert_eq!(
+            request["tools"].to_string().contains("local image"),
+            enabled
+        );
+        assert!(request.get("image_input").is_none());
+        ui.server.headers()?;
+        ui.server.delta(json!({"role":"assistant","tool_calls":[{
+            "index":0,"id":"read","type":"function",
+            "function":{"name":"read_file","arguments":json!({"path":"sample.png"}).to_string()}
+        }]}))?;
+        ui.server.finish("tool_calls")?;
+        let next = ui.server.request()?;
+        let tool = next["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "tool")
+            .unwrap();
+        assert_eq!(tool["tool_call_id"], "read");
+        if enabled {
+            assert!(
+                tool["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("image/jpeg, 2x1")
+            );
+            assert!(
+                tool["content"][1]["image_url"]["url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("data:image/jpeg;base64,")
+            );
+        } else {
+            assert!(
+                tool["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("image input is disabled")
+            );
+        }
+        ui.server.headers()?;
+        ui.server.content(answer)?;
+        ui.server.finish("stop")?;
+        ui.wait(|s| s.contents().contains(answer) && spinner(s).is_none())?;
+    }
+    ui.app.exit()
+}

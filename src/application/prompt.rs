@@ -61,6 +61,7 @@ impl Prompt {
             EditorMode::Ask | EditorMode::Shell => {
                 RenderLine::new(input::DEFAULT_MULTILINE_PREFIX, text)
             }
+            EditorMode::CustomUrl => RenderLine::new(super::config_ui::CUSTOM_URL_PROMPT, text),
             EditorMode::LiteLlmUrl => RenderLine::new(super::config_ui::LITELLM_URL_PROMPT, text),
             EditorMode::ApiKey(kind) => RenderLine::new(
                 if index == 0 { kind.prompt() } else { "" },

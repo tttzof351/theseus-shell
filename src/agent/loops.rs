@@ -436,10 +436,11 @@ mod tests {
         config.agent_settings.auto_compact = false;
         config
             .llm_request_settings
-            .openrouter
+            .custom
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
-        config.llm_request_settings.openrouter.base_url = "http://127.0.0.1:1/chat".to_string();
+        config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
+        config.llm_request_settings.custom.base_url = "http://127.0.0.1:1/chat".to_string();
         let mut agent = Agent::new(config);
         agent.push_trajectory_message(TrajectoryMessage::with_usage(
             ChatMessage::user("previous answer"),
@@ -537,15 +538,13 @@ mod tests {
         });
         let mut config = AgentConfig::default_empty();
         config.skills.enabled = false;
-        config.llm_request_settings.openrouter.base_url = url;
-        config.llm_request_settings.openrouter.retries = 1;
+        config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
+        config.llm_request_settings.custom.base_url = url;
+        config.llm_request_settings.custom.retries = 1;
+        config.llm_request_settings.custom.request_timeout_seconds = 2;
         config
             .llm_request_settings
-            .openrouter
-            .request_timeout_seconds = 2;
-        config
-            .llm_request_settings
-            .openrouter
+            .custom
             .header
             .insert("Authorization".into(), "Bearer fixture".into());
         let mut agent = Agent::new(config);
@@ -669,10 +668,11 @@ mod tests {
         }));
         let mut config = AgentConfig::default_empty();
         config.skills.enabled = false;
-        config.llm_request_settings.openrouter.base_url = base_url;
+        config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
+        config.llm_request_settings.custom.base_url = base_url;
         config
             .llm_request_settings
-            .openrouter
+            .custom
             .header
             .insert("Authorization".to_string(), "Bearer secret".to_string());
         config.agent_settings.max_turns = 1;

@@ -130,6 +130,7 @@ impl Agent {
             .unwrap_or("n/a");
         use super::config::Provider;
         let (auth_label, auth_value) = match self.provider {
+            Provider::Custom => ("provider", "Custom".to_owned()),
             Provider::ChatGpt => ("provider", "ChatGPT plan".to_owned()),
             Provider::LiteLlm => ("provider", "LiteLLM".to_owned()),
             Provider::Fireworks => ("provider", "Fireworks AI".to_owned()),
@@ -138,6 +139,10 @@ impl Agent {
                 "api key",
                 masked_api_key(self.header.get("Authorization").map(String::as_str)),
             ),
+        };
+        let image_input = match &self.image_input {
+            Some(limits) => format!("enabled ({}×{})", limits.max_width, limits.max_height),
+            None => "disabled".into(),
         };
         let web_search = if self.web_search.api_key().is_some() {
             "enabled (Tavily)"
@@ -152,6 +157,7 @@ impl Agent {
             | --- | ---: |
             | **model** | {} |
             | **{auth_label}** | {auth_value} |
+            | **image input** | {image_input} |
             | **web search** | {web_search} |
             | **messages** | {} |
             | **llm calls** | {} |
@@ -371,7 +377,6 @@ mod tests {
             .openrouter
             .body
             .insert("model".into(), serde_json::json!("fixture/model"));
-        config.llm_request_settings.openrouter.base_url = "https://example.test/chat".to_string();
         config
             .llm_request_settings
             .openrouter

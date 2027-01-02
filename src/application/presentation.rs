@@ -88,7 +88,8 @@ impl Application {
             Interaction::Themes(menu) => menu.render(terminal_size, &self.config.shell_settings),
             Interaction::History(browser) => browser.render(terminal_size),
             Interaction::Config(picker, _)
-            | Interaction::Models(picker, _)
+            | Interaction::ImageInput(picker, ..)
+            | Interaction::Models(picker, ..)
             | Interaction::Workspace(picker, _)
             | Interaction::Resume(picker, _) => picker.render_lines(
                 terminal_size.height.saturating_sub(5).min(16),

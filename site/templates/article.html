@@ -1,0 +1,30 @@
+  <main class="docs wrap" data-root="$root">
+    <div class="sidebar">
+      <div class="doc-tools">
+        <button id="search-open" aria-label="Search docs" aria-haspopup="dialog" hidden>
+          <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          Search docs <kbd>/</kbd>
+        </button>
+        <button id="menu-toggle" aria-expanded="false" aria-controls="doc-menu" hidden>Browse <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+      </div>
+      <nav id="doc-menu" aria-label="Documentation">$navigation</nav>
+    </div>
+    <article>
+      <div class="eyebrow"><span class="dash"></span>$group</div>
+      $content
+      <div class="article-end ruled">
+        <a href="$edit">Edit on GitHub <svg class="small" viewBox="0 0 24 24"><use href="#north-east"/></svg></a>
+        <a href="#top">Back to top ↑</a>
+      </div>
+      <nav class="pagination" aria-label="Adjacent articles">$pagination</nav>
+    </article>
+    $outline
+  </main>
+  <dialog id="search" aria-label="Search documentation">
+    <div class="bar">
+      <input type="search" placeholder="Search docs" aria-label="Search docs" autocomplete="off">
+      <button aria-label="Close search"><svg viewBox="0 0 24 24"><use href="#close"/></svg></button>
+    </div>
+    <p role="status"></p>
+    <div class="results"></div>
+  </dialog>

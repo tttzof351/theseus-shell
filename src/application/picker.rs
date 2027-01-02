@@ -11,6 +11,12 @@ pub(super) struct PickerItem {
     pub(super) detail: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputField {
+    Name,
+    ModelId,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PickerState {
     pub(super) title: String,
@@ -22,7 +28,7 @@ pub(super) struct PickerState {
     page_size: usize,
     wrap_details: bool,
     custom_id: bool,
-    name_field: bool,
+    input_field: Option<InputField>,
     history_terms: Option<Vec<String>>,
 }
 
@@ -39,7 +45,7 @@ impl PickerState {
             page_size: 10,
             wrap_details: false,
             custom_id: false,
-            name_field: false,
+            input_field: None,
             history_terms: None,
         }
     }
@@ -53,7 +59,21 @@ impl PickerState {
 
     pub(super) fn name_field(title: &str) -> Self {
         let mut picker = Self::new(title, vec![], true).with_custom_id(true);
-        picker.name_field = true;
+        picker.input_field = Some(InputField::Name);
+        picker
+    }
+
+    pub(super) fn manual_model(title: &str, saved: Option<&str>, marker: &str) -> Self {
+        let items = saved
+            .into_iter()
+            .map(|id| PickerItem {
+                id: id.into(),
+                label: format!("{id}{marker}"),
+                detail: String::new(),
+            })
+            .collect();
+        let mut picker = Self::new(title, items, true).with_custom_id(true);
+        picker.input_field = Some(InputField::ModelId);
         picker
     }
 
@@ -107,6 +127,17 @@ impl PickerState {
     pub(super) fn refresh(&mut self) {
         if let Some(terms) = &self.history_terms {
             self.filtered = super::history::search::matches(terms, &self.query);
+            self.selected = 0;
+            return;
+        }
+        // Manual fields accept the literal input. A saved model is offered
+        // only on an empty line, even if the new ID is a prefix of it.
+        if self.input_field.is_some() {
+            self.filtered = if self.query.trim().is_empty() {
+                (0..self.items.len()).collect()
+            } else {
+                Vec::new()
+            };
             self.selected = 0;
             return;
         }
@@ -191,12 +222,11 @@ impl PickerState {
     ) -> (Vec<RenderLine>, VirtualCursor, bool) {
         let mut lines = vec![RenderLine::plain(truncate_for_width(&self.title, width))];
         if self.searchable {
-            let prompt = if self.name_field {
-                "Name: "
-            } else if self.custom_id {
-                "Search or enter model ID: "
-            } else {
-                "Search: "
+            let prompt = match self.input_field {
+                Some(InputField::Name) => "Name: ",
+                Some(InputField::ModelId) => "Model ID: ",
+                None if self.custom_id => "Search or enter model ID: ",
+                None => "Search: ",
             };
             let available = width.saturating_sub(char_len(prompt));
             let query = if self.history_terms.is_some() {
@@ -217,7 +247,7 @@ impl PickerState {
             lines.push(RenderLine::new(prompt, query));
         }
         let capacity = viewport_rows.max(1);
-        if self.name_field {
+        if self.input_field == Some(InputField::Name) {
             lines.push(RenderLine::plain("Enter: continue · Esc/Ctrl+C: cancel"));
             return frame(lines);
         }
@@ -403,6 +433,25 @@ pub(super) enum PickerOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_model_uses_exact_input_even_if_it_matches_the_saved_id_prefix() {
+        let mut picker = PickerState::manual_model("Custom", Some("model-large"), " (saved)");
+        assert_eq!(picker.selected_item().unwrap().id, "model-large");
+        picker.query = "model".into();
+        picker.refresh();
+        assert!(picker.selected_item().is_none());
+        assert_eq!(
+            picker.handle_key(KeyCode::Enter.into()),
+            PickerOutcome::Submit("model".into())
+        );
+        picker.query.clear();
+        picker.refresh();
+        assert_eq!(
+            picker.handle_key(KeyCode::Enter.into()),
+            PickerOutcome::Submit("model-large".into())
+        );
+    }
 
     #[test]
     fn wrapped_details_reflow_at_word_and_terminal_cell_boundaries() {

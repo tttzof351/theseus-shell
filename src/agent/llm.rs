@@ -138,7 +138,7 @@ impl Agent {
         super::config::validate_stream_settings(&self.body, None)?;
         // A saved key can outlive a cancelled picker. Never let the server
         // select an implicit model, or send a Fire Pass key to a regular model.
-        use super::config::{KeyProvider, models};
+        use super::config::KeyProvider;
         let model = self
             .body
             .get("model")
@@ -153,8 +153,8 @@ impl Agent {
                     .unwrap_or_default();
                 KeyProvider::Fireworks.accepts_model(key, model)
             }
-            Provider::Zai | Provider::LiteLlm => !model.is_empty(),
-            Provider::OpenRouter if self.base_url == models::DEFAULT_BASE_URL => !model.is_empty(),
+            Provider::Zai | Provider::LiteLlm | Provider::OpenRouter => !model.is_empty(),
+            Provider::Custom => !self.base_url.is_empty(),
             _ => true,
         };
         if !valid {
@@ -350,7 +350,11 @@ impl Agent {
         // An MCP call may still own its session. Don't rediscover tools
         // or wait on that session while answering a follow-up.
         if include_tools && !matches!(available, AvailableTools::WaitOnly) {
-            tools = tool_schemas(&self.build_in_tools, &self.image_input, &self.web_search);
+            tools = tool_schemas(
+                &self.build_in_tools,
+                self.image_input.is_some(),
+                &self.web_search,
+            );
             tools.extend(self.mcp.tool_schemas()?);
         }
         if include_tools && !matches!(available, AvailableTools::Normal) {
@@ -450,17 +454,14 @@ fn interrupted_error() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "interrupted by user")
 }
 
-pub(super) fn llm_client(connect_timeout: Duration, provider: Provider) -> Result<Client, String> {
-    // The coordinator applies the total deadline to JSON requests only.
-    let mut builder = Client::builder().connect_timeout(connect_timeout);
-    if matches!(
-        provider,
-        Provider::Zai | Provider::Fireworks | Provider::LiteLlm
-    ) {
-        // Keep authenticated requests on the selected endpoint.
-        builder = builder.redirect(reqwest::redirect::Policy::none());
-    }
-    builder.build().map_err(|error| error.to_string())
+pub(super) fn llm_client(connect_timeout: Duration) -> Result<Client, String> {
+    // Keep credentials and messages on the selected endpoint. The coordinator
+    // applies the total deadline to JSON requests only.
+    Client::builder()
+        .connect_timeout(connect_timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| error.to_string())
 }
 
 fn response_headers_json(headers: &HeaderMap) -> Value {
@@ -711,6 +712,7 @@ mod tests {
         use crate::agent::config::Provider;
         for provider in [
             Provider::OpenRouter,
+            Provider::Custom,
             Provider::ChatGpt,
             Provider::Zai,
             Provider::Fireworks,
@@ -727,6 +729,7 @@ mod tests {
                 assert!(!request.to_string().contains("tvly-fixture-secret"));
                 let tools = match provider {
                     Provider::OpenRouter
+                    | Provider::Custom
                     | Provider::Zai
                     | Provider::Fireworks
                     | Provider::LiteLlm => &request["tools"],
@@ -761,6 +764,7 @@ mod tests {
         use crate::common::cancellation::CancellationEvent;
         for provider in [
             Provider::OpenRouter,
+            Provider::Custom,
             Provider::Zai,
             Provider::Fireworks,
             Provider::LiteLlm,
@@ -947,11 +951,12 @@ mod tests {
     fn preserves_tools_when_retrying_provider_network_error() {
         let (base_url, requests, server) = tool_network_error_chat_server();
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.openrouter.base_url = base_url;
-        config.llm_request_settings.openrouter.retries = 2;
+        config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
+        config.llm_request_settings.custom.base_url = base_url;
+        config.llm_request_settings.custom.retries = 2;
         config
             .llm_request_settings
-            .openrouter
+            .custom
             .header
             .insert("Authorization".to_string(), "Bearer test".to_string());
         config.agent_settings.build_in_tools = vec!["read_file".to_string()];
@@ -1044,7 +1049,8 @@ mod tests {
                 assert!(started.elapsed() < Duration::from_secs(1));
             });
             let mut config = AgentConfig::default_empty();
-            config.llm_request_settings.openrouter.base_url = format!("http://{address}/chat");
+            config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
+            config.llm_request_settings.custom.base_url = format!("http://{address}/chat");
             let agent = Agent::new(config);
             let error = agent
                 .request_completion_once_cancellable(

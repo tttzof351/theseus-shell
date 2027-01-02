@@ -60,11 +60,12 @@ fn server(
 fn agent(url: String) -> Agent {
     let mut config = AgentConfig::default_empty();
     config.skills.enabled = false;
-    config.llm_request_settings.openrouter.base_url = url;
-    config.llm_request_settings.openrouter.retries = 1;
+    config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
+    config.llm_request_settings.custom.base_url = url;
+    config.llm_request_settings.custom.retries = 1;
     config
         .llm_request_settings
-        .openrouter
+        .custom
         .body
         .insert("stream".into(), json!(true));
     Agent::new(config)
@@ -362,15 +363,13 @@ fn active_streaming_requests_outlive_the_configured_total_timeout() {
             assert_closed(stream);
         });
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.openrouter.base_url = url;
-        config.llm_request_settings.openrouter.retries = 1;
+        config.llm_request_settings.provider = crate::agent::config::Provider::Custom;
+        config.llm_request_settings.custom.base_url = url;
+        config.llm_request_settings.custom.retries = 1;
+        config.llm_request_settings.custom.request_timeout_seconds = 1;
         config
             .llm_request_settings
-            .openrouter
-            .request_timeout_seconds = 1;
-        config
-            .llm_request_settings
-            .openrouter
+            .custom
             .body
             .insert("stream".into(), json!(true));
         // Construct the real client with this config too: changing only the
@@ -864,6 +863,46 @@ fn compact_trim_retry_preserves_streaming_and_rejects_semantic_or_protocol_retri
         }
         server.join().unwrap();
     }
+}
+
+#[test]
+fn custom_uses_full_url_and_opaque_settings_without_openrouter_credentials() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/custom/chat?version=1",
+        listener.local_addr().unwrap()
+    );
+    let mut root: Value = serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+    let settings = &mut root["llm_request_settings"];
+    settings["provider"] = json!("custom");
+    settings["openrouter"]["header"]["Authorization"] = json!("Bearer router-secret");
+    settings["custom"] = json!({
+        "base_url": url,
+        "header": {"X-Api-Key":"custom-secret"},
+        "body": {"model":"custom-model","stream":false,"extra":{"temperature":0.25}, "messages":[], "tools":[]},
+        "retries":1
+    });
+    let mut config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+    config.skills.enabled = false;
+    let mut agent = Agent::new(config);
+    assert!(agent.status_text().contains("Custom"));
+    assert!(!agent.status_text().contains("secret"));
+    let worker = thread::spawn(move || {
+        let (mut stream, headers, body) = crate::agent::test_http::receive(&listener);
+        assert!(headers.starts_with("post /custom/chat?version=1 "));
+        assert!(headers.contains("x-api-key: custom-secret"));
+        assert!(!headers.contains("authorization:"));
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["model"], "custom-model");
+        assert_eq!(body["extra"]["temperature"], 0.25);
+        assert!(body.get("include_reasoning").is_none());
+        assert!(body["messages"].to_string().contains("custom question"));
+        assert!(!body["tools"].as_array().unwrap().is_empty());
+        let response = json!({"choices":[{"message":{"role":"assistant","content":"CUSTOM_OK"},"finish_reason":"stop"}]}).to_string();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+    });
+    assert!(agent.run("custom question").unwrap().contains("CUSTOM_OK"));
+    worker.join().unwrap();
 }
 
 #[test]

@@ -405,7 +405,8 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                 app.append_text("History search requires an interactive terminal.\n");
                 app.close_history_search(None)?;
             }
-            Interaction::Config(picker, _) => {
+            Interaction::Config(picker, _) | Interaction::ImageInput(picker, ..) => {
+                let images = matches!(app.interaction, Interaction::ImageInput(..));
                 println!("{}", picker.title);
                 for item in &picker.items {
                     if item.detail.is_empty() {
@@ -414,24 +415,41 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                         println!("{} — {}", item.label, item.detail);
                     }
                 }
+                if images {
+                    println!("Enter to accept the default [{}]", picker.selected + 1);
+                }
                 let selected = read_plain_line(input)?
-                    .and_then(|value| value.trim().parse::<usize>().ok())
-                    .and_then(|index| picker.items.get(index.checked_sub(1)?))
+                    .and_then(|value| {
+                        if images && value.trim().is_empty() {
+                            picker.selected_item()
+                        } else {
+                            picker
+                                .items
+                                .get(value.trim().parse::<usize>().ok()?.checked_sub(1)?)
+                        }
+                    })
                     .map(|item| item.id.clone());
-                app.finish_config_picker(
-                    selected.map_or(PickerOutcome::Cancel, PickerOutcome::Submit),
-                )?;
+                let outcome = selected.map_or(PickerOutcome::Cancel, PickerOutcome::Submit);
+                if images {
+                    app.finish_image_input(outcome)?;
+                } else {
+                    app.finish_config_picker(outcome)?;
+                }
             }
-            Interaction::Models(picker, source) => {
+            Interaction::Models(picker, source, _) => {
                 println!("{}", picker.title);
-                if !matches!(
-                    source,
-                    super::model_catalog::ModelCatalogSource::ChatGpt(..)
-                ) {
-                    println!("Search or enter model ID:");
+                use super::model_catalog::ModelCatalogSource;
+                match source {
+                    ModelCatalogSource::Custom(_) => println!("Model ID:"),
+                    ModelCatalogSource::ChatGpt(_) => (),
+                    _ => println!("Search or enter model ID:"),
                 }
                 for item in &picker.items {
-                    println!("{} — {}", item.label, item.detail);
+                    if item.detail.is_empty() {
+                        println!("{}", item.label);
+                    } else {
+                        println!("{} — {}", item.label, item.detail);
+                    }
                 }
                 let Some(query) = read_plain_line(input)? else {
                     app.finish_model_picker(PickerOutcome::Cancel)?;
@@ -444,6 +462,9 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                     .or_else(|| {
                         if query.trim().is_empty() {
                             return picker.selected_item();
+                        }
+                        if matches!(source, ModelCatalogSource::Custom(_)) {
+                            return None;
                         }
                         let terms = query
                             .split_whitespace()
@@ -490,7 +511,7 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                 )?;
             }
             Interaction::Editor(editor) => match editor.mode {
-                mode @ (EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl) => {
+                mode @ (EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl | EditorMode::CustomUrl) => {
                     if mode == EditorMode::ApiKey(super::editor::ApiKeyKind::Tavily) {
                         println!("{}", super::config_ui::WEB_SEARCH_HELP);
                     }
@@ -498,6 +519,7 @@ fn finish_plain_interactions(app: &mut Application, input: &mut impl BufRead) ->
                         "{}",
                         match mode {
                             EditorMode::ApiKey(kind) => kind.prompt(),
+                            EditorMode::CustomUrl => super::config_ui::CUSTOM_URL_PROMPT,
                             _ => super::config_ui::LITELLM_URL_PROMPT,
                         }
                     );

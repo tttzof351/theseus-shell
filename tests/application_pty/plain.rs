@@ -181,15 +181,19 @@ fn plain_config_finishes_key_setup_and_preserves_selection_on_cancel_or_removal(
         "fw_fixture-key",
         &["accounts/fireworks/models/glm-5p3-flash"],
     )?;
-    let output = run("2\n3\nfixture-key\nglm-5.3\n")?;
+    let output = run("2\n3\nfixture-key\nglm-5.3\n1\n")?;
     assert!(output.contains("Z.ai activated · glm-5.3"));
     assert_eq!(read()?["provider"], "zai");
+    assert_eq!(read()?["zai"]["image_input"], true);
+    let before = read()?;
+    assert!(run("1\nother/model\n")?.contains("Config cancelled"));
+    assert_eq!(read()?, before);
     let output = run("2\n3\n2\nreplacement-fixture-key\n")?;
     assert!(output.contains("glm-5.3 (current)"));
     let updated = read()?;
     assert_eq!(updated["zai"]["api_key"], "replacement-fixture-key");
     assert_eq!(updated["zai"]["model"], "glm-5.3");
-    assert!(run("1\n\n")?.contains("Z.ai activated · glm-5.3"));
+    assert!(run("1\n\n\n")?.contains("Z.ai activated · glm-5.3"));
     run("2\n3\n3\n1\n")?;
     assert_eq!(read()?, updated);
     run("2\n3\n3\n2\n")?;
@@ -199,21 +203,21 @@ fn plain_config_finishes_key_setup_and_preserves_selection_on_cancel_or_removal(
     assert!(run("1\n")?.contains("Z.ai API key:"));
     assert_eq!(read()?, removed);
 
-    let output = run("2\n4\nfpk_fixture-key\n\n")?;
+    let output = run("2\n4\nfpk_fixture-key\n\n2\n")?;
     assert!(output.contains("Fireworks AI activated · accounts/fireworks/routers/test-route"));
     assert!(!output.contains("glm-5p3-flash"));
     let active = read()?;
     assert_eq!(active["zai"], removed["zai"]);
     assert_eq!(active["provider"], "fireworks");
     assert_eq!(active["fireworks"]["api_key"], "fpk_fixture-key");
-    run("2\n4\n2\nfw_fixture-key\nglm-5p3-flash\n")?;
+    run("2\n4\n2\nfw_fixture-key\nglm-5p3-flash\n2\n")?;
     let changed = read()?;
     assert_eq!(
         changed["fireworks"]["model"],
         "accounts/fireworks/models/glm-5p3-flash"
     );
     assert_eq!(changed["fireworks"]["api_key"], "fw_fixture-key");
-    run("1\naccounts/acme/deployments/custom\n")?;
+    run("1\naccounts/acme/deployments/custom\n2\n")?;
     assert_eq!(
         read()?["fireworks"]["model"],
         "accounts/acme/deployments/custom"

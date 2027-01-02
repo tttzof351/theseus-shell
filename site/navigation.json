@@ -1,0 +1,15 @@
+{
+  "Guides": [
+    ["GETTING_STARTED.md", "", "Getting started"],
+    ["PROVIDERS.md", "providers", "Model providers"],
+    ["CONFIG.md", "configuration", "Configuration"],
+    ["SKILLS.md", "skills", "Agent Skills"],
+    ["MCP.md", "mcp", "MCP servers"],
+    ["SECURITY.md", "security", "Security"]
+  ],
+  "Development": [
+    ["DEV.md", "development", "Build and test"],
+    ["DEVS.md", "terminal-app", "macOS Terminal.app"],
+    ["DEMOS.md", "demos", "Demos and recording"]
+  ]
+}

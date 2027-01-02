@@ -2,7 +2,7 @@ use crate::agent::{
     AgentConfig,
     config::{
         ConfigUpdate, KeyProvider, config_input, jsonc_parse_options,
-        model_catalog::LiteLlmConnection,
+        model_catalog::{ModelCatalogSource, ProviderConnection},
     },
 };
 use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
@@ -10,11 +10,12 @@ use std::{io, path::Path};
 
 pub(super) enum ConfigPatch {
     Theme(serde_json::Value),
-    OpenRouterModel(String),
-    ProviderModel(KeyProvider, String),
-    LiteLlm(LiteLlmConnection, String),
+    Model {
+        source: ModelCatalogSource,
+        model: String,
+        image_input: bool,
+    },
     ProviderKey(KeyProvider, String),
-    ChatGpt(uuid::Uuid, String),
     WebSearchDisabled(bool),
     SetAuthorization(String),
     TavilyKey(String),
@@ -38,29 +39,18 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
         return Ok(root.to_string());
     }
     let settings = config_object_field(&object, "llm_request_settings", "llm_request_settings")?;
-    let router = config_object_field(&settings, "openrouter", "llm_request_settings.openrouter")?;
     match patch {
         ConfigPatch::Theme(_) => unreachable!(),
-        ConfigPatch::LiteLlm(connection, model) => {
-            let plan = provider_section(&settings, KeyProvider::LiteLlm)?;
-            set_or_insert_config_string(&plan, "base_url", connection.base_url, &["api_key"]);
-            set_or_insert_config_string(&plan, "api_key", connection.api_key, &["model"]);
-            set_or_insert_config_string(&plan, "model", model, &["retries"]);
-            set_or_insert_config_string(&settings, "provider", "litellm".into(), &["openrouter"]);
+        ConfigPatch::Model {
+            source,
+            model,
+            image_input,
+        } => {
+            patch_model(&settings, source, model, image_input)?;
         }
         ConfigPatch::ProviderKey(provider, key) => {
             let plan = provider_section(&settings, provider)?;
             set_or_insert_config_string(&plan, "api_key", key, &["model"]);
-        }
-        ConfigPatch::ProviderModel(provider, model) => {
-            let plan = provider_section(&settings, provider)?;
-            set_or_insert_config_string(&plan, "model", model, &["retries"]);
-            set_or_insert_config_string(
-                &settings,
-                "provider",
-                provider.section().into(),
-                &["openrouter"],
-            );
         }
         ConfigPatch::TavilyKey(key) => {
             let web = object
@@ -79,34 +69,9 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
                 web.append("disabled", disabled.into());
             }
         }
-        ConfigPatch::ChatGpt(id, model) => {
-            set_or_insert_config_string(&settings, "provider", "chatgpt".into(), &["openrouter"]);
-            let plan = config_object_field(&settings, "chatgpt", "llm_request_settings.chatgpt")?;
-            set_or_insert_config_string(&plan, "account", id.to_string(), &["retries"]);
-            set_or_insert_config_string(&plan, "model", model, &["retries"]);
-        }
-        ConfigPatch::OpenRouterModel(model) => {
-            set_or_insert_config_string(
-                &settings,
-                "provider",
-                "openrouter".into(),
-                &["openrouter"],
-            );
-            let body =
-                config_object_field(&router, "body", "llm_request_settings.openrouter.body")?;
-            set_or_insert_config_string(
-                &body,
-                "model",
-                model,
-                &[
-                    "tool_choice",
-                    "parallel_tool_calls",
-                    "include_reasoning",
-                    "max_tokens",
-                ],
-            );
-        }
         ConfigPatch::SetAuthorization(authorization) => {
+            let router =
+                config_object_field(&settings, "openrouter", "llm_request_settings.openrouter")?;
             let header =
                 config_object_field(&router, "header", "llm_request_settings.openrouter.header")?;
             set_or_insert_config_string(&header, "Authorization", authorization, &["Content-Type"]);
@@ -114,6 +79,107 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
     }
 
     Ok(root.to_string())
+}
+
+fn patch_model(
+    settings: &CstObject,
+    source: ModelCatalogSource,
+    model: String,
+    image_input: bool,
+) -> io::Result<()> {
+    let (name, section) = match source {
+        ModelCatalogSource::Custom(connection) => {
+            let custom = config_object_field(settings, "custom", "llm_request_settings.custom")?;
+            if let Some(connection) = connection {
+                patch_custom_connection(&custom, connection)?;
+            }
+            ("custom", custom)
+        }
+        ModelCatalogSource::LiteLlm(connection, _) => {
+            let plan = provider_section(settings, KeyProvider::LiteLlm)?;
+            set_or_insert_config_string(&plan, "base_url", connection.base_url, &["api_key"]);
+            set_or_insert_config_string(&plan, "api_key", connection.api_key, &["model"]);
+            ("litellm", plan)
+        }
+        ModelCatalogSource::Api(Some(provider), _) => {
+            (provider.section(), provider_section(settings, provider)?)
+        }
+        ModelCatalogSource::ChatGpt(id) => {
+            let plan = config_object_field(settings, "chatgpt", "llm_request_settings.chatgpt")?;
+            set_or_insert_config_string(&plan, "account", id.to_string(), &["retries"]);
+            ("chatgpt", plan)
+        }
+        ModelCatalogSource::Api(None, _) => (
+            "openrouter",
+            config_object_field(settings, "openrouter", "llm_request_settings.openrouter")?,
+        ),
+    };
+    if matches!(name, "custom" | "openrouter") {
+        let body = config_object_field(
+            &section,
+            "body",
+            &format!("llm_request_settings.{name}.body"),
+        )?;
+        set_or_insert_config_string(
+            &body,
+            "model",
+            model,
+            &[
+                "stream",
+                "tool_choice",
+                "parallel_tool_calls",
+                "include_reasoning",
+                "max_tokens",
+            ],
+        );
+    } else {
+        set_or_insert_config_string(&section, "model", model, &["retries"]);
+    }
+    if let Some(flag) = section.get("image_input") {
+        flag.set_value(image_input.into());
+    } else {
+        section.append("image_input", image_input.into());
+    }
+    set_or_insert_config_string(settings, "provider", name.into(), &["openrouter"]);
+    Ok(())
+}
+
+fn patch_custom_connection(custom: &CstObject, connection: ProviderConnection) -> io::Result<()> {
+    let saved_url = custom
+        .get("base_url")
+        .and_then(|p| p.value()?.as_string_lit()?.decoded_value().ok());
+    if saved_url.as_deref() != Some(&connection.base_url) {
+        // Credentials and opaque body fields belong to the old URL. Preserve
+        // timeouts, retry limits and unrelated comments when changing hosts.
+        let fresh = crate::agent::config::RequestSettings::custom_defaults();
+        set_or_insert_config_string(custom, "base_url", connection.base_url, &[]);
+        for (name, value) in [
+            ("body", serde_json::json!(fresh.body)),
+            ("header", serde_json::json!(fresh.header)),
+        ] {
+            if let Some(field) = custom.get(name) {
+                field.set_value(config_input(value));
+            }
+        }
+    }
+    let header = custom
+        .object_value_or_create("header")
+        .ok_or_else(|| invalid_config("custom.header must be an object"))?;
+    for field in header.properties() {
+        if field.name().is_some_and(|name| {
+            name.decoded_value()
+                .is_ok_and(|key| key.eq_ignore_ascii_case("Authorization"))
+        }) {
+            field.remove();
+        }
+    }
+    if !connection.api_key.is_empty() {
+        header.append(
+            "Authorization",
+            format!("Bearer {}", connection.api_key).into(),
+        );
+    }
+    Ok(())
 }
 
 fn patch_colors(object: &CstObject, fields: &serde_json::Value) -> io::Result<()> {
@@ -189,7 +255,16 @@ fn invalid_config(message: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::config::model_catalog::CatalogStatus;
     use crate::application::temporary_test_path;
+
+    fn router_model(id: &str) -> ConfigPatch {
+        ConfigPatch::Model {
+            source: ModelCatalogSource::Api(None, CatalogStatus::Fresh),
+            model: id.into(),
+            image_input: true,
+        }
+    }
     use serde_json::Value;
     use std::fs;
 
@@ -261,11 +336,7 @@ mod tests {
         let original = fs::read_to_string(&path).unwrap();
         fs::write(&path, original.replacen("{\n", "{\n  // keep me\n", 1)).unwrap();
 
-        let config = patch_config_jsonc_file(
-            &path,
-            ConfigPatch::OpenRouterModel("example/new-model".to_string()),
-        )
-        .unwrap();
+        let config = patch_config_jsonc_file(&path, router_model("example/new-model")).unwrap();
         let patched = fs::read_to_string(&path).unwrap();
 
         assert_eq!(init.path, path);
@@ -299,6 +370,53 @@ mod tests {
     }
 
     #[test]
+    fn custom_model_and_key_edits_preserve_options_only_for_the_same_url() {
+        let mut config = AgentConfig::default_empty();
+        let custom = &mut config.llm_request_settings.custom;
+        custom.base_url = "http://local.test/chat".into();
+        custom
+            .header
+            .insert("authorization".into(), "Bearer old".into());
+        custom.header.insert("X-Private".into(), "private".into());
+        custom.body.insert("tenant".into(), "private".into());
+        let original = config
+            .to_jsonc()
+            .replace(r#""tenant":"#, r#"/* keep */ "tenant":"#);
+        let patch = |text: &str, url: &str, key: &str| {
+            patch_config_jsonc_text(
+                text,
+                ConfigPatch::Model {
+                    source: ModelCatalogSource::Custom(Some(ProviderConnection {
+                        base_url: url.into(),
+                        api_key: key.into(),
+                    })),
+                    model: "served-model".into(),
+                    image_input: true,
+                },
+            )
+            .unwrap()
+        };
+        let rotated = patch(&original, "http://local.test/chat", "new");
+        let parsed = AgentConfig::from_jsonc(&rotated)
+            .unwrap()
+            .llm_request_settings;
+        assert!(rotated.contains("/* keep */"));
+        assert!(parsed.custom.image_input);
+        assert_eq!(parsed.custom.header.len(), 2);
+        assert_eq!(parsed.custom.header["Authorization"], "Bearer new");
+        assert_eq!(parsed.custom.header["X-Private"], "private");
+        assert_eq!(parsed.custom.body["tenant"], "private");
+        assert_eq!(parsed.openrouter, config.llm_request_settings.openrouter);
+        let moved = patch(&rotated, "http://other.test/chat", "");
+        assert!(!moved.contains("private"));
+        let parsed = AgentConfig::from_jsonc(&moved)
+            .unwrap()
+            .llm_request_settings;
+        assert!(parsed.custom.header.is_empty());
+        assert_eq!(parsed.custom.model(), Some("served-model"));
+    }
+
+    #[test]
     fn config_model_and_key_edits_preserve_streaming_settings_and_comments() {
         let path = temporary_test_path("streaming-config-patch");
         AgentConfig::load_or_create_at(path.clone()).unwrap();
@@ -307,7 +425,7 @@ mod tests {
             .replacen("\"body\": {", "\"body\": {\n      // explicit streaming options\n      \"stream_options\": { \"include_usage\": true },", 1);
         fs::write(&path, &original).unwrap();
         for patch in [
-            ConfigPatch::OpenRouterModel("example/stream-model".into()),
+            router_model("example/stream-model"),
             ConfigPatch::SetAuthorization("Bearer new-fixture-key".into()),
         ] {
             let config = patch_config_jsonc_file(&path, patch).unwrap();

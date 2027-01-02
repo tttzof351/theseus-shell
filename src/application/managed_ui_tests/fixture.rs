@@ -48,6 +48,7 @@ pub(super) fn run_fixture() {
                             id: "fixture-chatgpt".into(),
                             name: Some("Plan model".into()),
                             context_length: None,
+                            supports_images: true,
                         }],
                         source: ModelCatalogSource::ChatGpt(id),
                     })

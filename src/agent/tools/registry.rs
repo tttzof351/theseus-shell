@@ -4,26 +4,19 @@ use serde_json::json;
 
 use crate::common::terminal_output;
 
-use super::super::{
-    config::{ImageInputSettings, WebSearchSettings},
-    core::AgentRunContext,
-    messages::ToolCall,
-};
+use super::super::{config::WebSearchSettings, core::AgentRunContext, messages::ToolCall};
 use super::{
     AgentTool, ToolOutput, args::parse_arguments, bash::BashTool, edit_file::EditFileTool,
     read_file::ReadFileTool, write_file::WriteFileTool,
 };
 
 pub(super) fn tool_names() -> Vec<&'static str> {
-    tools(&ImageInputSettings::default())
-        .iter()
-        .map(|tool| tool.name())
-        .collect()
+    tools(false).iter().map(|tool| tool.name()).collect()
 }
 
-fn tools(image_input: &ImageInputSettings) -> Vec<Box<dyn AgentTool>> {
+fn tools(image_input: bool) -> Vec<Box<dyn AgentTool>> {
     vec![
-        Box::new(ReadFileTool::new(image_input.clone())),
+        Box::new(ReadFileTool::new(image_input)),
         Box::new(WriteFileTool),
         Box::new(EditFileTool),
         Box::new(BashTool),
@@ -35,7 +28,7 @@ fn tools(image_input: &ImageInputSettings) -> Vec<Box<dyn AgentTool>> {
 // Tavily key, including in old configurations with an explicit local tool list.
 pub(super) fn enabled_tools<'a>(
     local: &[String],
-    image_input: &ImageInputSettings,
+    image_input: bool,
     web: &'a WebSearchSettings,
 ) -> Vec<Box<dyn AgentTool + 'a>> {
     let mut enabled: Vec<Box<dyn AgentTool + 'a>> = tools(image_input);
@@ -73,7 +66,7 @@ fn execute_tool(
         ));
     }
 
-    let tools = enabled_tools(local, &context.image_input, web);
+    let tools = enabled_tools(local, context.image_input.is_some(), web);
     let Some(tool) = tools.iter().find(|tool| tool.name() == name) else {
         return Ok(ToolOutput::text(format!(
             "Tool `{name}` failed: tool `{name}` is disabled"

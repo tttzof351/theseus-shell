@@ -3,27 +3,13 @@
 Run `/config` to see your current model, LLM provider and search provider.
 
 - **Select model** opens the current provider’s model list.
-- **Model providers** lets you connect OpenRouter, ChatGPT, Z.ai, Fireworks AI or [LiteLLM](#litellm) and manage credentials.
+- [**Model providers**](PROVIDERS.md) lets you connect a provider and manage credentials.
 - **Web search providers** lets you configure or disable [WebSearch](#websearch).
 
-After entering an API key, choosing a saved key or signing in, select a model
-to activate the connection. Press **Enter** to accept the highlighted model.
-**Esc** or **Ctrl+C** in the model list leaves the provider, account and model
-unchanged. OpenRouter, Z.ai and Fireworks save key updates immediately.
-LiteLLM saves the gateway URL and key together when you select a model.
-
-Changing the provider, account or model starts a new conversation. Confirming
-the same selection preserves the current one. Use `/status` to check the result.
-Removing the selected provider’s key leaves it selected without access until
-you reconnect or choose another provider.
-
-OpenRouter, Z.ai, Fireworks AI and LiteLLM load models when you open the picker.
-Theseus caches results for an hour. Z.ai and Fireworks cache models per key.
-LiteLLM caches them per gateway URL and key. If the service is unavailable,
-the picker labels any stale results. To use an unlisted model, type or paste
-its full ID and press **Enter** when **Use custom model ID** appears. An existing
-selection remains available even if the catalog omits it. Startup and `-p` use
-the saved model directly.
+After selecting a model, confirm whether it supports [image input](PROVIDERS.md#image-input).
+Run `/status` to check the setting and image size limits.
+Switching providers, accounts, models or image settings starts a new conversation.
+See [Select a model](PROVIDERS.md#select-a-model) for details.
 
 ## Workspaces
 
@@ -905,174 +891,12 @@ keep only personal skills with this setting.
 Set `skills.enabled` to `false` to disable Skills entirely. See
 [Agent Skills](SKILLS.md#configuration) for search paths and a `SKILL.md` example.
 
-## OpenRouter
-
-OpenRouter is the default provider. Choose **Model providers → OpenRouter**
-and enter your API key, then select a model. If a key is already saved,
-choose **Use saved API key**, **Update API key** or **Remove API key**.
-
-## Use a ChatGPT plan
-
-Eligible accounts can use
-[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
-without an OpenAI API key or a Codex installation.
-
-1. Run `/config` and select **Model providers → ChatGPT → Add account**.
-2. Choose **Sign in with browser** to authorize Theseus Shell on this machine.
-   If the browser does not open, follow the local link in the terminal.
-   For a server without a browser, choose **Sign in on another device** instead.
-3. Select a model from the account's catalog.
-   The selection also applies to subsequent `theseus -p` calls using the same file.
-
-For another device, scan the terminal QR code or press **Tab** to show the
-link. Smaller terminals show the link automatically. After signing in, the
-browser may fail to open `http://127.0.0.1:…/auth/callback`. Copy the entire
-address from the address bar, including the query string. Paste it into the
-hidden field in the **original terminal** and press **Enter** within five
-minutes. Keep the link and redirect private. **Esc** or **Ctrl+C** cancels.
-This method needs a way to paste the address back into the terminal.
-
-In **Model providers → ChatGPT**, select a saved account to open its model list.
-You can also sign in again or sign out.
-Signing out clears the selected account's tokens and keeps its registration
-for reuse. There is no automatic fallback to API-key billing. Check
-[ChatGPT usage settings](https://chatgpt.com/settings/usage) for plan limits
-and available credits.
-
-Theseus stores OAuth tokens in **plain text** under `chatgpt_auth` in the active
-config file. Keep this file private and omit it from support logs.
-Token refresh uses a temporary write lock and preserves existing file permissions.
-
-## Use a Z.ai GLM Coding Plan
-
-1. Get a [Z.ai API key](https://z.ai/manage-apikey/apikey-list) for your GLM Coding Plan.
-2. Choose **Model providers → Z.ai** in `/config`. Paste the key and press **Enter**.
-   Theseus masks the input and saves the key in plain text in the selected config.
-   If a key is already saved, choose **Use saved API key** or **Update API key**.
-3. Select a model from the Coding Plan catalog.
-
-Theseus uses the [Coding Plan Chat Completions endpoint](https://docs.z.ai/devpack/tool/others)
-for interactive and `-p` requests. It never follows redirects or switches to the
-general API when a request fails. Existing configs without `zai` keep working.
-Saving a Z.ai key adds the section without changing other providers.
-
-## Fireworks AI
-
-1. Create a [Fireworks API key](https://app.fireworks.ai/api-keys).
-2. In `/config`, choose **Model providers → Fireworks AI** and paste the key.
-   Theseus masks it on screen and stores it in the selected config file.
-3. Select a model to activate Fireworks for both interactive and `-p` requests.
-   Use **Select model** to change it later. Check the active model with `/status`.
-
-The picker skips models that Fireworks marks as incompatible with chat or
-tool calls. You can also enter a custom deployment ID.
-For a [Fire Pass key](https://docs.fireworks.ai/firepass) (`fpk_…`), use a
-router enabled for your pass. If catalog access is restricted, enter the full
-`accounts/fireworks/routers/…` ID from the Fire Pass page.
-
-Theseus sends streaming requests directly to the
-[Fireworks Chat Completions endpoint](https://docs.fireworks.ai/getting-started/quickstart).
-Existing configs work without a `fireworks` section. Saving a key adds it
-without changing other providers.
-
-## LiteLLM
-
-1. Open `/config` and choose **Model providers → LiteLLM**.
-2. Enter your gateway’s API base URL, for example `https://gateway.example/proxy/v1`.
-   If you use OpenCode, copy `provider.litellm.options.baseURL` from its config.
-   Include any path prefix and version your gateway requires. Theseus accepts
-   HTTP and HTTPS URLs without embedded credentials, query parameters or fragments.
-3. Paste your [LiteLLM virtual key](https://docs.litellm.ai/docs/proxy/user_keys).
-   Theseus sends it as a Bearer token to both endpoints.
-4. Search the model list and press **Enter** to select a model. If the gateway
-   restricts the list (HTTP 403), enter the full model ID manually. An HTTP 401
-   stops setup and leaves your saved connection unchanged.
-
-For the example above, Theseus loads models with `GET /proxy/v1/models` and
-streams responses with `POST /proxy/v1/chat/completions`. Both interactive
-requests and `-p` use the saved model. To switch models, use **Select model**.
-
-Return to **Model providers → LiteLLM** to update the key or change gateways.
-A new gateway requires a fresh key entry and starts a new conversation.
-Updating only the key and confirming the same model preserves the conversation.
-Existing configs can omit `litellm`. The first completed setup adds it and
-preserves the other providers’ settings.
-
-## Provider settings and migration
-
-`llm_request_settings.provider` selects `openrouter`, `chatgpt`, `zai`, `fireworks` or `litellm`.
-Each has its own endpoint, retry count, connection timeout and stream idle timeout. The
-following excerpt shows the default layout. Keep your existing headers and body
-options when editing it.
-
-```jsonc
-{
-  "llm_request_settings": {
-    "provider": "openrouter",
-    "openrouter": {
-      "base_url": "https://openrouter.ai/api/v1/chat/completions",
-      "retries": 3,
-      "connect_timeout_seconds": 30,
-      "request_timeout_seconds": 180,
-      "stream_idle_timeout_seconds": 60,
-      "body": { "model": "", "stream": true },
-      "header": { "Authorization": "", "Content-Type": "application/json" }
-    },
-    "chatgpt": {
-      "base_url": "https://api.openai.com/v1/responses",
-      "retries": 3,
-      "connect_timeout_seconds": 30,
-      "stream_idle_timeout_seconds": 60
-    },
-    "zai": {
-      "base_url": "https://api.z.ai/api/coding/paas/v4/chat/completions",
-      "models_url": "https://api.z.ai/api/coding/paas/v4/models",
-      "api_key": "",
-      "model": "",
-      "retries": 3,
-      "connect_timeout_seconds": 30,
-      "stream_idle_timeout_seconds": 60
-    },
-    "fireworks": {
-      "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
-      "models_url": "https://api.fireworks.ai/inference/v1/models",
-      "api_key": "",
-      "model": "",
-      "retries": 3,
-      "connect_timeout_seconds": 30,
-      "stream_idle_timeout_seconds": 60
-    },
-    "litellm": {
-      "base_url": "",
-      "api_key": "",
-      "model": "",
-      "retries": 3,
-      "connect_timeout_seconds": 30,
-      "stream_idle_timeout_seconds": 60
-    }
-  }
-}
-```
-
-The Z.ai and Fireworks URLs are fixed. Older configs can omit `models_url`.
-If no model is set, choose one in `/config` before sending a request.
-
-Selecting a ChatGPT model in `/config` adds `account` and `model` under
-`chatgpt`. Theseus accepts only the exact [Responses API URL](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
-shown above for OAuth requests. ChatGPT always streams with `store: false`.
-OpenRouter supports custom Chat Completions endpoints, headers and request bodies.
-
-**Upgrading** — Close older Theseus sessions first. The first startup with a
-flat config validates the conversion, saves a backup next to the selected file
-with the suffix `.pre-providers.bak` and atomically replaces the config.
-The backup contains credentials. Keep it private and remove it when you no
-longer need to roll back.
-
 ## Streaming responses
 
-New configurations enable `llm_request_settings.openrouter.body.stream` and set
-`stream_idle_timeout_seconds` to 60 for all providers. For OpenRouter, edit
-`body.stream` under `openrouter`, then restart Theseus or run `/reset`.
+New [provider settings](PROVIDERS.md#provider-settings) enable streaming and set
+`stream_idle_timeout_seconds` to 60 for all providers. For OpenRouter and
+[Custom](PROVIDERS.md#custom), edit `body.stream` in the corresponding
+`llm_request_settings` section, then restart Theseus or run `/reset`.
 
 With `stream` absent or `false`, requests retain the JSON response path. Streaming
 supports one choice (`n` absent or `1`) and passes through explicit `stream_options`.
@@ -1080,7 +904,7 @@ An endpoint returning JSON to a streaming request is handled without a second re
 
 In the terminal, reasoning and formatted Markdown appear as they arrive, above the
 existing spinner and editor. Tools run after Theseus validates the complete assistant
-message at `[DONE]` for OpenRouter, Z.ai, Fireworks AI and LiteLLM or
+message at `[DONE]` for OpenRouter, Z.ai, Fireworks AI, LiteLLM and Custom or
 `response.completed` for ChatGPT.
 Cancelled or interrupted streams retain their
 visible prefix. Theseus stops retrying once it receives semantic data.

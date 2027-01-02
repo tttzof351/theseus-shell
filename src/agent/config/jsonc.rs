@@ -212,8 +212,8 @@ fn agent_settings_jsonc(settings: &AgentSettings) -> String {
 
 fn image_input_settings_jsonc(settings: &ImageInputSettings) -> String {
     format!(
-        "{{\n      \"enable\": {},\n      \"max_width\": {},\n      \"max_height\": {}\n    }}",
-        settings.enable, settings.max_width, settings.max_height,
+        "{{\n      \"max_width\": {},\n      \"max_height\": {}\n    }}",
+        settings.max_width, settings.max_height,
     )
 }
 
@@ -484,7 +484,6 @@ fn read_image_input_settings(settings: &Map<String, Value>) -> io::Result<ImageI
     })?;
 
     let image_input = ImageInputSettings {
-        enable: read_bool_field(object, "enable")?,
         max_width: read_usize_field(object, "max_width")?,
         max_height: read_usize_field(object, "max_height")?,
     };
@@ -711,6 +710,7 @@ fn read_key_provider(
         return Ok(config);
     }
     let section = read_object_ref(settings, name)?;
+    config.image_input = read_bool_field(section, "image_input")?;
     // Removing a key leaves an explicit empty string and preserves the selected model.
     if selected == provider.provider() || section.contains_key("api_key") {
         config.api_key = read_string_field(section, "api_key")?;
@@ -772,6 +772,43 @@ fn read_key_provider(
     Ok(config)
 }
 
+fn read_request_settings(
+    section: &Map<String, Value>,
+    custom: bool,
+) -> io::Result<RequestSettings> {
+    let body = read_object_field(section, "body")?;
+    let stream_idle_timeout_seconds =
+        read_optional_usize_field(section, "stream_idle_timeout_seconds")?;
+    super::validate_stream_settings(&body, stream_idle_timeout_seconds)?;
+    let number = |key, default| {
+        if custom {
+            Ok(read_optional_usize_field(section, key)?.unwrap_or(default))
+        } else {
+            read_usize_field(section, key)
+        }
+    };
+    Ok(RequestSettings {
+        image_input: read_bool_field(section, "image_input")?,
+        base_url: read_string_field(section, "base_url")?,
+        retries: number("retries", models::DEFAULT_LLM_REQUEST_RETRIES)?,
+        request_timeout_seconds: number(
+            "request_timeout_seconds",
+            models::DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS,
+        )?,
+        connect_timeout_seconds: number(
+            "connect_timeout_seconds",
+            models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
+        )?,
+        stream_idle_timeout_seconds,
+        body,
+        header: if custom {
+            read_optional_header_map_field(section, "header")?
+        } else {
+            read_string_map_field(section, "header")?
+        },
+    })
+}
+
 fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmRequestSettings> {
     let settings = read_object_ref(object, "llm_request_settings")?;
 
@@ -779,23 +816,25 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "llm_request_settings.provider must be openrouter, chatgpt, zai, fireworks or litellm",
+                "llm_request_settings.provider must be openrouter, chatgpt, zai, fireworks, litellm or custom",
             )
         })?;
-    let router = read_object_ref(settings, "openrouter")?;
-    let body = read_object_field(router, "body")?;
-    let stream_idle_timeout_seconds =
-        read_optional_usize_field(router, "stream_idle_timeout_seconds")?;
-    super::validate_stream_settings(&body, stream_idle_timeout_seconds)?;
-    let openrouter = RequestSettings {
-        base_url: read_string_field(router, "base_url")?,
-        retries: read_usize_field(router, "retries")?,
-        request_timeout_seconds: read_usize_field(router, "request_timeout_seconds")?,
-        connect_timeout_seconds: read_usize_field(router, "connect_timeout_seconds")?,
-        stream_idle_timeout_seconds,
-        body,
-        header: read_string_map_field(router, "header")?,
-    };
+    let openrouter = read_request_settings(read_object_ref(settings, "openrouter")?, false)?;
+    if openrouter.base_url != models::DEFAULT_BASE_URL {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "OpenRouter has a fixed base_url. Use llm_request_settings.custom for a different endpoint.",
+        ));
+    }
+    let custom = read_request_settings(read_object_ref(settings, "custom")?, true)?;
+    if (provider == super::Provider::Custom || !custom.base_url.is_empty())
+        && super::provider_url(&custom.base_url).is_none()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "llm_request_settings.custom.base_url must be an HTTP(S) URL without credentials or a fragment",
+        ));
+    }
 
     let plan = read_object_ref(settings, "chatgpt")?;
     let base_url = read_string_field(plan, "base_url")?;
@@ -838,6 +877,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         ));
     }
     let chatgpt = ChatGptSettings {
+        image_input: read_bool_field(plan, "image_input")?,
         base_url,
         account,
         model,
@@ -851,6 +891,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         litellm: read_key_provider(super::KeyProvider::LiteLlm, settings, provider)?,
         provider,
         openrouter,
+        custom,
         chatgpt,
     })
 }

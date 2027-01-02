@@ -88,9 +88,9 @@ def prepare(scenario, work, endpoint, models, config):
     path = home / ".theseus" / "config.jsonc"
     path.parent.mkdir()
     llm = config["llm_request_settings"]
-    llm["provider"] = "openrouter"
+    llm["provider"] = "custom"
     for model in models:
-        llm["openrouter"].update(
+        llm["custom"].update(
             base_url=endpoint, retries=1,
             body={"model": f"demo/{model}", "stream": False, "tool_choice": "auto"},
             header={"Authorization": "Bearer demo", "Content-Type": "application/json"},

@@ -339,6 +339,7 @@ pub(super) fn style_interaction_lines(
         }
         Interaction::History(..)
         | Interaction::Config(..)
+        | Interaction::ImageInput(..)
         | Interaction::Models(..)
         | Interaction::Skills(..)
         | Interaction::Themes(_)

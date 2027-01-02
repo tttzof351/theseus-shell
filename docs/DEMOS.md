@@ -22,23 +22,41 @@ recording to enlarge it or use **Replay** to restart both.
 
 ## Preview the website
 
-From the repository root, use Python 3 to build and serve the existing GIFs.
-This works without Rust, VHS or a model account.
+Use Python 3.10+ with pip and venv to build the gallery and documentation.
+From the repository root, prepare a virtual environment once and whenever
+[the dependencies](../site/requirements.txt) change.
 
 ```sh
-python3 site/build.py
+python3 -m venv target/site-venv
+target/site-venv/bin/python -m pip install -r site/requirements.txt
+```
+
+Build and serve the site without Rust, VHS or a model account.
+
+```sh
+target/site-venv/bin/python site/build.py
 python3 -m http.server 8164 --bind 127.0.0.1 --directory target/site
 ```
 
-Open [the gallery](http://127.0.0.1:8164/#demos) or link directly to a
+Open [the documentation](http://127.0.0.1:8164/docs/),
+[the gallery](http://127.0.0.1:8164/#demos) or an individual
 [scenario](http://127.0.0.1:8164/#demo/follow-up). Rebuild after changes
 and reload the browser. Press Ctrl+C to stop the server.
+
+## Update the documentation
+
+Edit Markdown in `docs/`. For a new article, add its filename, URL slug and
+sidebar label to [the navigation](../site/navigation.json). The empty slug
+selects the landing page at `docs/`. Use relative Markdown links, including
+heading fragments, so the same files work on GitHub. The build generates
+the search index and checks local links, gallery targets and anchors.
+Keep the generated files in `target/site/` out of version control.
 
 ## Publish with GitHub Pages
 
 In **Settings → Pages**, select **GitHub Actions** as the source. Run
 [Pages](../.github/workflows/pages.yml) on `master` for the first deployment.
-Changes to the site, recordings or scenario tapes trigger subsequent builds.
+Changes to the site, documentation, recordings or scenario tapes trigger subsequent builds.
 Pull requests only check the build. The workflow uploads just `target/site`
 when Pages is enabled.
 
@@ -125,4 +143,4 @@ Copy [fix-this](../demos/scenarios/fix-this/) to a new directory under
 - Add the scenario to [showcases.json](../site/showcases.json) with its directory
   name as the ID. Include a title, description, link relative to `docs/` and
   alternative text. Record both themes, update the gallery table above and run
-  `python3 site/build.py` to verify the pair.
+  `target/site-venv/bin/python site/build.py` to verify the pair.

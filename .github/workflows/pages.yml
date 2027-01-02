@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'site/**'
+      - 'docs/**'
       - 'assets/**'
       - 'demos/scenarios/*/demo.tape'
       - '.github/workflows/pages.yml'
@@ -11,6 +12,7 @@ on:
     branches: [master]
     paths:
       - 'site/**'
+      - 'docs/**'
       - 'assets/**'
       - 'demos/scenarios/*/demo.tape'
       - '.github/workflows/pages.yml'
@@ -26,10 +28,13 @@ jobs:
       enabled: ${{ steps.pages.outputs.enabled }}
     steps:
       - uses: actions/checkout@v6
-      - name: Build and check the gallery
+      - name: Build and check documentation and demos
         run: |
-          python3 site/build.py
-          node --check target/site/main.js
+          python3 -m venv target/site-venv
+          target/site-venv/bin/python -m pip install -r site/requirements.txt
+          target/site-venv/bin/python site/build.py
+          target/site-venv/bin/python -m unittest discover -s site
+          for script in target/site/*.js; do node --check "$script"; done
       - name: Check whether Pages is enabled
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         id: pages

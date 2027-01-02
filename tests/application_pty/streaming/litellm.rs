@@ -107,6 +107,8 @@ impl Gateway {
 // may be visible before the worker has applied the gateway or rotated key.
 fn select_beta(ui: &mut Ui) -> io::Result<()> {
     ui.app.write("beta\r")?;
+    ui.wait(|s| s.contents().contains("> 2. No — Text only"))?;
+    ui.app.write("\r")?;
     ui.wait(|screen| {
         !screen.hide_cursor()
             && screen
@@ -239,7 +241,7 @@ fn litellm_plain_config_and_prompt_use_custom_file_and_gateway() -> io::Result<(
     let mut child = run(&["/config"])?;
     writeln!(
         child.stdin.take().unwrap(),
-        "2\n5\n{}\n{KEY}\nbeta",
+        "2\n5\n{}\n{KEY}\nbeta\n2",
         gateway.base()
     )?;
     gateway.models(KEY)?;

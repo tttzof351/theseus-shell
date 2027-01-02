@@ -21,6 +21,7 @@ use buffer::EditorBuffer;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ApiKeyKind {
     OpenRouter,
+    Custom,
     Provider(KeyProvider),
     Tavily,
 }
@@ -29,6 +30,7 @@ impl ApiKeyKind {
     pub(super) fn prompt(self) -> &'static str {
         match self {
             Self::OpenRouter => "OpenRouter API key: ",
+            Self::Custom => "Custom Bearer token (Enter for none): ",
             Self::Provider(KeyProvider::Zai) => "Z.ai API key: ",
             Self::Provider(KeyProvider::LiteLlm) => "LiteLLM API key: ",
             Self::Provider(KeyProvider::Fireworks) => "Fireworks AI API key: ",
@@ -44,6 +46,7 @@ pub(super) enum EditorMode {
     Shell,
     ApiKey(ApiKeyKind),
     LiteLlmUrl,
+    CustomUrl,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +86,7 @@ pub(super) struct UnifiedEditor {
 
 impl EditorMode {
     pub(super) fn config_field(self) -> bool {
-        matches!(self, Self::ApiKey(_) | Self::LiteLlmUrl)
+        matches!(self, Self::ApiKey(_) | Self::LiteLlmUrl | Self::CustomUrl)
     }
 
     pub(super) fn accepts_history(self, kind: HistoryKind) -> bool {
@@ -91,7 +94,7 @@ impl EditorMode {
             Self::Command => true,
             Self::Ask => kind == HistoryKind::Agent,
             Self::Shell => kind == HistoryKind::Shell,
-            Self::ApiKey(_) | Self::LiteLlmUrl => false,
+            Self::ApiKey(_) | Self::LiteLlmUrl | Self::CustomUrl => false,
         }
     }
 }
@@ -115,6 +118,10 @@ impl UnifiedEditor {
             editor.buffer.replace_with(&initial);
         }
         editor
+    }
+
+    pub(super) fn custom_url() -> Self {
+        Self::new(EditorMode::CustomUrl, &[])
     }
 
     pub(super) fn litellm_url() -> Self {
@@ -230,7 +237,9 @@ impl UnifiedEditor {
             return match self.mode {
                 EditorMode::Command if self.buffer.is_empty() => EditorOutcome::Exit,
                 EditorMode::Ask | EditorMode::Shell => self.submit(),
-                EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl if self.buffer.is_empty() => {
+                EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl | EditorMode::CustomUrl
+                    if self.buffer.is_empty() =>
+                {
                     EditorOutcome::Cancel
                 }
                 _ => EditorOutcome::Unchanged,
@@ -421,7 +430,7 @@ impl UnifiedEditor {
                     EditorOutcome::Changed
                 }
             }
-            EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl => self.submit(),
+            EditorMode::ApiKey(_) | EditorMode::LiteLlmUrl | EditorMode::CustomUrl => self.submit(),
         }
     }
 

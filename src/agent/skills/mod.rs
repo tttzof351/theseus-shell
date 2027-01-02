@@ -673,6 +673,7 @@ mod tests {
         f.write(".agents/skills", "review", "example");
         for provider in [
             Provider::OpenRouter,
+            Provider::Custom,
             Provider::ChatGpt,
             Provider::Zai,
             Provider::Fireworks,

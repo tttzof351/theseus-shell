@@ -140,7 +140,7 @@ impl Attempt {
             } else {
                 io::ErrorKind::Other
             };
-            io::Error::new(kind, error)
+            io::Error::new(kind, error.without_url())
         })?;
         self.last_network = Some(self.started.elapsed());
         Ok(value)

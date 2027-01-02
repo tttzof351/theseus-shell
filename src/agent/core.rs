@@ -42,7 +42,7 @@ pub struct Agent {
     pub(super) compact_token_overdraft: usize,
     pub(super) compact_recent_user_messages_max_bytes: usize,
     pub(super) compact_trim_retry_limit: usize,
-    pub(super) image_input: ImageInputSettings,
+    pub(super) image_input: Option<ImageInputSettings>,
     pub(super) llm_request_retries: usize,
     pub(super) llm_request_timeout: Duration,
     pub(super) llm_connect_timeout: Duration,
@@ -82,7 +82,7 @@ pub struct AgentRunContext {
     pub(crate) announce_skills: bool,
     pub(crate) skill_snapshot: Option<super::skills::SkillSnapshot>,
     pub(crate) skill_paths: BTreeMap<PathBuf, String>,
-    pub(crate) image_input: ImageInputSettings,
+    pub(crate) image_input: Option<ImageInputSettings>,
     pub(crate) max_tool_output_bytes: usize,
     pub(crate) max_tool_bash_bytes: usize,
     pub(crate) tool_output_lines: Option<usize>,
@@ -115,7 +115,14 @@ impl Agent {
         use super::config::{KeyProvider, Provider, RequestSettings, models};
         let settings = config.llm_request_settings;
         let (chatgpt, request) = match settings.provider {
-            Provider::OpenRouter => (None, settings.openrouter),
+            Provider::OpenRouter => (
+                None,
+                RequestSettings {
+                    base_url: models::DEFAULT_BASE_URL.into(),
+                    ..settings.openrouter
+                },
+            ),
+            Provider::Custom => (None, settings.custom),
             Provider::Zai => (None, KeyProvider::Zai.request(settings.zai)),
             Provider::Fireworks => (None, KeyProvider::Fireworks.request(settings.fireworks)),
             Provider::LiteLlm => (None, KeyProvider::LiteLlm.request(settings.litellm)),
@@ -124,6 +131,7 @@ impl Agent {
                 let session = super::chatgpt::Session::new(plan.account, path);
                 // Only the selected model enters the streaming Responses body.
                 let request = RequestSettings {
+                    image_input: plan.image_input,
                     base_url: plan.base_url,
                     body: Map::from_iter([
                         ("stream".into(), Value::Bool(true)),
@@ -170,7 +178,9 @@ impl Agent {
                 .agent_settings
                 .compact_recent_user_messages_max_bytes,
             compact_trim_retry_limit: config.agent_settings.compact_trim_retry_limit,
-            image_input: config.agent_settings.image_input,
+            image_input: request
+                .image_input
+                .then_some(config.agent_settings.image_input),
             llm_request_retries: request.retries.max(1),
             llm_request_timeout: Duration::from_secs(request.request_timeout_seconds as u64),
             llm_connect_timeout,
@@ -185,7 +195,7 @@ impl Agent {
             mcp: McpManager::new(config.mcp_servers),
             system_prompt,
             compact_prompt,
-            client: super::llm::llm_client(llm_connect_timeout, settings.provider),
+            client: super::llm::llm_client(llm_connect_timeout),
             trajectory,
             saved_messages: 0,
             latest_request_usage: super::status::LatestRequestUsage::default(),
@@ -195,7 +205,9 @@ impl Agent {
     }
 
     pub(super) fn has_authorization(&self) -> bool {
-        self.chatgpt.is_some() || super::config::has_authorization(&self.header)
+        self.chatgpt.is_some()
+            || self.provider == super::config::Provider::Custom
+            || super::config::has_authorization(&self.header)
     }
 
     pub fn reset_context(&mut self) {
@@ -459,7 +471,7 @@ impl Default for AgentRunContext {
             announce_skills: false,
             skill_snapshot: None,
             skill_paths: Default::default(),
-            image_input: ImageInputSettings::default(),
+            image_input: None,
             max_tool_output_bytes: super::config::models::DEFAULT_MAX_TOOL_OUTPUT_BYTES,
             max_tool_bash_bytes: super::config::models::DEFAULT_MAX_TOOL_BASH_BYTES,
             tool_output_lines: None,
@@ -510,6 +522,7 @@ mod tests {
         ]});
         for provider in [
             Provider::OpenRouter,
+            Provider::Custom,
             Provider::ChatGpt,
             Provider::Zai,
             Provider::Fireworks,
@@ -726,7 +739,6 @@ mod tests {
     #[test]
     fn returns_config_hint_when_key_is_empty() {
         let mut config = AgentConfig::default_empty();
-        config.llm_request_settings.openrouter.base_url = "https://example.test/chat".to_string();
         config
             .llm_request_settings
             .openrouter
@@ -747,7 +759,6 @@ mod tests {
             .openrouter
             .body
             .insert("model".into(), serde_json::json!("fixture/model"));
-        config.llm_request_settings.openrouter.base_url = "https://example.test/chat".to_string();
         config
             .llm_request_settings
             .openrouter

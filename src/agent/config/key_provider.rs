@@ -56,6 +56,7 @@ impl KeyProvider {
             base_url: self.endpoint().into(),
             api_key: String::new(),
             model: String::new(),
+            image_input: false,
             models_url: self.models_url().into(),
             retries: models::DEFAULT_LLM_REQUEST_RETRIES,
             connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
@@ -93,6 +94,7 @@ impl KeyProvider {
             );
         }
         RequestSettings {
+            image_input: config.image_input,
             base_url: match self {
                 Self::LiteLlm => format!("{}/chat/completions", config.base_url),
                 _ => self.endpoint().into(),
@@ -118,6 +120,7 @@ pub struct ApiKeySettings {
     pub models_url: String,
     pub api_key: String,
     pub model: String,
+    pub image_input: bool,
     pub retries: usize,
     pub connect_timeout_seconds: usize,
     pub stream_idle_timeout_seconds: usize,
@@ -132,8 +135,8 @@ impl fmt::Debug for ApiKeySettings {
     }
 }
 
-// Store one API root for LiteLLM. Never let a separate catalog URL receive the key.
-pub(crate) fn litellm_base_url(input: &str) -> Option<String> {
+// Custom accepts query parameters (e.g. an API version) and uses the URL as given.
+pub(crate) fn provider_url(input: &str) -> Option<reqwest::Url> {
     if input
         .chars()
         .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
@@ -143,12 +146,18 @@ pub(crate) fn litellm_base_url(input: &str) -> Option<String> {
     let (scheme, rest) = input.split_once("://")?;
     if !matches!(scheme, "http" | "https")
         || rest.starts_with('/')
-        || rest.split('/').next()?.contains('@')
+        || rest.split(['/', '?']).next()?.contains('@')
     {
         return None;
     }
     let url = reqwest::Url::parse(input).ok()?;
-    if !url.has_host() || url.query().is_some() || url.fragment().is_some() {
+    (url.has_host() && url.fragment().is_none()).then_some(url)
+}
+
+// Store one API root for LiteLLM. Never let a separate catalog URL receive the key.
+pub(crate) fn litellm_base_url(input: &str) -> Option<String> {
+    let url = provider_url(input)?;
+    if url.query().is_some() {
         return None;
     }
     let root = url.as_str().trim_end_matches('/');
@@ -174,7 +183,7 @@ mod tests {
         assert_eq!(
             settings["litellm"],
             json!({
-                "base_url":"", "api_key":"", "model":"",
+                "base_url":"", "api_key":"", "model":"", "image_input":false,
                 "retries":3, "connect_timeout_seconds":30, "stream_idle_timeout_seconds":60
             })
         );
@@ -216,7 +225,8 @@ mod tests {
     }
 
     #[test]
-    fn litellm_validates_gateway_urls_before_accepting_keys() {
+    fn provider_urls_reject_invalid_hosts_and_embedded_credentials() {
+        assert!(provider_url("https://gateway/path?api-version=1").is_some());
         assert_eq!(
             litellm_base_url("http://localhost:4000/").as_deref(),
             Some("http://localhost:4000")
@@ -234,6 +244,9 @@ mod tests {
             r"https://host\path",
         ] {
             assert_eq!(litellm_base_url(bad), None, "{bad}");
+            if !bad.contains('?') {
+                assert!(provider_url(bad).is_none(), "{bad}");
+            }
         }
     }
 
@@ -284,7 +297,7 @@ mod tests {
             json!({
                 "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
                 "models_url":"https://api.fireworks.ai/inference/v1/models",
-                "model":"",
+                "model":"", "image_input":false,
                 "api_key":"", "retries":3, "connect_timeout_seconds":30, "stream_idle_timeout_seconds":60
             })
         );

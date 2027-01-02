@@ -232,7 +232,7 @@ fn model_catalog_loading_keeps_ui_live_and_preserves_draft_on_cancel_or_selectio
                 screen.contents().contains("Select model")
                     && screen.contents().contains("fixture/model-b")
             });
-            ui.write("\x1b[B\r");
+            ui.write("\x1b[B\r\r");
             ui.wait(|screen| {
                 screen.contents().contains("Config saved")
                     && screen.contents().contains("MODEL_DRAFT")
@@ -361,6 +361,9 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
         ui.write("\r");
         ui.wait(|screen| screen.contents().contains("fixture-chatgpt"));
         assert_eq!(read().provider, Provider::OpenRouter);
+        ui.write("\r");
+        ui.wait(|screen| screen.contents().contains("> 1. Yes — Enable image input"));
+        assert_eq!(read().provider, Provider::OpenRouter);
         if cancel {
             ui.write("\x03");
             ui.wait(|screen| screen.contents().contains("Config cancelled"));
@@ -371,6 +374,7 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
     }
     assert_eq!(read().provider, Provider::ChatGpt);
     assert_eq!(read().chatgpt.account, Some(id));
+    assert!(read().chatgpt.image_input);
     assert_eq!(read().chatgpt.model.as_deref(), Some("fixture-chatgpt"));
     ui.write("/config\r\r");
     ui.wait(|screen| screen.contents().contains("> fixture-chatgpt (current)"));
@@ -382,7 +386,7 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
     ui.write("\x1b[B\r");
     ui.wait(|screen| screen.contents().contains("> fixture-chatgpt"));
     assert_eq!(read().chatgpt.account, Some(id));
-    ui.write("\r");
+    ui.write("\r\r");
     ui.wait(|screen| {
         screen
             .contents()
@@ -398,7 +402,7 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
     ui.write("\r");
     ui.wait(|screen| screen.contents().contains("openrouter/free"));
     assert_eq!(read().provider, Provider::ChatGpt);
-    ui.write("\r");
+    ui.write("\r\r");
     ui.wait(|screen| {
         screen
             .contents()
@@ -427,7 +431,15 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
     let path = ui.directory.join(".theseus/config.jsonc");
     let id = uuid::Uuid::new_v4();
     use crate::application::config_edit::{ConfigPatch, patch_config_jsonc_file};
-    patch_config_jsonc_file(&path, ConfigPatch::ChatGpt(id, "plan-model".into())).unwrap();
+    patch_config_jsonc_file(
+        &path,
+        ConfigPatch::Model {
+            source: crate::agent::config::model_catalog::ModelCatalogSource::ChatGpt(id),
+            model: "plan-model".into(),
+            image_input: false,
+        },
+    )
+    .unwrap();
     ui.write("/reset\r");
     ui.wait(|screen| screen.contents().contains("Agent context has been reset"));
     let read = || {
@@ -464,7 +476,7 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
         "Bearer replacement-key"
     );
     assert_eq!(read().provider, Provider::ChatGpt);
-    ui.write("\x1b[B\r");
+    ui.write("\x1b[B\r\r");
     ui.wait(|screen| {
         screen
             .contents()

@@ -528,16 +528,11 @@ fn pasting_zai_key_preserves_the_active_conversation() -> io::Result<()> {
             .any(|event| event.to_string().contains("abcdef01"))
     );
 
-    cache_router_catalog(&ui.app.home, "test/model")?;
-    ui.app.write("/config\r\x1b[B\r\r")?;
-    ui.wait(|s| s.contents().contains("Update API key"))?;
-    ui.app.write("\x1b[B\r")?;
-    ui.wait(|s| s.contents().contains("OpenRouter API key:"))?;
-    ui.app.write("updated-fixture\r")?;
+    ui.app.write("/config\r\r")?;
     ui.wait(|s| s.contents().contains("> test/model (current)"))?;
-    ui.xterm_checkpoint("router-models");
-    ui.app.write("\r")?;
-    ui.wait(|s| s.contents().contains("OpenRouter activated · test/model"))?;
+    ui.xterm_checkpoint("custom-models");
+    ui.app.write("\r\r")?;
+    ui.wait(|s| s.contents().contains("Custom activated · test/model"))?;
     ui.app.write("/ask after key change\r")?;
     let request = ui.server.request()?;
     assert!(!request.to_string().contains(&key));
@@ -587,12 +582,12 @@ fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()
     let mut saved = read()?;
     assert_eq!(saved["fireworks"]["model"], "");
     assert_eq!(saved["fireworks"]["api_key"], "fw_fixture_hidden");
-    assert_eq!(saved["provider"], "openrouter");
+    assert_eq!(saved["provider"], "custom");
     ui.app.write(open)?;
     ui.wait(|s| s.contents().contains("Use saved API key"))?;
     ui.app.write("\r")?;
     ui.wait(|s| s.contents().contains("Select model (Fireworks AI, cache)"))?;
-    ui.app.write("kimi-k3p2\r")?;
+    ui.app.write("kimi-k3p2\r\r")?;
     ui.wait(|s| {
         s.contents()
             .contains("Fireworks AI activated · accounts/fireworks/models/kimi-k3p2-flash")
@@ -607,18 +602,18 @@ fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()
     assert_eq!(read()?["provider"], "fireworks");
     ui.app.write("/config\r\r")?;
     ui.wait(|s| s.contents().contains("kimi-k3p2-flash (current)"))?;
-    ui.app.write("glm-5p3-flash\r")?;
+    ui.app.write("glm-5p3-flash\r\r")?;
     ui.wait(|s| {
         s.contents()
             .contains("Fireworks AI activated · accounts/fireworks/models/glm-5p3-flash")
     })?;
-    cache_router_catalog(&ui.app.home, "test/model")?;
-    ui.app.write("/config\r\x1b[B\r\r")?;
-    ui.wait(|s| s.contents().contains("Use saved API key"))?;
+    ui.app
+        .write("/config\r\x1b[B\r\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r")?;
+    ui.wait(|s| s.contents().contains("Use saved endpoint"))?;
     ui.app.write("\r")?;
     ui.wait(|s| s.contents().contains("test/model (saved)"))?;
-    ui.app.write("\r")?;
-    ui.wait(|s| s.contents().contains("OpenRouter activated · test/model"))?;
+    ui.app.write("\r\r")?;
+    ui.wait(|s| s.contents().contains("Custom activated · test/model"))?;
     saved["fireworks"]["model"] = "accounts/fireworks/models/glm-5p3-flash".into();
     let mut restored = read()?;
     assert_eq!(
@@ -637,5 +632,69 @@ fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()
             .any(|e| e.to_string().contains("fw_fixture_hidden"))
     );
     ui.export_xterm("fireworks")?;
+    ui.app.exit()
+}
+
+#[test]
+fn custom_setup_is_atomic_and_allows_local_models_without_a_key() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let path = home.join(".theseus/config.jsonc");
+    let legacy: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let endpoint = legacy["llm_request_settings"]["base_url"].as_str().unwrap();
+    fs::remove_file(&path)?;
+    let mut ui = Ui::start_in(home, server, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    let original = fs::read(&path)?;
+    let open = "/config\r\x1b[B\r\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r";
+    ui.app.write(open)?;
+    ui.wait(|s| s.contents().contains("Custom Chat Completions URL"))?;
+    ui.app.write("file:///invalid\r")?;
+    ui.wait(|s| s.contents().contains("Invalid Custom URL"))?;
+    ui.app.write(&format!("{endpoint}\r"))?;
+    ui.wait(|s| s.contents().contains("Custom Bearer token"))?;
+    ui.app.write("hidden-custom-key")?;
+    ui.wait(|s| s.contents().contains("****"))?;
+    ui.xterm_checkpoint("masked");
+    ui.app.write("\r")?;
+    ui.wait(|s| s.contents().contains("Select model (Custom)"))?;
+    ui.app.write("cancelled/model\r")?;
+    ui.wait(|s| s.contents().contains("Does this model support images?"))?;
+    ui.app.write("\x03")?;
+    ui.wait(|s| s.contents().contains("Config cancelled"))?;
+    assert_eq!(fs::read(&path)?, original);
+    ui.app.write(&format!("{open}{endpoint}\r\r"))?;
+    ui.wait(|s| s.contents().contains("Select model (Custom)"))?;
+    ui.app.write("local/model\r")?;
+    ui.wait(|s| s.contents().contains("> 2. No — Text only"))?;
+    ui.xterm_checkpoint("images");
+    assert_eq!(fs::read(&path)?, original);
+    ui.app.write("\x1b[A\r")?;
+    ui.wait(|s| s.contents().contains("Custom activated · local/model") && !s.hide_cursor())?;
+    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let settings = &saved["llm_request_settings"];
+    assert_eq!(settings["provider"], "custom");
+    assert_eq!(settings["custom"]["base_url"], endpoint);
+    assert_eq!(settings["custom"]["image_input"], true);
+    assert_eq!(settings["custom"]["header"], json!({}));
+    assert_eq!(
+        settings["openrouter"],
+        serde_json::from_slice::<Value>(&original)?["llm_request_settings"]["openrouter"]
+    );
+    ui.app.write("/ask local question\r")?;
+    let request = ui.server.request()?;
+    assert_eq!(request["model"], "local/model");
+    assert!(request.get("image_input").is_none());
+    assert!(request["tools"].to_string().contains("local image"));
+    assert!(request.get("include_reasoning").is_none());
+    ui.server.headers()?;
+    ui.server.content("CUSTOM_LOCAL_OK")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("CUSTOM_LOCAL_OK") && spinner(s).is_none())?;
+    assert!(!String::from_utf8_lossy(&ui.app.transcript()).contains("hidden-custom-key"));
+    assert!(
+        !log_events(&ui.app.home)?
+            .iter()
+            .any(|ev| ev.to_string().contains("hidden-custom-key"))
+    );
+    ui.export_xterm("custom-provider")?;
     ui.app.exit()
 }
