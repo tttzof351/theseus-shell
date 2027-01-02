@@ -9,7 +9,7 @@ use crate::input::{ShellHighlightStyle, is_known_color_tag};
 use super::palette::Palette;
 use super::{
     AgentConfig, AgentSettings, ImageInputSettings, LlmRequestSettings, McpServerConfig,
-    McpTransport, MessagePalette, RequestSettings, ShellSettings, WebSearchSettings,
+    McpTransport, MessagePalette, Provider, RequestSettings, ShellSettings, WebSearchSettings,
     default_compact_prompt, models,
 };
 use crate::terminal_renderer::TerminalColor;
@@ -695,7 +695,7 @@ fn validate_build_in_tools(build_in_tools: &[String]) -> io::Result<()> {
 
 fn read_key_provider(
     provider: super::KeyProvider,
-    settings: &Map<String, Value>,
+    section: &Map<String, Value>,
     selected: super::Provider,
 ) -> io::Result<RequestSettings> {
     let name = provider.section();
@@ -705,10 +705,6 @@ fn read_key_provider(
             format!("llm_request_settings.{name}.{field} {message}"),
         )
     };
-    if !settings.contains_key(name) && selected != provider.provider() {
-        return Ok(provider.defaults());
-    }
-    let section = read_object_ref(settings, name)?;
     let mut config = read_request_settings(section, true)?;
     config.models_url = provider.models_url().into();
     let auth = config.header.get("Authorization").map(String::as_str);
@@ -815,31 +811,78 @@ fn read_request_settings(
 fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmRequestSettings> {
     let settings = read_object_ref(object, "llm_request_settings")?;
 
-    let provider = serde_json::from_value(settings.get("provider").cloned().unwrap_or_default())
+    let provider: Provider = serde_json::from_value(settings.get("provider").cloned().unwrap_or_default())
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "llm_request_settings.provider must be openrouter, chatgpt, zai, fireworks, litellm or custom",
             )
         })?;
-    let openrouter = read_request_settings(read_object_ref(settings, "openrouter")?, false)?;
+    if !settings.contains_key(provider.section()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Missing active provider section llm_request_settings.{}",
+                provider.section()
+            ),
+        ));
+    }
+
+    let mut omitted = Vec::new();
+    let mut read = |kind: Provider| {
+        let name = kind.section();
+        if !settings.contains_key(name) {
+            omitted.push(kind);
+            return Ok(kind.defaults());
+        }
+        let section = read_object_ref(settings, name)?;
+        match kind {
+            Provider::OpenRouter => read_openrouter(section),
+            Provider::Custom => read_custom(section, provider == kind),
+            Provider::ChatGpt => read_chatgpt(section, provider == kind),
+            Provider::Zai => read_key_provider(super::KeyProvider::Zai, section, provider),
+            Provider::Fireworks => {
+                read_key_provider(super::KeyProvider::Fireworks, section, provider)
+            }
+            Provider::LiteLlm => read_key_provider(super::KeyProvider::LiteLlm, section, provider),
+        }
+    };
+    Ok(LlmRequestSettings {
+        provider,
+        openrouter: read(Provider::OpenRouter)?,
+        custom: read(Provider::Custom)?,
+        chatgpt: read(Provider::ChatGpt)?,
+        zai: read(Provider::Zai)?,
+        fireworks: read(Provider::Fireworks)?,
+        litellm: read(Provider::LiteLlm)?,
+        omitted,
+    })
+}
+
+fn read_openrouter(section: &Map<String, Value>) -> io::Result<RequestSettings> {
+    let openrouter = read_request_settings(section, false)?;
     if openrouter.base_url != models::DEFAULT_BASE_URL {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "OpenRouter has a fixed base_url. Use llm_request_settings.custom for a different endpoint.",
         ));
     }
-    let custom = read_request_settings(read_object_ref(settings, "custom")?, true)?;
-    if (provider == super::Provider::Custom || !custom.base_url.is_empty())
-        && super::provider_url(&custom.base_url).is_none()
-    {
+    Ok(openrouter)
+}
+
+fn read_custom(section: &Map<String, Value>, active: bool) -> io::Result<RequestSettings> {
+    let custom = read_request_settings(section, true)?;
+    if (active || !custom.base_url.is_empty()) && super::provider_url(&custom.base_url).is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "llm_request_settings.custom.base_url must be an HTTP(S) URL without credentials or a fragment",
         ));
     }
 
-    let plan = read_object_ref(settings, "chatgpt")?;
+    Ok(custom)
+}
+
+fn read_chatgpt(plan: &Map<String, Value>, active: bool) -> io::Result<RequestSettings> {
     let mut chatgpt = read_request_settings(plan, true)?;
     if chatgpt.base_url != models::CHATGPT_RESPONSES_URL {
         return Err(io::Error::new(
@@ -861,23 +904,13 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         })
         .transpose()?;
     super::validate_chatgpt_template(&chatgpt.body, &chatgpt.header)?;
-    if provider == super::Provider::ChatGpt
-        && (chatgpt.account.is_none() || chatgpt.model().is_none())
-    {
+    if active && (chatgpt.account.is_none() || chatgpt.model().is_none()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Select a ChatGPT account and model via /config",
         ));
     }
-    Ok(LlmRequestSettings {
-        zai: read_key_provider(super::KeyProvider::Zai, settings, provider)?,
-        fireworks: read_key_provider(super::KeyProvider::Fireworks, settings, provider)?,
-        litellm: read_key_provider(super::KeyProvider::LiteLlm, settings, provider)?,
-        provider,
-        openrouter,
-        custom,
-        chatgpt,
-    })
+    Ok(chatgpt)
 }
 
 fn read_mcp_servers(object: &Map<String, Value>) -> io::Result<BTreeMap<String, McpServerConfig>> {

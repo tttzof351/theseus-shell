@@ -51,7 +51,7 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
 }
 
 struct SectionUpdates {
-    add_custom: bool,
+    migrate_custom_endpoint: bool,
     migrate_stream_usage: bool,
     migrate_templates: bool,
     migrate_image_input: bool,
@@ -72,7 +72,7 @@ struct SectionUpdates {
 fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     let (providers, updates) = normalize_providers(text)?;
     let upgraded_providers = matches!(providers, Cow::Owned(_));
-    if !updates.add_custom
+    if !updates.migrate_custom_endpoint
         && !updates.migrate_stream_usage
         && !updates.migrate_templates
         && !updates.migrate_image_input
@@ -95,10 +95,11 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     let object = root
         .object_value()
         .ok_or_else(|| invalid("Expected config object"))?;
-    if updates.add_custom {
+    if updates.migrate_custom_endpoint {
         migrate_custom(&object)?;
     }
-    if updates.migrate_stream_usage || updates.add_custom || updates.migrate_templates {
+    if updates.migrate_stream_usage || updates.migrate_custom_endpoint || updates.migrate_templates
+    {
         migrate_stream_usage(&object)?;
     }
     if updates.migrate_templates {
@@ -497,34 +498,27 @@ fn migrate_custom(object: &jsonc_parser::cst::CstObject) -> io::Result<()> {
     let settings = object
         .object_value("llm_request_settings")
         .ok_or_else(|| invalid("Expected llm_request_settings"))?;
-    let router = settings
-        .object_value("openrouter")
-        .ok_or_else(|| invalid("Expected openrouter settings"))?;
-    let string = |obj: &jsonc_parser::cst::CstObject, key: &str| {
-        obj.get(key)?.value()?.as_string_lit()?.decoded_value().ok()
-    };
-    let defaults = AgentConfig::default_empty().llm_request_settings;
-    if string(&router, "base_url").is_some_and(|url| url != models::DEFAULT_BASE_URL) {
-        // Rename in place so even comments within opaque request bodies survive.
-        // Never copy credentials from a private endpoint to OpenRouter.
-        settings
-            .get("openrouter")
-            .and_then(|p| p.name()?.as_string_lit())
-            .ok_or_else(|| invalid("Expected openrouter property"))?
-            .set_raw_value(r#""custom""#.into());
-        if string(&settings, "provider").as_deref() == Some("openrouter") {
-            settings.get("provider").unwrap().set_value("custom".into());
-        }
-        settings.append(
-            "openrouter",
-            super::config_input(serde_json::json!(defaults.openrouter)),
-        );
-    } else {
-        settings.append(
-            "custom",
-            super::config_input(serde_json::json!(defaults.custom)),
-        );
+    // Rename in place so even comments within opaque request bodies survive.
+    // Never copy credentials from a private endpoint to OpenRouter.
+    settings
+        .get("openrouter")
+        .and_then(|p| p.name()?.as_string_lit())
+        .ok_or_else(|| invalid("Expected openrouter property"))?
+        .set_raw_value(r#""custom""#.into());
+    if settings
+        .get("provider")
+        .and_then(|p| p.value()?.as_string_lit()?.decoded_value().ok())
+        .as_deref()
+        == Some("openrouter")
+    {
+        settings.get("provider").unwrap().set_value("custom".into());
     }
+    settings.append(
+        "openrouter",
+        super::config_input(serde_json::json!(
+            super::RequestSettings::openrouter_defaults()
+        )),
+    );
     Ok(())
 }
 
@@ -690,8 +684,33 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
     if let Some(limits) = image_input {
         unique_keys(limits, "agent_settings.image_input")?;
     }
+    // Missing sections are valid in a nested config. Only flat fields identify
+    // the old format, and only an overridden OpenRouter URL needs moving.
+    let flat = ROUTER
+        .iter()
+        .chain(PLAN)
+        .any(|key| settings.get(key).is_some());
+    if flat && PROVIDERS.iter().any(|key| settings.get(key).is_some()) {
+        return Err(invalid(
+            "Mixed flat and nested provider fields in llm_request_settings. Resolve the conflict before starting Theseus.",
+        ));
+    }
+    let router = if flat {
+        Some(settings)
+    } else {
+        settings.get_object("openrouter")
+    };
+    let migrate_custom_endpoint = settings.get("custom").is_none()
+        && settings
+            .get("provider")
+            .and_then(|p| p.value.as_string_lit())
+            .is_none_or(|p| p.value != "custom")
+        && router
+            .and_then(|r| r.get("base_url"))
+            .and_then(|p| p.value.as_string_lit())
+            .is_some_and(|url| url.value != models::DEFAULT_BASE_URL);
     let updates = SectionUpdates {
-        migrate_templates: settings.get("openrouter").is_none()
+        migrate_templates: flat
             || TEMPLATE_PROVIDERS.iter().any(|key| {
                 settings.get_object(key).is_some_and(|section| {
                     section.get("model").is_some()
@@ -702,14 +721,14 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
                         })
                 })
             }),
-        migrate_image_input: settings.get("openrouter").is_none()
+        migrate_image_input: flat
             || image_input.is_some_and(|s| s.get("enable").is_some())
             || PROVIDERS.iter().any(|key| {
                 settings
                     .get_object(key)
                     .is_some_and(|s| s.get("image_input").is_none())
             }),
-        add_custom: settings.get("custom").is_none(),
+        migrate_custom_endpoint,
         migrate_stream_usage: settings.get_object("litellm").is_some_and(|section| {
             section.get("include_usage").is_some()
                 || section
@@ -756,21 +775,7 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
             }
         }
     }
-    if settings.get("openrouter").is_some() || settings.get("chatgpt").is_some() {
-        if ROUTER
-            .iter()
-            .chain(PLAN)
-            .any(|key| settings.get(key).is_some())
-        {
-            return Err(invalid(
-                "Mixed flat and nested provider fields in llm_request_settings. Resolve the conflict before starting Theseus.",
-            ));
-        }
-        for key in ["openrouter", "chatgpt"] {
-            settings
-                .get_object(key)
-                .ok_or_else(|| invalid(format!("llm_request_settings.{key} must be an object")))?;
-        }
+    if !flat {
         return Ok((Cow::Borrowed(text), updates));
     }
 
@@ -1949,7 +1954,7 @@ mod tests {
                 r#""fireworks": {"#,
                 r#""fireworks": {"api_key":"duplicate","#,
             ),
-            new.replace("\"chatgpt\": {", "\"wrong\": {"),
+            new.replace("\"openrouter\": {", "\"wrong\": {"),
             new.replace(
                 models::CHATGPT_RESPONSES_URL,
                 "https://other.test/v1/responses",
@@ -2026,6 +2031,46 @@ mod tests {
             migrate_locked(&file.0).unwrap().llm_request_settings,
             settings
         );
+    }
+
+    #[test]
+    fn only_the_active_provider_section_is_required() {
+        let defaults: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        for &name in PROVIDERS {
+            let mut root = defaults.clone();
+            let settings = &mut root["llm_request_settings"];
+            settings["provider"] = name.into();
+            settings.as_object_mut().unwrap().remove(name);
+            let original = root.to_string();
+            let file = File::new(&original);
+            let error = load(&file.0).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("llm_request_settings.{name}")),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), original);
+            assert!(!file.backup().exists());
+
+            let mut section = defaults["llm_request_settings"][name].clone();
+            section["body"]["model"] = "example".into();
+            match name {
+                "custom" | "litellm" => section["base_url"] = "https://gateway.test/v1".into(),
+                "chatgpt" => section["account"] = uuid::Uuid::new_v4().to_string().into(),
+                _ => {}
+            }
+            root["llm_request_settings"] = serde_json::json!({"provider": name, (name): section});
+            let original = root.to_string();
+            let file = File::new(&original);
+            let config = load(&file.0).unwrap();
+            assert_eq!(config.llm_request_settings.active_model(), Some("example"));
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), original);
+            assert!(!file.backup().exists());
+            let saved: Value = serde_json::from_str(&config.to_jsonc()).unwrap();
+            assert_eq!(saved["llm_request_settings"], root["llm_request_settings"]);
+        }
     }
 
     #[test]

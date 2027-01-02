@@ -194,7 +194,6 @@ pub enum Provider {
     Custom,
 }
 
-#[cfg(test)]
 impl Provider {
     pub(crate) const ALL: [Self; 6] = [
         Self::OpenRouter,
@@ -204,9 +203,31 @@ impl Provider {
         Self::Fireworks,
         Self::LiteLlm,
     ];
+
+    pub(crate) fn section(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter",
+            Self::Custom => "custom",
+            Self::ChatGpt => "chatgpt",
+            Self::Zai => "zai",
+            Self::Fireworks => "fireworks",
+            Self::LiteLlm => "litellm",
+        }
+    }
+
+    pub(crate) fn defaults(self) -> RequestSettings {
+        match self {
+            Self::OpenRouter => RequestSettings::openrouter_defaults(),
+            Self::Custom => RequestSettings::custom_defaults(),
+            Self::ChatGpt => RequestSettings::chatgpt_defaults(),
+            Self::Zai => KeyProvider::Zai.defaults(),
+            Self::Fireworks => KeyProvider::Fireworks.defaults(),
+            Self::LiteLlm => KeyProvider::LiteLlm.defaults(),
+        }
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlmRequestSettings {
     pub provider: Provider,
     pub openrouter: RequestSettings,
@@ -215,6 +236,28 @@ pub struct LlmRequestSettings {
     pub zai: RequestSettings,
     pub fireworks: RequestSettings,
     pub litellm: RequestSettings,
+    // The picker can use defaults for absent providers without adding them on save.
+    omitted: Vec<Provider>,
+}
+
+impl serde::Serialize for LlmRequestSettings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("provider", &self.provider)?;
+        for provider in Provider::ALL {
+            let section = self.get(provider);
+            if provider != self.provider
+                && self.omitted.contains(&provider)
+                && section == &provider.defaults()
+            {
+                continue;
+            }
+            map.serialize_entry(provider.section(), section)?;
+        }
+        map.end()
+    }
 }
 
 // Match ergonomics return a reference, a mutable reference or the owned
@@ -493,6 +536,7 @@ impl AgentConfig {
                 ..ShellSettings::default()
             },
             llm_request_settings: LlmRequestSettings {
+                omitted: Vec::new(),
                 provider: Provider::OpenRouter,
                 chatgpt: RequestSettings::chatgpt_defaults(),
                 zai: KeyProvider::Zai.defaults(),
@@ -1676,6 +1720,7 @@ mod tests {
             },
             shell_settings: ShellSettings::default(),
             llm_request_settings: LlmRequestSettings {
+                omitted: Vec::new(),
                 provider: Provider::Custom,
                 chatgpt: RequestSettings::chatgpt_defaults(),
                 zai: KeyProvider::Zai.defaults(),

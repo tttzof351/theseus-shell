@@ -310,3 +310,25 @@ fn workspace_rejects_invalid_target_before_teardown_and_reopens_previous_on_star
     app.wait_until(|b| screen_text(b).contains("FALLBACK_OK"))?;
     app.exit()
 }
+
+#[test]
+fn workspace_switch_requires_only_the_selected_provider() -> io::Result<()> {
+    let mut app = ApplicationPty::start()?;
+    cli(&app.home, &["--create-workspace", "sparse"])?;
+    let path = app.home.join(".theseus/workspaces/sparse/config.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let settings = &mut config["llm_request_settings"];
+    let zai = settings["zai"].take();
+    *settings = json!({"provider": "zai"});
+    fs::write(&path, serde_json::to_vec(&config)?)?;
+    app.write("/workspace sparse\r")?;
+    app.wait_until(|b| screen_text(b).contains("llm_request_settings.zai"))?;
+    assert!(cli(&app.home, &["--list-workspaces"])?.contains("* default"));
+    config["llm_request_settings"]["zai"] = zai;
+    let valid = serde_json::to_vec(&config)?;
+    fs::write(&path, &valid)?;
+    app.write("/workspace sparse\r")?;
+    app.wait_until(|b| screen_text(b).contains("tester [sparse] theseus-shell>"))?;
+    assert_eq!(fs::read(&path)?, valid);
+    app.exit()
+}

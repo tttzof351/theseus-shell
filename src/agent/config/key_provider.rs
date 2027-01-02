@@ -19,11 +19,7 @@ impl KeyProvider {
     }
 
     pub(crate) fn section(self) -> &'static str {
-        match self {
-            Self::Zai => "zai",
-            Self::Fireworks => "fireworks",
-            Self::LiteLlm => "litellm",
-        }
+        self.provider().section()
     }
 
     pub(crate) fn endpoint(self) -> &'static str {

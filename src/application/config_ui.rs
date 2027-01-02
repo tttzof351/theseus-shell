@@ -596,13 +596,10 @@ impl Application {
             model_catalog_source_label(&catalog.source)
         );
         let settings = &self.config.llm_request_settings;
-        let provider = match catalog.source {
-            ModelCatalogSource::Custom(connection) => return self.select_custom_model(connection),
-            ModelCatalogSource::LiteLlm(..) => Provider::LiteLlm,
-            ModelCatalogSource::Api(Some(key), _) => key.provider(),
-            ModelCatalogSource::ChatGpt(_) => Provider::ChatGpt,
-            ModelCatalogSource::Api(None, _) => Provider::OpenRouter,
-        };
+        if let ModelCatalogSource::Custom(connection) = catalog.source {
+            return self.select_custom_model(connection);
+        }
+        let provider = catalog.source.provider();
         let saved = settings.get(provider);
         let current = settings
             .saved_model(provider)

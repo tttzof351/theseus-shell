@@ -209,6 +209,12 @@ hand, replace the credentials and private options yourself.
 ## Provider settings
 
 `llm_request_settings.provider` selects `openrouter`, `chatgpt`, `zai`, `fireworks`, `litellm` or `custom`.
+New configs include all six provider sections. You can remove any inactive
+section from `config.jsonc`. Theseus adds it back when you save settings for
+that provider in `/config`. If the selected section is missing, Theseus
+reports the missing path at startup or when switching workspaces. A failed
+switch leaves the current workspace active.
+
 Each provider has its own request template, retry count and timeouts.
 The picker reads and writes the model ID at `body.model` for all six providers.
 Use `header` for inference headers and `body` for model options. Theseus fills in

@@ -1,7 +1,7 @@
 use crate::agent::{
     AgentConfig,
     config::{
-        ConfigUpdate, KeyProvider, Provider, RequestSettings, config_input, jsonc_parse_options,
+        ConfigUpdate, KeyProvider, Provider, config_input, jsonc_parse_options,
         model_catalog::{ModelCatalogSource, ProviderConnection},
     },
 };
@@ -49,7 +49,7 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
             patch_model(&settings, source, model, image_input)?;
         }
         ConfigPatch::ProviderKey(provider, key) => {
-            let plan = provider_section(&settings, provider)?;
+            let plan = provider_section(&settings, provider.provider())?;
             patch_authorization(&plan, Some(bearer(&key)))?;
         }
         ConfigPatch::TavilyKey(key) => {
@@ -70,8 +70,7 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
             }
         }
         ConfigPatch::SetAuthorization(authorization) => {
-            let router =
-                config_object_field(&settings, "openrouter", "llm_request_settings.openrouter")?;
+            let router = provider_section(&settings, Provider::OpenRouter)?;
             patch_authorization(&router, Some(authorization))?;
         }
     }
@@ -85,32 +84,19 @@ fn patch_model(
     model: String,
     image_input: bool,
 ) -> io::Result<()> {
-    let (name, section) = match source {
-        ModelCatalogSource::Custom(connection) => {
-            let custom = config_object_field(settings, "custom", "llm_request_settings.custom")?;
-            if let Some(connection) = connection {
-                patch_connection(&custom, connection, Provider::Custom)?;
-            }
-            ("custom", custom)
-        }
-        ModelCatalogSource::LiteLlm(connection, _) => {
-            let plan = provider_section(settings, KeyProvider::LiteLlm)?;
-            patch_connection(&plan, connection, Provider::LiteLlm)?;
-            ("litellm", plan)
-        }
-        ModelCatalogSource::Api(Some(provider), _) => {
-            (provider.section(), provider_section(settings, provider)?)
+    let provider = source.provider();
+    let name = provider.section();
+    let section = provider_section(settings, provider)?;
+    match source {
+        ModelCatalogSource::Custom(Some(connection))
+        | ModelCatalogSource::LiteLlm(connection, _) => {
+            patch_connection(&section, connection, provider)?;
         }
         ModelCatalogSource::ChatGpt(id) => {
-            let plan = config_object_field(settings, "chatgpt", "llm_request_settings.chatgpt")?;
-            set_or_insert_config_string(&plan, "account", id.to_string(), &["retries"]);
-            ("chatgpt", plan)
+            set_or_insert_config_string(&section, "account", id.to_string(), &["retries"]);
         }
-        ModelCatalogSource::Api(None, _) => (
-            "openrouter",
-            config_object_field(settings, "openrouter", "llm_request_settings.openrouter")?,
-        ),
-    };
+        ModelCatalogSource::Custom(None) | ModelCatalogSource::Api(..) => {}
+    }
     let body = config_object_field(
         &section,
         "body",
@@ -153,11 +139,7 @@ fn patch_connection(
     if saved_url.as_deref() != Some(&connection.base_url) {
         // Credentials and opaque body fields belong to the old URL. Preserve
         // timeouts, retry limits and unrelated comments when changing hosts.
-        let fresh = if provider == Provider::LiteLlm {
-            KeyProvider::LiteLlm.defaults()
-        } else {
-            RequestSettings::custom_defaults()
-        };
+        let fresh = provider.defaults();
         set_or_insert_config_string(section, "base_url", connection.base_url, &[]);
         for (name, value) in [
             ("body", serde_json::json!(fresh.body)),
@@ -233,7 +215,7 @@ fn patch_colors(object: &CstObject, fields: &serde_json::Value) -> io::Result<()
     Ok(())
 }
 
-fn provider_section(settings: &CstObject, provider: KeyProvider) -> io::Result<CstObject> {
+fn provider_section(settings: &CstObject, provider: Provider) -> io::Result<CstObject> {
     let name = provider.section();
     if settings.get(name).is_none() {
         settings.append(
@@ -287,6 +269,51 @@ mod tests {
     }
     use serde_json::Value;
     use std::fs;
+
+    #[test]
+    fn selecting_an_omitted_provider_adds_only_its_template() {
+        let connection = ProviderConnection {
+            base_url: "https://gateway.test/v1".into(),
+            api_key: "fixture".into(),
+        };
+        for source in [
+            ModelCatalogSource::Api(None, CatalogStatus::Fresh),
+            ModelCatalogSource::Api(Some(KeyProvider::Zai), CatalogStatus::Fresh),
+            ModelCatalogSource::Api(Some(KeyProvider::Fireworks), CatalogStatus::Fresh),
+            ModelCatalogSource::Custom(Some(connection.clone())),
+            ModelCatalogSource::LiteLlm(connection.clone(), CatalogStatus::Fresh),
+            ModelCatalogSource::ChatGpt(uuid::Uuid::new_v4()),
+        ] {
+            let provider = source.provider();
+            let old = if provider == Provider::OpenRouter {
+                "zai"
+            } else {
+                "openrouter"
+            };
+            let mut root: Value =
+                serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+            let original = root["llm_request_settings"][old].take();
+            root["llm_request_settings"] = serde_json::json!({"provider":old, (old):original});
+            let patched = patch_config_jsonc_text(
+                &root.to_string(),
+                ConfigPatch::Model {
+                    source,
+                    model: "new-model".into(),
+                    image_input: true,
+                },
+            )
+            .unwrap();
+            let config = AgentConfig::from_jsonc(&patched).unwrap();
+            let settings = config.llm_request_settings;
+            assert_eq!(settings.provider, provider);
+            assert_eq!(settings.active_model(), Some("new-model"));
+            assert!(settings.active().image_input);
+            let saved: Value = serde_json::from_str(&patched).unwrap();
+            let sections = &saved["llm_request_settings"];
+            assert_eq!(sections[old], original);
+            assert_eq!(sections.as_object().unwrap().len(), 3);
+        }
+    }
 
     #[test]
     fn web_search_patch_upgrades_missing_section_without_changing_other_settings() {

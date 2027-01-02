@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::env;
 
-use super::KeyProvider;
+use super::{KeyProvider, Provider};
 mod cache;
 
 pub(crate) fn migrate_caches(dir: &Path) -> io::Result<()> {
@@ -36,6 +36,18 @@ pub(crate) enum ModelCatalogSource {
     Custom(Option<ProviderConnection>),
     LiteLlm(ProviderConnection, CatalogStatus),
     Api(Option<KeyProvider>, CatalogStatus),
+}
+
+impl ModelCatalogSource {
+    pub(crate) fn provider(&self) -> Provider {
+        match self {
+            Self::Custom(_) => Provider::Custom,
+            Self::LiteLlm(..) => Provider::LiteLlm,
+            Self::Api(Some(key), _) => key.provider(),
+            Self::ChatGpt(_) => Provider::ChatGpt,
+            Self::Api(None, _) => Provider::OpenRouter,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
