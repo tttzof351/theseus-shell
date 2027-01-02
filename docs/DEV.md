@@ -46,11 +46,10 @@ failures or skipped checks.
 | Code, tests or dependencies | [Host](#host-checks) and [Docker with xterm.js](#docker-with-xtermjs) |
 | Input/output, rendering, streaming, PTY or a release | Host, Docker and [host terminal checks](#host-terminal-checks) |
 
-The [Tests workflow](../.github/workflows/tests.yml) runs Rust and xterm.js on
-Linux and macOS when a push to `master` or a pull request changes
-`[package].version` in `Cargo.toml`. Changing only dependencies or
-`rust-version` skips both runners after a version check. To test any branch
-without changing the version, use **GitHub Actions → Tests → Run workflow**.
+The [Tests workflow](../.github/workflows/tests.yml) runs only on manual
+request. Open **GitHub Actions → Tests → Run workflow** and select a branch
+to run Rust and xterm.js checks on Linux and macOS. Pushes, pull requests
+and version changes never start this workflow automatically.
 
 ### Terminal input and resource use
 

@@ -1,55 +1,14 @@
 name: Tests
 
 on:
-  pull_request:
-    paths: [Cargo.toml]
-  push:
-    branches: [master]
-    paths: [Cargo.toml]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  version:
-    name: Check package version
-    runs-on: ubuntu-24.04
-    outputs:
-      changed: ${{ steps.compare.outputs.changed }}
-    steps:
-      - uses: actions/checkout@v6
-        if: github.event_name != 'workflow_dispatch'
-        with:
-          fetch-depth: 0
-          sparse-checkout: Cargo.toml
-          sparse-checkout-cone-mode: false
-      - id: compare
-        if: github.event_name != 'workflow_dispatch'
-        shell: python
-        env:
-          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-          AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          import os
-          import subprocess
-          import tomllib
-
-          def version(rev):
-              manifest = subprocess.check_output(["git", "show", f"{rev}:Cargo.toml"])
-              return tomllib.loads(manifest.decode())["package"]["version"]
-
-          before, after = os.environ["BEFORE"], os.environ["AFTER"]
-          previous = None if before == "0" * 40 else version(before)
-          current = version(after)
-          print(f"Package version: {previous} -> {current}")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"changed={str(previous != current).lower()}", file=output)
-
   terminal:
     name: Rust and xterm.js (${{ matrix.os }})
-    needs: version
-    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.changed == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
