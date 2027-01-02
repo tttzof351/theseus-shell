@@ -553,6 +553,83 @@ fn pasting_zai_key_preserves_the_active_conversation() -> io::Result<()> {
 }
 
 #[test]
+fn minimax_setup_masks_the_key_and_activates_only_after_model_confirmation() -> io::Result<()> {
+    use aws_lc_rs::digest;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let mut ui = Ui::start()?;
+    let path = ui.app.home.join(".theseus/config.jsonc");
+    let read = || -> io::Result<Value> {
+        Ok(serde_json::from_slice::<Value>(&fs::read(&path)?)?["llm_request_settings"].clone())
+    };
+    let original = read()?;
+    assert!(original.get("minimax").is_none());
+    // Seed the current SQLite cache directly. MiniMax has no legacy JSON cache.
+    let key = "sk-cp-hidden-fixture";
+    let hash = URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, key.as_bytes()));
+    let db = rusqlite::Connection::open(ui.app.home.join(".theseus/persist/persist.sqlite3"))
+        .map_err(io::Error::other)?;
+    db.execute(
+        "INSERT INTO model_cache(provider,key_hash,fetched_at_unix,models)
+                VALUES ('minimax',?1,unixepoch(),?2)",
+        [hash, json!([{"id":"MiniMax-M4"}]).to_string()],
+    )
+    .map_err(io::Error::other)?;
+    drop(db);
+    let open = "/config\r\x1b[B\r\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r";
+    ui.app.write(open)?;
+    ui.wait(|s| s.contents().contains("MiniMax M Plan API key:"))?;
+    ui.app.write(&format!("\x1b[200~Bearer {key}\x1b[201~"))?;
+    ui.wait(|s| s.contents().contains("MiniMax M Plan API key: ****"))?;
+    ui.xterm_checkpoint("masked");
+    ui.app.write("\r")?;
+    ui.wait(|s| {
+        s.contents()
+            .contains("Select model (MiniMax M Plan, cache)")
+            && s.contents().contains("MiniMax-M4")
+    })?;
+    ui.app.write("\r")?;
+    ui.wait(|s| s.contents().contains("Does this model support images?"))?;
+    ui.app.write("\x03")?;
+    ui.wait(|s| s.contents().contains("Config cancelled"))?;
+    let pending = read()?;
+    assert_eq!(pending["provider"], original["provider"]);
+    assert_eq!(pending["minimax"]["body"]["model"], "");
+    assert_eq!(
+        pending["minimax"]["header"]["Authorization"],
+        format!("Bearer {key}")
+    );
+    ui.app.write(open)?;
+    ui.wait(|s| s.contents().contains("Use saved API key"))?;
+    ui.app.write("\r")?;
+    ui.wait(|s| s.contents().contains("MiniMax-M4"))?;
+    ui.app.write("\r\x1b[A\r")?;
+    ui.wait(|s| {
+        s.contents()
+            .contains("MiniMax M Plan activated · MiniMax-M4")
+    })?;
+    let saved = read()?;
+    assert_eq!(saved["provider"], "minimax");
+    assert_eq!(saved["minimax"]["image_input"], true);
+    assert_eq!(saved["minimax"]["body"]["model"], "MiniMax-M4");
+    assert_eq!(saved["custom"], original["custom"]);
+    ui.app.write("/status\r")?;
+    ui.wait(|s| {
+        s.contents().contains("MiniMax M Plan")
+            && s.contents().contains("context tokens")
+            && !s.hide_cursor()
+    })?;
+    assert!(!String::from_utf8_lossy(&ui.app.transcript()).contains(key));
+    assert!(
+        !log_events(&ui.app.home)?
+            .iter()
+            .any(|event| event.to_string().contains(key))
+    );
+    ui.export_xterm("minimax")?;
+    ui.app.exit()
+}
+
+#[test]
 fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()> {
     let mut ui = Ui::start()?;
     let path = ui.app.home.join(".theseus/config.jsonc");
@@ -613,8 +690,7 @@ fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()
         s.contents()
             .contains("Fireworks AI activated · accounts/fireworks/models/glm-5p3-flash")
     })?;
-    ui.app
-        .write("/config\r\x1b[B\r\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r")?;
+    ui.app.write("/config\r\x1b[B\r\x1b[F\r")?;
     ui.wait(|s| s.contents().contains("Use saved endpoint"))?;
     ui.app.write("\r")?;
     ui.wait(|s| s.contents().contains("test/model (saved)"))?;
@@ -650,7 +726,8 @@ fn custom_setup_is_atomic_and_allows_local_models_without_a_key() -> io::Result<
     fs::remove_file(&path)?;
     let mut ui = Ui::start_in(home, server, Path::new(env!("CARGO_MANIFEST_DIR")))?;
     let original = fs::read(&path)?;
-    let open = "/config\r\x1b[B\r\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r";
+    // End must select Custom even when new providers are added.
+    let open = "/config\r\x1b[B\r\x1b[F\r";
     ui.app.write(open)?;
     ui.wait(|s| s.contents().contains("Custom Chat Completions URL"))?;
     ui.app.write("file:///invalid\r")?;

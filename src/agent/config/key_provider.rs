@@ -7,6 +7,7 @@ pub(crate) enum KeyProvider {
     Zai,
     Fireworks,
     LiteLlm,
+    MiniMax,
 }
 
 impl KeyProvider {
@@ -15,6 +16,7 @@ impl KeyProvider {
             Self::Zai => Provider::Zai,
             Self::Fireworks => Provider::Fireworks,
             Self::LiteLlm => Provider::LiteLlm,
+            Self::MiniMax => Provider::MiniMax,
         }
     }
 
@@ -25,6 +27,7 @@ impl KeyProvider {
     pub(crate) fn endpoint(self) -> &'static str {
         match self {
             Self::Zai => "https://api.z.ai/api/coding/paas/v4/chat/completions",
+            Self::MiniMax => "https://api.minimax.io/v1/chat/completions",
             Self::LiteLlm => "",
             Self::Fireworks => "https://api.fireworks.ai/inference/v1/chat/completions",
         }
@@ -33,6 +36,7 @@ impl KeyProvider {
     pub(crate) fn models_url(self) -> &'static str {
         match self {
             Self::Zai => "https://api.z.ai/api/coding/paas/v4/models",
+            Self::MiniMax => "https://api.minimax.io/v1/models",
             Self::LiteLlm => "",
             Self::Fireworks => "https://api.fireworks.ai/inference/v1/models",
         }
@@ -55,6 +59,9 @@ impl KeyProvider {
                     "stream_options".into(),
                     json!({"include_usage": models::DEFAULT_LITELLM_INCLUDE_USAGE}),
                 );
+            }
+            Self::MiniMax => {
+                body.insert("stream_options".into(), json!({"include_usage": true}));
             }
             Self::Fireworks => {}
         }
@@ -188,6 +195,47 @@ mod tests {
                 assert!(provider_url(bad).is_none(), "{bad}");
             }
         }
+    }
+
+    #[test]
+    fn minimax_pins_the_international_endpoints_and_keeps_the_key_private() {
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let settings = &mut root["llm_request_settings"];
+        settings["provider"] = json!("minimax");
+        let plan = &mut settings["minimax"];
+        assert_eq!(
+            plan["base_url"],
+            "https://api.minimax.io/v1/chat/completions"
+        );
+        assert_eq!(plan["models_url"], "https://api.minimax.io/v1/models");
+        assert_eq!(
+            plan["body"],
+            json!({"model":"","stream":true,"stream_options":{"include_usage":true}})
+        );
+        plan["header"]["Authorization"] = "Bearer sk-cp-fixture".into();
+        plan["body"]["model"] = "MiniMax-M4".into();
+        for field in ["base_url", "models_url"] {
+            let mut invalid = root.clone();
+            invalid["llm_request_settings"]["minimax"][field] = "https://other.test/v1".into();
+            let error = AgentConfig::from_jsonc(&invalid.to_string())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(field) && !error.contains("sk-cp-fixture"));
+        }
+        let mut config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+        assert!(!format!("{config:?}").contains("sk-cp-fixture"));
+        config
+            .llm_request_settings
+            .minimax
+            .as_mut()
+            .unwrap()
+            .base_url = "https://other.test".into();
+        let agent = Agent::new(config);
+        assert_eq!(agent.base_url, KeyProvider::MiniMax.endpoint());
+        assert_eq!(agent.header["Authorization"], "Bearer sk-cp-fixture");
+        assert!(agent.status_text().contains("MiniMax M Plan"));
+        assert!(!agent.status_text().contains("sk-cp-fixture"));
     }
 
     #[test]

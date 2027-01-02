@@ -191,17 +191,19 @@ pub enum Provider {
     Zai,
     Fireworks,
     LiteLlm,
+    MiniMax,
     Custom,
 }
 
 impl Provider {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::OpenRouter,
         Self::Custom,
         Self::ChatGpt,
         Self::Zai,
         Self::Fireworks,
         Self::LiteLlm,
+        Self::MiniMax,
     ];
 
     pub(crate) fn section(self) -> &'static str {
@@ -212,6 +214,7 @@ impl Provider {
             Self::Zai => "zai",
             Self::Fireworks => "fireworks",
             Self::LiteLlm => "litellm",
+            Self::MiniMax => "minimax",
         }
     }
 
@@ -223,6 +226,7 @@ impl Provider {
             Self::Zai => KeyProvider::Zai.defaults(),
             Self::Fireworks => KeyProvider::Fireworks.defaults(),
             Self::LiteLlm => KeyProvider::LiteLlm.defaults(),
+            Self::MiniMax => KeyProvider::MiniMax.defaults(),
         }
     }
 }
@@ -242,6 +246,8 @@ pub struct LlmRequestSettings {
     pub fireworks: Option<RequestSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub litellm: Option<RequestSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimax: Option<RequestSettings>,
 }
 
 // Match ergonomics return a reference, a mutable reference or the owned
@@ -255,6 +261,7 @@ macro_rules! request_section {
             (Provider::Zai, Self { zai, .. }) => zai,
             (Provider::Fireworks, Self { fireworks, .. }) => fireworks,
             (Provider::LiteLlm, Self { litellm, .. }) => litellm,
+            (Provider::MiniMax, Self { minimax, .. }) => minimax,
         }
     };
 }
@@ -534,6 +541,7 @@ impl AgentConfig {
                 zai: Some(Provider::Zai.defaults()),
                 fireworks: Some(Provider::Fireworks.defaults()),
                 litellm: Some(Provider::LiteLlm.defaults()),
+                minimax: Some(Provider::MiniMax.defaults()),
             },
             skills: Default::default(),
             web_search: WebSearchSettings::default(),

@@ -57,6 +57,7 @@ pub(super) fn provider_name(provider: Provider) -> &'static str {
         Provider::OpenRouter => "OpenRouter",
         Provider::Custom => "Custom",
         Provider::ChatGpt => "ChatGPT",
+        Provider::MiniMax => "MiniMax M Plan",
         Provider::Zai => "Z.ai",
         Provider::Fireworks => "Fireworks AI",
         Provider::LiteLlm => "LiteLLM",
@@ -69,9 +70,8 @@ impl ApiKeyKind {
             Self::OpenRouter => "OpenRouter",
             Self::Custom => "Custom",
             Self::Provider(KeyProvider::Zai) => "Z.ai GLM Coding Plan",
-            Self::Provider(KeyProvider::Fireworks) => "Fireworks AI",
             Self::Tavily => "Tavily",
-            Self::Provider(KeyProvider::LiteLlm) => "LiteLLM",
+            Self::Provider(provider) => provider_name(provider.provider()),
         }
     }
 }
@@ -177,6 +177,7 @@ impl Application {
                 entry(KeyProvider::Zai),
                 entry(KeyProvider::Fireworks),
                 entry(KeyProvider::LiteLlm),
+                entry(KeyProvider::MiniMax),
                 (
                     ConfigAction::Manage(ApiKeyKind::Custom),
                     "Custom",
@@ -375,6 +376,7 @@ impl Application {
             Provider::ChatGpt => return self.chatgpt_accounts(true),
             Provider::OpenRouter => ApiKeyKind::OpenRouter,
             Provider::Custom => ApiKeyKind::Custom,
+            Provider::MiniMax => ApiKeyKind::Provider(KeyProvider::MiniMax),
             Provider::Zai => ApiKeyKind::Provider(KeyProvider::Zai),
             Provider::Fireworks => ApiKeyKind::Provider(KeyProvider::Fireworks),
             Provider::LiteLlm => LITELLM,

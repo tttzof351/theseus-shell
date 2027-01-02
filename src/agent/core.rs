@@ -118,6 +118,7 @@ impl Agent {
         // Pin fixed endpoints even for configs constructed outside the JSONC parser.
         match provider {
             Provider::OpenRouter => request.base_url = models::DEFAULT_BASE_URL.into(),
+            Provider::MiniMax => request.base_url = KeyProvider::MiniMax.endpoint().into(),
             Provider::Zai => request.base_url = KeyProvider::Zai.endpoint().into(),
             Provider::Fireworks => request.base_url = KeyProvider::Fireworks.endpoint().into(),
             Provider::LiteLlm => request.base_url.push_str("/chat/completions"),

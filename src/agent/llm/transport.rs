@@ -203,6 +203,12 @@ impl Agent {
                     status.as_u16()
                 )));
             }
+            if self.provider == Provider::MiniMax && matches!(status.as_u16(), 401 | 403) {
+                return Err(io::Error::other(format!(
+                    "Access denied (HTTP {}). Check the subscription key and model in /config → Model providers → MiniMax M Plan.",
+                    status.as_u16()
+                )));
+            }
             if self.provider == Provider::Fireworks && status == reqwest::StatusCode::UNAUTHORIZED {
                 return Err(io::Error::other(
                     "Fireworks AI rejected the API key (HTTP 401). Check /config → Model providers → Fireworks AI → Update API key.",

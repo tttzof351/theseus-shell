@@ -33,7 +33,7 @@ the command and its output, so you don’t need to paste the error message.
 ## Documentation
 
 - [Agent command security](docs/SECURITY.md) — execution without confirmation, permissions and how to disable tools
-- [Model providers](docs/PROVIDERS.md) — OpenRouter, ChatGPT, Z.ai, Fireworks AI, LiteLLM and Custom
+- [Model providers](docs/PROVIDERS.md) — OpenRouter, ChatGPT, Z.ai, Fireworks AI, LiteLLM, MiniMax M Plan and Custom
 - [Configuration](docs/CONFIG.md) — workspaces, shell settings, streaming and WebSearch
 - [Agent Skills](docs/SKILLS.md) — project instructions, personal skills and `/skills`
 - [MCP servers](docs/MCP.md)

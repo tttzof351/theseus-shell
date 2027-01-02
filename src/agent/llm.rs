@@ -153,7 +153,9 @@ impl Agent {
                     .unwrap_or_default();
                 KeyProvider::Fireworks.accepts_model(key, model)
             }
-            Provider::Zai | Provider::LiteLlm | Provider::OpenRouter => !model.is_empty(),
+            Provider::MiniMax | Provider::Zai | Provider::LiteLlm | Provider::OpenRouter => {
+                !model.is_empty()
+            }
             Provider::Custom => !self.base_url.is_empty(),
             _ => true,
         };
@@ -369,13 +371,17 @@ impl Agent {
             super::config::validate_chatgpt_template(&self.body, &self.header)?;
             return responses::request(request, messages, tools);
         }
-        if self.provider == Provider::LiteLlm && request.get("stream") != Some(&Value::Bool(true)) {
+        if matches!(self.provider, Provider::LiteLlm | Provider::MiniMax)
+            && request.get("stream") != Some(&Value::Bool(true))
+        {
             request.remove("stream_options");
         }
         // A null usage preference is local to config.jsonc. Keep any other
         // stream options, but omit an otherwise empty object on strict gateways.
-        if matches!(self.provider, Provider::LiteLlm | Provider::Custom)
-            && let Some(Value::Object(options)) = request.get_mut("stream_options")
+        if matches!(
+            self.provider,
+            Provider::LiteLlm | Provider::MiniMax | Provider::Custom
+        ) && let Some(Value::Object(options)) = request.get_mut("stream_options")
             && options.get("include_usage").is_some_and(Value::is_null)
         {
             options.remove("include_usage");
@@ -385,7 +391,7 @@ impl Agent {
         }
         let reasoning_content = matches!(
             self.provider,
-            Provider::Zai | Provider::Fireworks | Provider::LiteLlm
+            Provider::MiniMax | Provider::Zai | Provider::Fireworks | Provider::LiteLlm
         );
         let messages = messages
             .into_iter()
@@ -414,8 +420,10 @@ impl Agent {
             request.remove("tool_stream");
         }
         if include_tools
-            && (!matches!(self.provider, Provider::Fireworks | Provider::LiteLlm)
-                || !tools.is_empty())
+            && (!matches!(
+                self.provider,
+                Provider::Fireworks | Provider::LiteLlm | Provider::MiniMax
+            ) || !tools.is_empty())
         {
             request.insert("tools".to_string(), Value::Array(tools));
         } else {
@@ -748,6 +756,7 @@ mod tests {
                 let tools = match provider {
                     Provider::OpenRouter
                     | Provider::Custom
+                    | Provider::MiniMax
                     | Provider::Zai
                     | Provider::Fireworks
                     | Provider::LiteLlm => &request["tools"],
@@ -784,6 +793,7 @@ mod tests {
             Provider::OpenRouter,
             Provider::Custom,
             Provider::Zai,
+            Provider::MiniMax,
             Provider::Fireworks,
             Provider::LiteLlm,
         ] {
@@ -847,7 +857,7 @@ mod tests {
 
     #[test]
     fn nonstreaming_templates_drop_inapplicable_stream_flags() {
-        for provider in [Provider::Zai, Provider::LiteLlm] {
+        for provider in [Provider::Zai, Provider::LiteLlm, Provider::MiniMax] {
             let mut config = AgentConfig::default_empty();
             let settings = &mut config.llm_request_settings;
             settings.provider = provider;

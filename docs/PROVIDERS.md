@@ -10,6 +10,7 @@ its credentials. OpenRouter is the default.
 | [Z.ai](#zai) | A GLM Coding Plan API key |
 | [Fireworks AI](#fireworks-ai) | A Fireworks API key or Fire Pass key |
 | [LiteLLM](#litellm) | Your gateway’s API base URL and virtual key |
+| [MiniMax M Plan](#minimax-m-plan) | An international M Plan subscription key |
 | [Custom](#custom) | A full Chat Completions URL and model ID |
 
 ## Select a model
@@ -18,7 +19,8 @@ Select a model and press **Enter**. Theseus asks whether the model supports
 images. Choose **Yes** or **No** and press **Enter** to save both choices.
 To change models later, open `/config` and choose **Select model**.
 **Esc** or **Ctrl+C** at either step keeps the previous provider, account,
-model and image setting. OpenRouter, Z.ai and Fireworks save key updates immediately.
+model and image setting.
+OpenRouter, Z.ai, Fireworks AI and MiniMax M Plan save key updates immediately.
 LiteLLM and Custom save connection details when you confirm the image setting.
 
 Changing the provider, account, model, image setting or Custom request options
@@ -26,8 +28,9 @@ starts a new conversation. Confirming the same selection preserves the current o
 For providers that require an API key, removing the key leaves the provider
 selected without access until you reconnect or choose another provider.
 
-OpenRouter, Z.ai, Fireworks AI and LiteLLM load models when you open the picker.
-Theseus caches results for an hour. Z.ai and Fireworks cache models per key.
+OpenRouter, Z.ai, Fireworks AI, LiteLLM and MiniMax M Plan load models when
+you open the picker. Theseus caches results for an hour. Z.ai, Fireworks AI
+and MiniMax M Plan cache models per key.
 LiteLLM caches them per gateway URL and key. If the service is unavailable,
 the picker labels any stale results. To use an unlisted model, type or paste
 its full ID and press **Enter** when **Use custom model ID** appears. An existing
@@ -157,6 +160,24 @@ defaults, requires a fresh key and starts a new conversation. Entering the
 same API root with or without `/chat/completions` keeps your options.
 Updating only the key and confirming the same model preserves the conversation.
 
+## MiniMax M Plan
+
+1. Get an [M Plan API key](https://platform.minimax.io/docs/m-plan/other-tools)
+   for the international service. The [key determines billing](https://platform.minimax.io/docs/m-plan/faq).
+2. In `/config`, choose **Model providers → MiniMax M Plan** and paste the key.
+   Theseus masks it on screen and saves it in plain text in the workspace’s `config.jsonc`.
+3. Select a model such as `MiniMax-M4` and confirm whether it accepts images.
+   Check the active provider and model with `/status`.
+
+The picker reads the [model catalog](https://platform.minimax.io/docs/api-reference/models/openai/list-models)
+and skips the pay-as-you-go-only model `MiniMax-M4-Highspeed`. If the key lacks
+catalog access, enter the full model ID manually.
+
+Theseus uses the [Chat Completions API](https://platform.minimax.io/docs/api-reference/text-openai-api)
+at `api.minimax.io`. It preserves `reasoning_content` across tool calls and
+requests token usage by default. To change this, edit
+[`body.stream_options.include_usage`](CONFIG.md#streaming-responses).
+
 ## Custom
 
 Choose **Model providers → Custom** for a local server or gateway that accepts
@@ -208,20 +229,20 @@ hand, replace the credentials and private options yourself.
 
 ## Provider settings
 
-`llm_request_settings.provider` selects `openrouter`, `chatgpt`, `zai`, `fireworks`, `litellm` or `custom`.
-New configs include all six provider sections. You can remove any inactive
+`llm_request_settings.provider` selects `openrouter`, `chatgpt`, `zai`, `fireworks`, `litellm`, `minimax` or `custom`.
+New configs include every provider section. You can remove any inactive
 section from `config.jsonc`. Theseus adds it back when you save settings for
 that provider in `/config`. If the selected section is missing, Theseus
 reports the missing path at startup or when switching workspaces. A failed
 switch leaves the current workspace active.
 
 Each provider has its own request template, retry count and timeouts.
-The picker reads and writes the model ID at `body.model` for all six providers.
+The picker reads and writes the model ID at `body.model` for every provider.
 Use `header` for inference headers and `body` for model options. Theseus fills in
 `messages` (Chat Completions) or `input` (ChatGPT) and the available `tools`
 on each request. Catalog lookups and sign-in use separate requests.
 
-OpenRouter, Z.ai, Fireworks AI and LiteLLM store the API key as
+OpenRouter, Z.ai, Fireworks AI, LiteLLM and MiniMax M Plan store the API key as
 `"Authorization": "Bearer YOUR_KEY"` in `header`. Removing a key clears that
 value. When Theseus loads an older config, it moves provider-level `model` and
 `api_key` fields into the template. If a model or key appears in both
@@ -291,6 +312,20 @@ and body options when editing it.
       "request_timeout_seconds": 180,
       "stream_idle_timeout_seconds": 60
     },
+    "minimax": {
+      "image_input": false,
+      "base_url": "https://api.minimax.io/v1/chat/completions",
+      "models_url": "https://api.minimax.io/v1/models",
+      "body": {
+        "model": "", "stream": true,
+        "stream_options": { "include_usage": true }
+      },
+      "header": { "Authorization": "", "Content-Type": "application/json" },
+      "retries": 3,
+      "connect_timeout_seconds": 30,
+      "request_timeout_seconds": 180,
+      "stream_idle_timeout_seconds": 60
+    },
     "fireworks": {
       "image_input": false,
       "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
@@ -319,7 +354,7 @@ and body options when editing it.
 }
 ```
 
-The OpenRouter, Z.ai and Fireworks URLs are fixed.
+The OpenRouter, Z.ai, Fireworks AI and MiniMax M Plan URLs are fixed.
 If no model is set, choose one in `/config` before sending a request.
 
 Selecting a ChatGPT model in `/config` sets `chatgpt.account` and

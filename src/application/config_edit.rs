@@ -279,6 +279,7 @@ mod tests {
         for source in [
             ModelCatalogSource::Api(None, CatalogStatus::Fresh),
             ModelCatalogSource::Api(Some(KeyProvider::Zai), CatalogStatus::Fresh),
+            ModelCatalogSource::Api(Some(KeyProvider::MiniMax), CatalogStatus::Fresh),
             ModelCatalogSource::Api(Some(KeyProvider::Fireworks), CatalogStatus::Fresh),
             ModelCatalogSource::Custom(Some(connection.clone())),
             ModelCatalogSource::LiteLlm(connection.clone(), CatalogStatus::Fresh),

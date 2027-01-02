@@ -815,7 +815,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "llm_request_settings.provider must be openrouter, chatgpt, zai, fireworks, litellm or custom",
+                "llm_request_settings.provider must be openrouter, chatgpt, zai, fireworks, litellm, minimax or custom",
             )
         })?;
     if !settings.contains_key(provider.section()) {
@@ -838,6 +838,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
             Provider::OpenRouter => read_openrouter(section),
             Provider::Custom => read_custom(section, provider == kind),
             Provider::ChatGpt => read_chatgpt(section, provider == kind),
+            Provider::MiniMax => read_key_provider(super::KeyProvider::MiniMax, section, provider),
             Provider::Zai => read_key_provider(super::KeyProvider::Zai, section, provider),
             Provider::Fireworks => {
                 read_key_provider(super::KeyProvider::Fireworks, section, provider)
@@ -854,6 +855,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
         zai: read(Provider::Zai)?,
         fireworks: read(Provider::Fireworks)?,
         litellm: read(Provider::LiteLlm)?,
+        minimax: read(Provider::MiniMax)?,
     })
 }
 

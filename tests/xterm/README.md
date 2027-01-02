@@ -54,6 +54,7 @@ The traces cover the following scenarios.
 - two agent subshell calls followed by a user command with the original shell state
 - Custom endpoint setup, masked token entry, image input confirmation, cancellation and a local model without a token
 - LiteLLM gateway setup, masked credentials, searchable models and switching gateways
+- masked MiniMax M Plan key entry, model confirmation and status
 - masked Fireworks AI key entry, model selection, status and switching back to Custom
 - provider menus, cancelling Z.ai setup and confirming the current Custom model
 - masked key entry and switching WebSearch on and off during a conversation

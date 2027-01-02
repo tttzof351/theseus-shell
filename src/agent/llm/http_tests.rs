@@ -991,6 +991,78 @@ fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
 }
 
 #[test]
+fn minimax_stream_round_trips_reasoning_tool_calls_and_usage() {
+    let mut config = AgentConfig::default_empty();
+    config.skills.enabled = false;
+    config.agent_settings.build_in_tools = vec!["bash".into()];
+    let settings = &mut config.llm_request_settings;
+    settings.provider = Provider::MiniMax;
+    settings
+        .openrouter
+        .as_mut()
+        .unwrap()
+        .header
+        .insert("Authorization".into(), "Bearer other-key".into());
+    let plan = settings.minimax.as_mut().unwrap();
+    plan.header
+        .insert("Authorization".into(), "Bearer sk-cp-fixture".into());
+    plan.body.insert("model".into(), "MiniMax-M4".into());
+    plan.retries = 1;
+    let mut agent = Agent::new(config);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    agent.base_url = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let worker = thread::spawn(move || {
+        for turn in 0..2 {
+            let (mut stream, headers, body) = crate::agent::test_http::receive(&listener);
+            assert!(headers.starts_with("post /v1/chat/completions "));
+            assert!(headers.contains("authorization: bearer sk-cp-fixture\r\n"));
+            assert!(!headers.contains("other-key") && !body.contains("sk-cp-fixture"));
+            let request: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(request["model"], "MiniMax-M4");
+            assert_eq!(request["stream_options"]["include_usage"], true);
+            assert_eq!(request["tools"][0]["function"]["name"], "bash");
+            stream.write_all(SSE_HEADERS).unwrap();
+            if turn == 0 {
+                for part in [
+                    json!({"role":"assistant","reasoning_content":"inspect"}),
+                    json!({"tool_calls":[{"id":"mm1","index":0,"type":"function","function":{"name":"bash","arguments":"{\"command\":\"printf MINIMAX_TOOL\"}"}}]}),
+                ] {
+                    let frame = json!({"choices":[{"index":0,"delta":part}]});
+                    write!(stream, "data: {frame}\n\n").unwrap();
+                }
+                stream
+                    .write_all(done().replace("stop", "tool_calls").as_bytes())
+                    .unwrap();
+            } else {
+                let messages = request["messages"].as_array().unwrap();
+                let assistant = &messages[messages.len() - 2];
+                assert_eq!(assistant["reasoning_content"], "inspect");
+                assert!(assistant.get("reasoning").is_none());
+                assert_eq!(assistant["tool_calls"][0]["id"], "mm1");
+                let tool = messages.last().unwrap();
+                assert_eq!(tool["tool_call_id"], "mm1");
+                assert!(tool["content"].as_str().unwrap().contains("MINIMAX_TOOL"));
+                stream.write_all(delta("MINIMAX_OK").as_bytes()).unwrap();
+                let usage =
+                    json!({"choices":[],"usage":{"prompt_tokens":91,"completion_tokens":7}});
+                write!(
+                    stream,
+                    "{}",
+                    done().replace("data: [DONE]", &format!("data: {usage}\n\ndata: [DONE]"))
+                )
+                .unwrap();
+            }
+        }
+    });
+    assert_eq!(agent.run("check").unwrap(), "MINIMAX_OK\n");
+    worker.join().unwrap();
+    assert_eq!(agent.latest_context_tokens(), Some(91));
+}
+
+#[test]
 fn zai_does_not_follow_redirects_to_metered_api() {
     let (url, server) = server(1, |_, stream, _| {
         stream.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /api/paas/v4/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
@@ -1136,8 +1208,8 @@ fn fireworks_stream_uses_its_own_credentials_and_resumes_after_tools() {
 }
 
 #[test]
-fn nested_usage_setting_controls_litellm_and_custom_requests() {
-    for provider in ["litellm", "custom"] {
+fn nested_usage_setting_controls_streamed_usage_requests() {
+    for provider in ["litellm", "custom", "minimax"] {
         for (options, expected) in [
             (
                 json!({"include_usage":true}),
@@ -1170,16 +1242,22 @@ fn nested_usage_setting_controls_litellm_and_custom_requests() {
             let settings = &mut root["llm_request_settings"];
             settings["provider"] = json!(provider);
             let section = &mut settings[provider];
-            section["base_url"] = url.into();
+            if provider != "minimax" {
+                section["base_url"] = url.clone().into();
+            }
             section["retries"] = 1.into();
             section["body"]["stream_options"] = options;
             section["body"]["model"] = "fixture".into();
-            if provider == "litellm" {
+            if provider != "custom" {
                 section["header"]["Authorization"] = "Bearer sk-fixture".into();
             }
             let mut config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
             config.skills.enabled = false;
             let mut agent = Agent::new(config);
+            if provider == "minimax" {
+                // The real endpoint is pinned even for programmatic configs.
+                agent.base_url = url;
+            }
             assert_eq!(agent.run("test").unwrap(), "ok\n");
             worker.join().unwrap();
         }
@@ -1187,13 +1265,16 @@ fn nested_usage_setting_controls_litellm_and_custom_requests() {
 }
 
 #[test]
-fn fireworks_and_litellm_reject_redirects_and_hide_invalid_keys() {
+fn key_providers_reject_redirects_and_hide_invalid_keys() {
     for (provider, status) in [
         (Provider::Fireworks, 307),
         (Provider::Fireworks, 401),
         (Provider::LiteLlm, 307),
         (Provider::LiteLlm, 401),
         (Provider::LiteLlm, 403),
+        (Provider::MiniMax, 307),
+        (Provider::MiniMax, 401),
+        (Provider::MiniMax, 403),
     ] {
         let (url, server) = server(1, move |_, stream, _| {
             let body = if status >= 400 {
@@ -1217,11 +1298,13 @@ fn fireworks_and_litellm_reject_redirects_and_hide_invalid_keys() {
         assert!(error.contains(&status.to_string()), "{error}");
         assert!(!error.contains("fw_secret"));
         if status >= 400 {
-            assert!(error.contains(if provider == Provider::LiteLlm {
-                "Model providers → LiteLLM"
-            } else {
-                "Fireworks AI → Update API key"
-            }));
+            let help = match provider {
+                Provider::LiteLlm => "Model providers → LiteLLM",
+                Provider::MiniMax => "Model providers → MiniMax M Plan",
+                Provider::Fireworks => "Fireworks AI → Update API key",
+                _ => unreachable!(),
+            };
+            assert!(error.contains(help), "{error}");
         }
         server.join().unwrap();
     }

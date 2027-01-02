@@ -468,6 +468,18 @@ export const scenarios = {
       normalExcludes: ['sk-private-fixture', 'sk-rotated-fixture', 'Select model (LiteLLM'],
     },
   },
+  minimax: {
+    masked: {
+      screenContains: ['MiniMax M Plan API key: ****'],
+      normalExcludes: ['sk-cp-hidden-fixture'],
+    },
+    final: {
+      screenContains: ['MiniMax M Plan', 'MiniMax-M4', 'context tokens'],
+      normalOnce: ['MiniMax M Plan activated · MiniMax-M4'],
+      normalExcludes: ['sk-cp-hidden-fixture', 'Select model (MiniMax M Plan, cache)'],
+      cursorAfter: 'tester theseus-shell> ', spinner: false,
+    },
+  },
   fireworks: {
     masked: {
       screenContains: ['Fireworks AI API key: ****'],

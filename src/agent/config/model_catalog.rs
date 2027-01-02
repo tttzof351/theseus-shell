@@ -191,7 +191,8 @@ impl CatalogRequest {
                 // Inference-only keys can still use a manual ID. Never offer
                 // stale catalog entries after an access denial.
                 if matches!(self, Self::Key(p, key) if p.fire_pass(key))
-                    || (matches!(self, Self::LiteLlm(_)) && code == 403)
+                    || (matches!(self, Self::LiteLlm(_) | Self::Key(KeyProvider::MiniMax, _))
+                        && code == 403)
                 {
                     return Ok(catalog(Vec::new(), AccessDenied(code)));
                 }
@@ -250,6 +251,8 @@ impl CatalogRequest {
             .filter(|model| !model.id.trim().is_empty() && !model.id.chars().any(char::is_control))
             .filter(|model| match self {
                 Self::OpenRouter | Self::LiteLlm(_) => true,
+                // MiniMax lists this pay-as-you-go model alongside subscription models.
+                Self::Key(KeyProvider::MiniMax, _) => model.id != "MiniMax-M4-Highspeed",
                 Self::Key(provider, key) => provider.accepts_model(key, &model.id),
             })
             .collect::<Vec<_>>();
@@ -438,6 +441,38 @@ mod tests {
             restricted.source,
             ModelCatalogSource::LiteLlm(connection, CatalogStatus::AccessDenied(403))
         );
+    }
+
+    #[test]
+    fn minimax_catalog_uses_plan_key_and_allows_manual_ids_on_restricted_access() {
+        let request = CatalogRequest::Key(KeyProvider::MiniMax, "sk-cp-fixture".into());
+        let result = serve(
+            &request,
+            None,
+            200,
+            r#"{"object":"list","data":[
+            {"id":"MiniMax-M4","object":"model","owned_by":"minimax"},
+            {"id":"MiniMax-M4-Highspeed","object":"model","owned_by":"minimax"},
+            {"id":"MiniMax-M3.1-Flash","object":"model","owned_by":"minimax"}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            result
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["MiniMax-M3.1-Flash", "MiniMax-M4"]
+        );
+        let denied = serve(&request, None, 403, "").unwrap();
+        assert_eq!(
+            denied.source,
+            ModelCatalogSource::Api(Some(KeyProvider::MiniMax), CatalogStatus::AccessDenied(403))
+        );
+        let error = serve(&request, None, 401, "sk-cp-fixture").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!error.to_string().contains("sk-cp-fixture"));
     }
 
     #[test]

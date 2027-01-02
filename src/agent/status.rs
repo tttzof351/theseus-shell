@@ -134,6 +134,7 @@ impl Agent {
             Provider::ChatGpt => ("provider", "ChatGPT plan".to_owned()),
             Provider::LiteLlm => ("provider", "LiteLLM".to_owned()),
             Provider::Fireworks => ("provider", "Fireworks AI".to_owned()),
+            Provider::MiniMax => ("provider", "MiniMax M Plan".to_owned()),
             Provider::Zai => ("provider", "Z.ai GLM Coding Plan".to_owned()),
             Provider::OpenRouter => (
                 "api key",

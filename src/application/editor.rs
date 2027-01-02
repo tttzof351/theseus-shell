@@ -31,6 +31,7 @@ impl ApiKeyKind {
         match self {
             Self::OpenRouter => "OpenRouter API key: ",
             Self::Custom => "Custom Bearer token (Enter for none): ",
+            Self::Provider(KeyProvider::MiniMax) => "MiniMax M Plan API key: ",
             Self::Provider(KeyProvider::Zai) => "Z.ai API key: ",
             Self::Provider(KeyProvider::LiteLlm) => "LiteLLM API key: ",
             Self::Provider(KeyProvider::Fireworks) => "Fireworks AI API key: ",
