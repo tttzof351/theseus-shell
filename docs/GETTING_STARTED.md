@@ -18,6 +18,22 @@ add `~/.local/bin` to your `PATH` or run `~/.local/bin/theseus` directly.
 theseus
 ```
 
+### Start automatically with zsh
+
+To start Theseus when you open an interactive zsh terminal, add this to
+`~/.zshrc` after any lines that configure your `PATH`:
+
+```zsh
+if [[ -o interactive && -t 0 && -t 1 && -z "${THESEUS_ACTIVE:-}" ]] && (( $+commands[theseus] )); then
+    theseus
+fi
+```
+
+The terminal and command checks skip automatic startup when there is no
+terminal or `theseus` is not on `PATH`. `THESEUS_ACTIVE` prevents another
+instance from starting inside Theseus. The change applies to new zsh sessions;
+exiting Theseus returns you to the original shell.
+
 ## Connect a model
 
 Open `/config` and choose **Model providers**. Follow the setup steps for your
