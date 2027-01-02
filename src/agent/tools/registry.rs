@@ -212,7 +212,9 @@ fn log_tool_call(
         use crate::common::events::BlockKind;
         output.message(BlockKind::ToolPreview, &header)?;
         if let Some(preview) = preview {
-            output.message(BlockKind::ToolOutput, &format!("\n{preview}"))?;
+            // The blank separator above the diff is outside its preview budget.
+            let limit = context.tool_output_lines.map(|n| n.saturating_add(1));
+            output.message(BlockKind::ToolOutput(limit), &format!("\n{preview}"))?;
         }
         return Ok(());
     }

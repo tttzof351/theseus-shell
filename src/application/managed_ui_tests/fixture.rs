@@ -191,7 +191,7 @@ fn run_script(
                 block = output.start_block(match command["text"].as_str().unwrap() {
                     "reasoning" => BlockKind::Reasoning,
                     "markdown" => BlockKind::Markdown,
-                    "tool" => BlockKind::ToolOutput,
+                    "tool" => BlockKind::ToolOutput(None),
                     kind => panic!("unknown fixture block kind {kind}"),
                 })?;
             }

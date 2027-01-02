@@ -113,7 +113,7 @@ fn parallel_tool_turn_round_trips_ordered_results_for_both_shell_modes() {
                 match event.event {
                     OutputEvent::BlockStarted {
                         id,
-                        kind: BlockKind::ToolOutput,
+                        kind: BlockKind::ToolOutput(_),
                     } => outputs.push((id, Vec::new())),
                     OutputEvent::BytesAppended { id, bytes, .. } => {
                         if let Some((_, data)) = outputs.iter_mut().find(|(key, _)| *key == id) {
@@ -172,7 +172,7 @@ fn parallel_cancel_stops_both_commands_and_pairs_pending_calls() {
             match event.event {
                 OutputEvent::BlockStarted {
                     id,
-                    kind: BlockKind::ToolOutput,
+                    kind: BlockKind::ToolOutput(_),
                 } => {
                     pids.insert(id, String::new());
                 }
@@ -273,7 +273,7 @@ fn parallel_opt_in_does_not_cross_an_unmarked_command() {
     mock.join().unwrap();
     let blocks = events.try_iter().filter_map(|e| match e.event {
         OutputEvent::BlockStarted {
-            kind: BlockKind::ToolOutput,
+            kind: BlockKind::ToolOutput(_),
             ..
         } => panic!("hidden output"),
         OutputEvent::BlockStarted {

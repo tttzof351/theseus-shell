@@ -130,7 +130,7 @@ fn real_sse_usage_and_outcomes_reuse_source_cache_origins_and_prepared_lines() {
             .iter()
             .position(|block| block.kind == BlockKind::Markdown)
             .unwrap();
-        let cache = document.blocks[block].cache.as_ref().unwrap().2.clone();
+        let cache = document.blocks[block].cache.as_ref().unwrap().lines.clone();
         let revision = document.blocks[block].revision;
         let origins = document.blocks[block].origins.clone();
         let mut worker = Worker::new().unwrap();
@@ -155,7 +155,7 @@ fn real_sse_usage_and_outcomes_reuse_source_cache_origins_and_prepared_lines() {
         assert_eq!(document.blocks[block].revision, revision);
         assert!(Arc::ptr_eq(
             &cache,
-            &document.blocks[block].cache.as_ref().unwrap().2
+            &document.blocks[block].cache.as_ref().unwrap().lines
         ));
         let current_origins = document.blocks[block].origins.as_ref().unwrap();
         let origins = origins.as_ref().unwrap();

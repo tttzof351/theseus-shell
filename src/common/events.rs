@@ -34,9 +34,16 @@ pub(crate) enum BlockKind {
     Markdown,
     Reasoning,
     ToolPreview,
-    ToolOutput,
+    /// Visual row limit for the interactive preview, if configured.
+    ToolOutput(Option<usize>),
     Notice,
     Diagnostic,
+}
+
+impl BlockKind {
+    pub(crate) fn is_ansi(self) -> bool {
+        matches!(self, Self::ToolOutput(_) | Self::ToolPreview)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,7 +352,7 @@ impl EventSink {
 
     pub(crate) fn message(&self, kind: BlockKind, text: &str) -> io::Result<()> {
         let id = self.start_block(kind)?;
-        if matches!(kind, BlockKind::ToolOutput | BlockKind::ToolPreview) {
+        if kind.is_ansi() {
             self.bytes(id, 0, text.as_bytes())?;
         } else {
             self.text(id, text)?;
@@ -457,7 +464,7 @@ mod tests {
         let text_id = sink.start_block_async(BlockKind::Markdown).await.unwrap();
         let sync = sink.clone();
         let producer = thread::spawn(move || {
-            let id = sync.start_block(BlockKind::ToolOutput).unwrap();
+            let id = sync.start_block(BlockKind::ToolOutput(None)).unwrap();
             for byte in 0..80 {
                 sync.bytes(id, 0, &[byte]).unwrap();
             }
@@ -544,7 +551,7 @@ mod tests {
     #[test]
     fn concurrent_producers_have_one_order_and_completion_follows_all_bytes() {
         let (sink, rx) = EventSink::channel(CancellationEvent::new());
-        let id = sink.start_block(BlockKind::ToolOutput).unwrap();
+        let id = sink.start_block(BlockKind::ToolOutput(None)).unwrap();
         let threads = (0..2)
             .map(|stream| {
                 let sink = sink.clone();

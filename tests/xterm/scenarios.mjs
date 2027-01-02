@@ -509,6 +509,20 @@ export const scenarios = {
       normalExcludes: ['ROW_three'], spinner: false,
     },
   },
+  'wrapped-tool-output': {
+    running: {
+      screenContains: ['ROW_START', 'MID_WAY', '…'],
+      screenExcludes: ['END_OUTPUT'], spinner: true,
+    },
+    wide: {
+      screenContains: ['ROW_START', 'MID_WAY', 'END_OUTPUT'],
+      screenExcludes: ['…'], spinner: true,
+    },
+    final: {
+      normalOnce: ['ROW_START', 'WRAP_DONE'],
+      normalExcludes: ['MID_WAY', 'END_OUTPUT'], spinner: false,
+    },
+  },
   'agent-subshell': {
     final: {
       normalOnce: ['SESSION_READY', 'STATE_0_original_active', 'STATE_1_original_active', 'STATE_CHECKED', 'USER_original_active'],

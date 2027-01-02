@@ -357,9 +357,12 @@ the limit, edit `shell_settings.tool_output_lines` in the current config.
 - A positive integer shows that many lines, followed by `…` only if more output arrives.
 
 The limit covers `bash` stdout and stderr together, or the diff for `edit_file`.
-Line wrapping in the terminal does not count as a new line. The interactive
-spinner stays visible while the agent works. The same line limit applies to
-`theseus -p`. The existing 256 KiB cap on bash previews still applies.
+In the interactive shell, each wrapped row counts toward the limit. For
+example, a 240-column line uses three rows in an 80-column terminal. With
+a limit of two, you see the first two rows and a separate `…` marker.
+Resizing the window reflows the live preview. The spinner stays visible
+while the agent works. `theseus -p` counts newline-delimited lines. The
+256 KiB cap on bash previews still applies.
 
 This setting only affects display. Commands you run yourself, the result sent
 to the model, log files and [shell history](#agent-access-to-shell-history)

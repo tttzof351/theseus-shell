@@ -594,7 +594,7 @@ mod tests {
             [
                 (BlockKind::Reasoning, "REASON_BEFORE"),
                 (BlockKind::Markdown, "**CONTENT_BEFORE**"),
-                (BlockKind::ToolOutput, "REAL_TOOL_OUTPUT"),
+                (BlockKind::ToolOutput(Some(5)), "REAL_TOOL_OUTPUT"),
                 (BlockKind::Reasoning, "REASON_AFTER"),
                 (BlockKind::Markdown, "**CONTENT_AFTER**"),
             ]
@@ -625,7 +625,7 @@ mod tests {
                 match event.event {
                     OutputEvent::BlockStarted {
                         id,
-                        kind: BlockKind::ToolOutput,
+                        kind: BlockKind::ToolOutput(_),
                     } => tool_block = Some(id),
                     OutputEvent::BytesAppended { id, bytes, .. } if Some(id) == tool_block => {
                         output.extend(bytes);

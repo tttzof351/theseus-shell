@@ -30,13 +30,51 @@ struct Block {
     revision: u64,
     replacement_revision: u64,
     outcome: Option<Outcome>,
-    cache: Option<(u64, usize, Arc<[RenderLine]>)>,
+    cache: Option<BlockCache>,
+}
+
+#[derive(Debug, Clone)]
+struct BlockCache {
+    revision: u64,
+    width: usize,
+    lines: Arc<[RenderLine]>,
+    before: PreviewBudget,
+    after: PreviewBudget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreviewBudget {
+    Unlimited,
+    Rows(usize),
+    Truncated,
+}
+
+impl PreviewBudget {
+    fn apply(&mut self, lines: &mut Vec<RenderLine>, width: usize) {
+        let remaining = match self {
+            Self::Unlimited => return,
+            Self::Truncated => return lines.clear(),
+            Self::Rows(remaining) => remaining,
+        };
+        for (i, line) in lines.iter_mut().enumerate() {
+            if *remaining == 0 {
+                lines.truncate(i);
+            } else if line.truncate_to_rows(width, remaining) {
+                lines.truncate(i + 1);
+            } else {
+                continue;
+            }
+            lines.push(RenderLine::plain("…"));
+            *self = Self::Truncated;
+            break;
+        }
+    }
 }
 
 fn message_background(kind: BlockKind, palette: MessagePalette) -> Option<TerminalColor> {
     match kind {
         BlockKind::ToolPreview => palette.tool_call,
-        BlockKind::ToolOutput => palette.tool_output,
+        BlockKind::ToolOutput(_) => palette.tool_output,
         BlockKind::Markdown => palette.llm_content,
         BlockKind::Reasoning => palette.llm_reasoning,
         BlockKind::Notice | BlockKind::Diagnostic => None,
@@ -112,23 +150,22 @@ impl Block {
     fn lines(
         &mut self,
         width: usize,
+        budget: &mut PreviewBudget,
         check: &impl Fn() -> io::Result<()>,
     ) -> io::Result<&[RenderLine]> {
         check()?;
-        if self
-            .cache
-            .as_ref()
-            .is_none_or(|(revision, cached_width, _)| {
-                *revision != self.revision || *cached_width != width
-            })
-        {
+        if self.cache.as_ref().is_none_or(|cache| {
+            cache.revision != self.revision || cache.width != width || cache.before != *budget
+        }) {
+            let before = *budget;
             let mut lines = match &self.source {
                 Source::Prepared(lines) => {
                     self.groups = (0..lines.len()).collect();
                     lines.clone()
                 }
                 Source::Ansi(decoder) => {
-                    let lines = decoder.lines();
+                    let mut lines = decoder.lines();
+                    budget.apply(&mut lines, width);
                     self.groups = (0..lines.len()).collect();
                     lines
                 }
@@ -184,7 +221,7 @@ impl Block {
                     background,
                     foreground,
                     reasoning,
-                    self.kind == BlockKind::ToolOutput,
+                    matches!(self.kind, BlockKind::ToolOutput(_)),
                 );
             }
             if reasoning {
@@ -200,9 +237,17 @@ impl Block {
                     });
                 }
             }
-            self.cache = Some((self.revision, width, lines.into()));
+            self.cache = Some(BlockCache {
+                revision: self.revision,
+                width,
+                lines: lines.into(),
+                before,
+                after: *budget,
+            });
         }
-        Ok(&self.cache.as_ref().unwrap().2)
+        let cache = self.cache.as_ref().unwrap();
+        *budget = cache.after;
+        Ok(&cache.lines)
     }
 }
 
@@ -379,7 +424,7 @@ impl OutputDocument {
                 continue;
             }
             let continuation = match (&mut b.source, b.kind) {
-                (Source::Ansi(decoder), BlockKind::ToolOutput) => {
+                (Source::Ansi(decoder), BlockKind::ToolOutput(_)) => {
                     Source::Ansi(decoder.continuation())
                 }
                 (Source::Text { .. }, BlockKind::Markdown | BlockKind::Reasoning)
@@ -461,7 +506,7 @@ impl OutputDocument {
                 if matches!(kind, BlockKind::Markdown | BlockKind::Reasoning) {
                     self.split_tool_previews(operation);
                 }
-                let source = if matches!(kind, BlockKind::ToolOutput | BlockKind::ToolPreview) {
+                let source = if kind.is_ansi() {
                     Source::Ansi(AnsiDecoder::default())
                 } else {
                     Source::Text {
@@ -577,10 +622,19 @@ impl OutputDocument {
         let mut stable_lines = 0;
         let mut publication = Vec::new();
         let mut stable_prefix = true;
+        // A follow-up or local command may split a single tool's output
+        // across several blocks. Recompute its shared budget on each resize.
+        let mut previews = HashMap::new();
         for block in &mut self.blocks {
             stable_prefix &= block.outcome.is_some();
             let start = lines.len();
-            lines.extend_from_slice(block.lines(width, check)?);
+            let budget = match block.kind {
+                BlockKind::ToolOutput(Some(limit)) => previews
+                    .entry((block.operation, block.id))
+                    .or_insert(PreviewBudget::Rows(limit)),
+                _ => &mut PreviewBudget::Unlimited,
+            };
+            lines.extend_from_slice(block.lines(width, budget, check)?);
             let mut group_start = 0;
             for (index, group) in block.groups.iter().enumerate() {
                 check()?;
@@ -672,6 +726,73 @@ mod tests {
     use crate::common::{cancellation::CancellationEvent, events::EventSink};
 
     #[test]
+    fn preview_wraps_decoded_cells_and_keeps_styles_at_the_boundary() {
+        let (sink, events) = EventSink::channel(CancellationEvent::new());
+        let mut doc = OutputDocument::default();
+        doc.start_operation(sink.operation(), Some(MessagePalette::default()));
+        let tool = sink.start_block(BlockKind::ToolOutput(Some(2))).unwrap();
+        sink.bytes(tool, 1, "\x1b[31ma\t界界界界\u{301}".as_bytes())
+            .unwrap();
+        for event in events.try_iter() {
+            assert!(doc.apply(event));
+        }
+        let exact = doc.render(8);
+        assert_eq!(exact.lines.len(), 1);
+        assert_eq!(exact.lines[0].text, "a\t界界界界\u{301}");
+        sink.bytes(tool, 2, b"overflow\nmore\n").unwrap();
+        for event in events.try_iter() {
+            assert!(doc.apply(event));
+        }
+        let clipped = doc.render(8);
+        assert_eq!(clipped.lines.len(), 2);
+        assert_eq!(clipped.lines[0], exact.lines[0]);
+        assert_eq!(
+            clipped.lines[0].styles[5].foreground,
+            Some(TerminalColor::Red)
+        );
+        assert_eq!(clipped.lines[1].text, "…");
+        assert_eq!(
+            clipped.lines[1].styles.line_background,
+            MessagePalette::default().tool_output
+        );
+    }
+
+    #[test]
+    fn split_previews_share_rows_and_a_single_marker_per_tool() {
+        let (sink, events) = EventSink::channel(CancellationEvent::new());
+        let mut doc = OutputDocument::default();
+        doc.start_operation(sink.operation(), None);
+        let kind = BlockKind::ToolOutput(Some(2));
+        let tool = sink.start_block(kind).unwrap();
+        sink.bytes(tool, 1, b"12345678\n").unwrap();
+        for event in events.try_iter() {
+            assert!(doc.apply(event));
+        }
+        doc.split_for_command(sink.operation());
+        doc.append_lines(vec![RenderLine::plain("command")]);
+        sink.bytes(tool, 2, b"next\n").unwrap();
+        sink.message(kind, "other").unwrap();
+        for event in events.try_iter() {
+            assert!(doc.apply(event));
+        }
+        doc.split_tool_previews(sink.operation());
+        sink.bytes(tool, 1, b"last").unwrap();
+        for event in events.try_iter() {
+            assert!(doc.apply(event));
+        }
+        let mut text = |width| {
+            doc.render(width)
+                .lines
+                .into_iter()
+                .map(|line| line.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(text(4), ["12345678", "command", "…", "other"]);
+        assert_eq!(text(4), ["12345678", "command", "…", "other"]);
+        assert_eq!(text(8), ["12345678", "command", "next", "other", "…"]);
+    }
+
+    #[test]
     fn palette_can_disable_a_single_message_background() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = OutputDocument::default();
@@ -683,7 +804,7 @@ mod tests {
             }),
         );
         sink.message(BlockKind::ToolPreview, "command").unwrap();
-        sink.message(BlockKind::ToolOutput, "result").unwrap();
+        sink.message(BlockKind::ToolOutput(None), "result").unwrap();
         for event in events.try_iter() {
             assert!(doc.apply(event));
         }
@@ -697,7 +818,7 @@ mod tests {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         let mut doc = OutputDocument::default();
         doc.start_operation(sink.operation(), Some(MessagePalette::default()));
-        sink.message(BlockKind::ToolOutput, "\x1b[1;31mA\x1b[44mB\x1b[0mC")
+        sink.message(BlockKind::ToolOutput(None), "\x1b[1;31mA\x1b[44mB\x1b[0mC")
             .unwrap();
         sink.message(BlockKind::Notice, "Skill read").unwrap();
         for event in events.try_iter() {
@@ -762,7 +883,7 @@ mod tests {
         document.render(60);
         let key = super::super::document_layout::Key::of(&document, 60);
         let revision = document.blocks[0].revision;
-        let cache = document.blocks[0].cache.as_ref().unwrap().2.clone();
+        let cache = document.blocks[0].cache.as_ref().unwrap().lines.clone();
         sink.activity("Waiting for response", "attempt 2/3")
             .unwrap();
         for event in events.try_iter() {
@@ -783,7 +904,7 @@ mod tests {
         document.render(60);
         assert_eq!(document.blocks[0].revision, revision);
         assert!(Arc::ptr_eq(
-            &document.blocks[0].cache.as_ref().unwrap().2,
+            &document.blocks[0].cache.as_ref().unwrap().lines,
             &cache
         ));
     }
@@ -809,7 +930,7 @@ mod tests {
                 // the new document snapshot was made before it was available.
                 let mut previous = doc.clone();
                 let preview = previous.render(40);
-                let cache = previous.blocks[0].cache.as_ref().unwrap().2.clone();
+                let cache = previous.blocks[0].cache.as_ref().unwrap().lines.clone();
                 assert!(preview.publication.iter().all(|unit| !unit.stable));
                 if finish_operation {
                     sink.finish(outcome.clone()).unwrap();
@@ -823,7 +944,7 @@ mod tests {
                 let completed = doc.render(40);
                 assert!(Arc::ptr_eq(
                     &cache,
-                    &doc.blocks[0].cache.as_ref().unwrap().2
+                    &doc.blocks[0].cache.as_ref().unwrap().lines
                 ));
                 assert_eq!(&completed.lines[..preview.lines.len()], preview.lines);
                 assert_eq!(completed.stable_lines, completed.lines.len());
@@ -853,7 +974,7 @@ mod tests {
                 doc.render(20);
                 assert!(!Arc::ptr_eq(
                     &cache,
-                    &doc.blocks[0].cache.as_ref().unwrap().2
+                    &doc.blocks[0].cache.as_ref().unwrap().lines
                 ));
             }
         }
@@ -865,7 +986,7 @@ mod tests {
             let (sink, events) = EventSink::channel(CancellationEvent::new());
             let mut doc = OutputDocument::default();
             doc.start_operation(sink.operation(), None);
-            let id = sink.start_block(BlockKind::ToolOutput).unwrap();
+            let id = sink.start_block(BlockKind::ToolOutput(None)).unwrap();
             sink.emit(OutputEvent::BytesAppended {
                 id,
                 stream: 0,
@@ -876,7 +997,7 @@ mod tests {
                 assert!(doc.apply(event));
             }
             doc.render(40);
-            let cache = doc.blocks[0].cache.as_ref().unwrap().2.clone();
+            let cache = doc.blocks[0].cache.as_ref().unwrap().lines.clone();
             if finish_operation {
                 sink.finish(Outcome::Cancelled).unwrap();
             } else {
@@ -895,7 +1016,7 @@ mod tests {
             assert_eq!(finished.lines.last().unwrap().text, "[interrupted]");
             assert!(!Arc::ptr_eq(
                 &cache,
-                &doc.blocks[0].cache.as_ref().unwrap().2
+                &doc.blocks[0].cache.as_ref().unwrap().lines
             ));
         }
     }

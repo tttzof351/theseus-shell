@@ -161,6 +161,23 @@ impl RenderLine {
     pub fn style_range(&mut self, start: usize, end: usize, style: CellStyle) {
         self.styles.set_range(start..end, style);
     }
+
+    /// Consume physical rows using exactly the same wrapping as the viewport.
+    /// Return true if part of the line did not fit.
+    pub(crate) fn truncate_to_rows(&mut self, width: usize, remaining: &mut usize) -> bool {
+        debug_assert!(*remaining > 0);
+        let mut layout = LayoutBuilder::measuring(width.max(1));
+        layout.write_prompt(&self.prefix, &self.prefix_styles);
+        layout.write_line_bounded(&self.text, None, &self.styles, *remaining);
+        *remaining -= layout.row + 1;
+        let end = layout.row_byte_ranges[layout.row].end;
+        if end == self.text.len() {
+            return false;
+        }
+        self.text.truncate(end);
+        self.styles = self.styles.slice(0..layout.row_text_ranges[layout.row].end);
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -761,6 +778,16 @@ impl LayoutBuilder {
     }
 
     pub fn write_line(&mut self, text: &str, cursor_offset: Option<usize>, styles: &CellStyles) {
+        self.write_line_bounded(text, cursor_offset, styles, usize::MAX);
+    }
+
+    fn write_line_bounded(
+        &mut self,
+        text: &str,
+        cursor_offset: Option<usize>,
+        styles: &CellStyles,
+        max_rows: usize,
+    ) {
         let first_row = self.row;
         let mut char_offset = 0;
 
@@ -777,6 +804,9 @@ impl LayoutBuilder {
             }
 
             if width > 0 && self.column + width > self.width {
+                if self.row - first_row + 1 == max_rows {
+                    break;
+                }
                 self.start_row();
                 if ch == '\t' {
                     width = TERMINAL_TAB_STOP.min(self.width);

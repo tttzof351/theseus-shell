@@ -361,6 +361,56 @@ fn tool_output_lines_limits_live_preview_only() -> io::Result<()> {
 }
 
 #[test]
+fn tool_output_lines_counts_wrapped_rows_and_reflows_on_resize() -> io::Result<()> {
+    let (home, server) = SseServer::start()?;
+    let path = home.join(".theseus/config.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["shell_settings"] = json!({"tool_output_lines":2});
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    let cwd = home.join("theseus-shell");
+    fs::create_dir(&cwd)?;
+    let mut ui = Ui::start_in(home, server, &cwd)?;
+    ui.app.write("/ask wrapped preview\r")?;
+    ui.server.request()?;
+    ui.server.headers()?;
+    ui.server.delta(tool_delta(
+        "printf 'ROW_%s%0130dMID_%s%080dEND_%s\\n' START 1 WAY 2 OUTPUT; while [ ! -f go ]; do sleep 0.05; done",
+    ))?;
+    ui.server.finish("tool_calls")?;
+    let running = ui.wait(|s| s.contents().contains("MID_WAY") && spinner(s).is_some())?;
+    assert!(!running.screen().contents().contains("END_OUTPUT"));
+    assert!(running.screen().contents().contains('…'));
+    ui.xterm_checkpoint("running");
+    ui.resize(24, 130)?;
+    ui.wait(|s| {
+        s.contents().contains("END_OUTPUT") && !s.contents().contains('…') && spinner(s).is_some()
+    })?;
+    ui.xterm_checkpoint("wide");
+    ui.resize(24, 50)?;
+    ui.wait(|s| {
+        s.contents().contains("ROW_START")
+            && !s.contents().contains("MID_WAY")
+            && s.contents().contains('…')
+    })?;
+    fs::write(cwd.join("go"), "")?;
+    let request = ui.server.request()?;
+    let result = request["messages"].as_array().unwrap().last().unwrap();
+    let result = result["content"].as_str().unwrap();
+    assert!(result.contains("END_OUTPUT"));
+    let log = result
+        .lines()
+        .find_map(|s| s.strip_prefix("Command output log: "))
+        .unwrap();
+    assert!(fs::read_to_string(log)?.contains("END_OUTPUT"));
+    ui.server.headers()?;
+    ui.server.content("WRAP_DONE")?;
+    ui.server.finish("stop")?;
+    ui.wait(|s| s.contents().contains("WRAP_DONE") && spinner(s).is_none())?;
+    ui.export_xterm("wrapped-tool-output")?;
+    ui.app.exit()
+}
+
+#[test]
 fn sse_bash_preview_keeps_editor_prompt_style_before_and_after_tool_cancel() -> io::Result<()> {
     let mut ui = Ui::start()?;
     ui.app.write("\x0c")?;

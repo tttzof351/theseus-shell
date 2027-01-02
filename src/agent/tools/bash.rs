@@ -171,8 +171,10 @@ impl<'a> BashJob<'a> {
             .as_ref()
             .filter(|_| context.tool_output_lines != Some(0))
             .map(|sink| {
-                sink.start_block(crate::common::events::BlockKind::ToolOutput)
-                    .map(|block| (sink.clone(), block))
+                sink.start_block(crate::common::events::BlockKind::ToolOutput(
+                    context.tool_output_lines,
+                ))
+                .map(|block| (sink.clone(), block))
             })
             .transpose()?;
         let log = Arc::new(Mutex::new(BashStreamLog {
@@ -400,9 +402,9 @@ fn run_background(
         started.status,
         started.path.display()
     );
-    let publish = |text: &str| {
+    let publish = |text: &str, limit| {
         if let Some(output) = &context.output {
-            output.message(BlockKind::ToolOutput, text)
+            output.message(BlockKind::ToolOutput(limit), text)
         } else {
             terminal_output::with_stdout(|stdout| {
                 stdout.write_all(text.as_bytes())?;
@@ -417,13 +419,13 @@ fn run_background(
         &mut lines,
     );
     let displayed = (|| {
-        publish(&header)?;
+        publish(&header, None)?;
         if !preview.is_empty() {
             let mut text = String::from_utf8_lossy(preview).into_owned();
             if preview.len() < bytes.len() {
                 text.push_str("…\n");
             }
-            publish(&text)?;
+            publish(&text, context.tool_output_lines)?;
         }
         if context.cancellation.cancel_if_interrupted() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -884,7 +886,7 @@ mod tests {
         let context = test_context();
         let (path, file) = create_bash_log_file(&context).unwrap();
         let (sink, events) = EventSink::channel(context.cancellation);
-        let block = sink.start_block(BlockKind::ToolOutput).unwrap();
+        let block = sink.start_block(BlockKind::ToolOutput(None)).unwrap();
         let output = (sink, block);
         let mut log = BashStreamLog {
             capture: None,

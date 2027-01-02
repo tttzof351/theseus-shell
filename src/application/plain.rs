@@ -68,7 +68,7 @@ impl PlainFrontend {
                 return Ok(());
             }
             if let Some(block) = self.blocks.get(&id) {
-                let bytes = matches!(block.kind, BlockKind::ToolOutput | BlockKind::ToolPreview);
+                let bytes = block.kind.is_ansi();
                 let incompatible = match &envelope.event {
                     OutputEvent::TextAppended { .. } | OutputEvent::BlockReplaced { .. } => bytes,
                     OutputEvent::BytesAppended { .. } => !bytes,
@@ -149,7 +149,7 @@ impl PlainFrontend {
     fn drain(&mut self, stdout: &mut impl Write, stderr: &mut impl Write) -> io::Result<()> {
         while let Some(id) = self.order.front().copied() {
             let block = self.blocks.get_mut(&id).expect("queued block");
-            if matches!(block.kind, BlockKind::ToolOutput | BlockKind::ToolPreview) {
+            if block.kind.is_ansi() {
                 for line in block.ansi.take_complete_lines() {
                     writeln!(stdout, "{}", line.text)?;
                 }
@@ -170,7 +170,7 @@ impl PlainFrontend {
         stdout: &mut impl Write,
         stderr: &mut impl Write,
     ) -> io::Result<()> {
-        if matches!(block.kind, BlockKind::ToolOutput | BlockKind::ToolPreview) {
+        if block.kind.is_ansi() {
             block.ansi.finish();
             for line in block.ansi.lines() {
                 writeln!(stdout, "{}", line.text)?;
@@ -259,7 +259,7 @@ mod tests {
         let mut doc = super::super::output_document::OutputDocument::default();
         doc.start_operation(sink.operation(), None);
         sink.emit(OutputEvent::Started).unwrap();
-        let tool = sink.start_block(BlockKind::ToolOutput).unwrap();
+        let tool = sink.start_block(BlockKind::ToolOutput(None)).unwrap();
         let text = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(tool, "invalid tool text").unwrap();
         sink.emit(OutputEvent::BlockReplaced {
@@ -288,7 +288,7 @@ mod tests {
     fn pipe_output_is_once_only_without_ansi_and_diagnostics_use_stderr() {
         let (sink, events) = EventSink::channel(CancellationEvent::new());
         sink.emit(OutputEvent::Started).unwrap();
-        let id = sink.start_block(BlockKind::ToolOutput).unwrap();
+        let id = sink.start_block(BlockKind::ToolOutput(None)).unwrap();
         sink.bytes(id, 0, b"\x1b[31mprogress\r\x1b[2Kdone\npartial")
             .unwrap();
         sink.finish_block(id, Outcome::Completed).unwrap();
@@ -314,7 +314,7 @@ mod tests {
         sink.emit(OutputEvent::Started).unwrap();
         let text = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(text, "obsolete draft").unwrap();
-        let tool = sink.start_block(BlockKind::ToolOutput).unwrap();
+        let tool = sink.start_block(BlockKind::ToolOutput(None)).unwrap();
         sink.bytes(tool, 0, b"tool line\npartial").unwrap();
         let answer = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(answer, "final answer").unwrap();
@@ -360,7 +360,7 @@ mod tests {
         sink.emit(OutputEvent::Started).unwrap();
         let text = sink.start_block(BlockKind::Markdown).unwrap();
         sink.text(text, "partial answer").unwrap();
-        let tool = sink.start_block(BlockKind::ToolOutput).unwrap();
+        let tool = sink.start_block(BlockKind::ToolOutput(None)).unwrap();
         sink.bytes(tool, 0, b"tool prefix \xe7").unwrap();
         let mut plain = PlainFrontend::default();
         let (mut out, mut err) = (Vec::new(), Vec::new());
