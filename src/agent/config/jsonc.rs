@@ -719,6 +719,11 @@ fn read_key_provider(
         }
     }
     if provider == super::KeyProvider::LiteLlm {
+        config.include_usage = Some(match section.get("include_usage") {
+            Some(Value::Null) => None,
+            Some(Value::Bool(value)) => Some(*value),
+            _ => return Err(invalid("include_usage", "must be a boolean or null")),
+        });
         if section.contains_key("models_url") {
             return Err(invalid(
                 "models_url",

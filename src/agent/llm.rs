@@ -828,6 +828,39 @@ mod tests {
     }
 
     #[test]
+    fn other_providers_do_not_inherit_litellm_stream_options() {
+        for provider in [
+            Provider::Fireworks,
+            Provider::Zai,
+            Provider::Custom,
+            Provider::OpenRouter,
+        ] {
+            let mut config = AgentConfig::default_empty();
+            config.llm_request_settings.provider = provider;
+            let request = Agent::new(config)
+                .build_completion_request(vec![ChatMessage::user("hello")])
+                .unwrap();
+            assert!(request.get("stream_options").is_none(), "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn custom_forwards_explicit_stream_options_unchanged() {
+        for enabled in [true, false] {
+            let mut config = AgentConfig::default_empty();
+            config.llm_request_settings.provider = Provider::Custom;
+            let custom = &mut config.llm_request_settings.custom;
+            custom.base_url = "http://gateway.invalid/v1/chat/completions".into();
+            let options = json!({"include_usage": enabled, "extra": 42});
+            custom.body.insert("stream_options".into(), options.clone());
+            let request = Agent::new(config)
+                .build_completion_request(vec![ChatMessage::user("hello")])
+                .unwrap();
+            assert_eq!(request["stream_options"], options);
+        }
+    }
+
+    #[test]
     fn completion_messages_skip_trajectory_config_entries() {
         let mut agent = Agent::new(AgentConfig::default_empty());
         agent.push_message(ChatMessage::user("hello"));

@@ -137,6 +137,19 @@ For the example above, Theseus loads models with `GET /proxy/v1/models` and
 streams responses with `POST /proxy/v1/chat/completions`. Both interactive
 requests and `-p` use the saved model. To switch models, use **Select model**.
 
+Set `llm_request_settings.litellm.include_usage` in `config.jsonc` to match
+your gateway. Restart Theseus or run `/reset` after editing the file.
+
+| Value | What Theseus sends |
+| --- | --- |
+| `true` (default) | `"stream_options": {"include_usage": true}` requests usage in the final chunk. |
+| `false` | `"stream_options": {"include_usage": false}` asks the gateway to omit usage. |
+| `null` | Omits `stream_options` entirely. Use this if the gateway rejects the option. |
+
+Theseus adds `true` to existing LiteLLM sections that lack this setting.
+If the gateway omits usage, `/status` shows unavailable metrics as `n/a`.
+Automatic compaction uses the last known context size when available.
+
 Return to **Model providers → LiteLLM** to update the key or change gateways.
 A new gateway requires a fresh key entry and starts a new conversation.
 Updating only the key and confirming the same model preserves the conversation.
@@ -244,6 +257,7 @@ and body options when editing it.
     },
     "litellm": {
       "image_input": false,
+      "include_usage": true,
       "base_url": "",
       "api_key": "",
       "model": "",

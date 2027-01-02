@@ -1114,6 +1114,34 @@ fn fireworks_stream_uses_its_own_credentials_and_resumes_after_tools() {
 }
 
 #[test]
+fn litellm_usage_setting_controls_the_wire_request() {
+    for setting in [json!(true), json!(false), Value::Null] {
+        let expected = setting.as_bool().map(|flag| json!({"include_usage": flag}));
+        let (url, worker) = server(1, move |_, stream, request| {
+            assert_eq!(request["stream"], true);
+            assert_eq!(request.get("stream_options"), expected.as_ref());
+            assert!(!request.as_object().unwrap().contains_key("include_usage"));
+            stream.write_all(SSE_HEADERS).unwrap();
+            stream.write_all(delta("ok").as_bytes()).unwrap();
+            stream.write_all(done().as_bytes()).unwrap();
+        });
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let settings = &mut root["llm_request_settings"];
+        settings["provider"] = json!("litellm");
+        settings["litellm"] = json!({
+            "base_url": url, "model":"fixture", "api_key":"sk-fixture", "retries":1,
+            "include_usage": setting
+        });
+        let mut config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+        config.skills.enabled = false;
+        let mut agent = Agent::new(config);
+        assert_eq!(agent.run("test").unwrap(), "ok\n");
+        worker.join().unwrap();
+    }
+}
+
+#[test]
 fn fireworks_and_litellm_reject_redirects_and_hide_invalid_keys() {
     for (provider, status) in [
         (Provider::Fireworks, 307),

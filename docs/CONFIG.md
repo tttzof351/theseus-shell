@@ -935,6 +935,12 @@ Public `Agent::run` and `run_with_context` continue returning the complete Strin
 The last known context-token estimate is listed separately and still guards the
 context limit when the current request has no usage.
 
+For [LiteLLM](PROVIDERS.md#litellm), `llm_request_settings.litellm.include_usage`
+controls whether Theseus requests token usage in the stream. For a
+[Custom](PROVIDERS.md#custom) endpoint that requires the same option, add
+`"stream_options": {"include_usage": true}` to `llm_request_settings.custom.body`
+alongside `"stream": true`. Theseus forwards Custom stream options unchanged.
+
 ## WebSearch
 
 Open `/config` → **Web search providers → Tavily** and paste a

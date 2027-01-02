@@ -57,6 +57,8 @@ impl KeyProvider {
             api_key: String::new(),
             model: String::new(),
             image_input: false,
+            include_usage: (self == Self::LiteLlm)
+                .then_some(Some(models::DEFAULT_LITELLM_INCLUDE_USAGE)),
             models_url: self.models_url().into(),
             retries: models::DEFAULT_LLM_REQUEST_RETRIES,
             connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
@@ -93,6 +95,11 @@ impl KeyProvider {
                 json!({"type":"enabled","clear_thinking":false}),
             );
         }
+        if self == Self::LiteLlm
+            && let Some(enabled) = config.include_usage.flatten()
+        {
+            body.insert("stream_options".into(), json!({"include_usage": enabled}));
+        }
         RequestSettings {
             image_input: config.image_input,
             base_url: match self {
@@ -121,6 +128,10 @@ pub struct ApiKeySettings {
     pub api_key: String,
     pub model: String,
     pub image_input: bool,
+    // Absent for other providers. LiteLLM preserves an explicit JSON null
+    // (omit stream_options) separately from true and false on round trips.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_usage: Option<Option<bool>>,
     pub retries: usize,
     pub connect_timeout_seconds: usize,
     pub stream_idle_timeout_seconds: usize,
@@ -183,7 +194,7 @@ mod tests {
         assert_eq!(
             settings["litellm"],
             json!({
-                "base_url":"", "api_key":"", "model":"", "image_input":false,
+                "base_url":"", "api_key":"", "model":"", "image_input":false, "include_usage":true,
                 "retries":3, "connect_timeout_seconds":30, "stream_idle_timeout_seconds":60
             })
         );

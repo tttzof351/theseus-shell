@@ -51,6 +51,7 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
 
 struct SectionUpdates {
     add_custom: bool,
+    add_litellm_usage: bool,
     migrate_image_input: bool,
     legacy_limit: Option<usize>,
     add_show_route: bool,
@@ -70,6 +71,7 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     let (providers, updates) = normalize_providers(text)?;
     let upgraded_providers = matches!(providers, Cow::Owned(_));
     if !updates.add_custom
+        && !updates.add_litellm_usage
         && !updates.migrate_image_input
         && updates.legacy_limit.is_none()
         && !updates.workspace
@@ -92,6 +94,16 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
         .ok_or_else(|| invalid("Expected config object"))?;
     if updates.add_custom {
         migrate_custom(&object)?;
+    }
+    if updates.add_litellm_usage {
+        object
+            .object_value("llm_request_settings")
+            .and_then(|settings| settings.object_value("litellm"))
+            .ok_or_else(|| invalid("Expected llm_request_settings.litellm object"))?
+            .append(
+                "include_usage",
+                models::DEFAULT_LITELLM_INCLUDE_USAGE.into(),
+            );
     }
     if updates.migrate_image_input {
         migrate_image_input(&object)?;
@@ -477,6 +489,9 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
                     .is_some_and(|s| s.get("image_input").is_none())
             }),
         add_custom: settings.get("custom").is_none(),
+        add_litellm_usage: settings
+            .get_object("litellm")
+            .is_some_and(|section| section.get("include_usage").is_none()),
         workspace: old_paths
             || workspace.is_none_or(|s| s.get("env").is_none())
             || prompt.is_none_or(|p| p.get("show_workspace").is_none()),
@@ -722,6 +737,61 @@ mod tests {
     impl Drop for File {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn litellm_usage_migrates_once_and_preserves_explicit_values() {
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let settings = &mut root["llm_request_settings"];
+        for name in ["zai", "fireworks", "custom", "openrouter", "chatgpt"] {
+            assert!(settings[name].get("include_usage").is_none());
+        }
+        let section = &mut settings["litellm"];
+        assert_eq!(
+            section.as_object_mut().unwrap().remove("include_usage"),
+            Some(true.into())
+        );
+        section["base_url"] = "https://gateway.test/v1".into();
+        section["api_key"] = "sk-fixture".into();
+        let original = root
+            .to_string()
+            .replace(r#""litellm":{"#, r#""litellm":{/* preserve */"#);
+        let file = File::new(&original);
+        let config = load(&file.0).unwrap();
+        assert_eq!(config.llm_request_settings.provider, Provider::OpenRouter);
+        let text = fs::read_to_string(&file.0).unwrap();
+        assert!(text.contains("/* preserve */"));
+        assert!(matches!(normalize(&text).unwrap(), Cow::Borrowed(_)));
+        let migrated: Value =
+            jsonc_parser::parse_to_serde_value(&text, &jsonc_parse_options()).unwrap();
+        root["llm_request_settings"]["litellm"]["include_usage"] = true.into();
+        assert_eq!(migrated, root);
+        for value in [
+            Value::Bool(false),
+            Value::Null,
+            Value::String("true".into()),
+        ] {
+            root["llm_request_settings"]["litellm"]["include_usage"] = value.clone();
+            let original = root.to_string();
+            let file = File::new(&original);
+            let result = load(&file.0);
+            if value.is_string() {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("litellm.include_usage")
+                );
+            } else {
+                let saved: Value = serde_json::from_str(&result.unwrap().to_jsonc()).unwrap();
+                assert_eq!(
+                    saved["llm_request_settings"]["litellm"].get("include_usage"),
+                    Some(&value)
+                );
+            }
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), original);
         }
     }
 

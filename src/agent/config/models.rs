@@ -13,3 +13,4 @@ pub(crate) const DEFAULT_LLM_REQUEST_RETRIES: usize = 3;
 pub(crate) const DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS: usize = 180;
 pub(crate) const DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS: usize = 30;
 pub(crate) const DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS: usize = 60;
+pub(crate) const DEFAULT_LITELLM_INCLUDE_USAGE: bool = true;

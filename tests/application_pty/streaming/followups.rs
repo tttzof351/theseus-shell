@@ -12,13 +12,6 @@ fn reply(ui: &Ui, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn metric(screen: &vt100::Screen, name: &str, expected: &str) -> bool {
-    screen.rows(0, screen.size().1).any(|row| {
-        let mut fields = row.split('│').skip(1).map(str::trim);
-        fields.next() == Some(name) && fields.next() == Some(expected)
-    })
-}
-
 #[test]
 fn reset_discards_prior_messages_followups_and_wait_handles() -> io::Result<()> {
     let mut ui = Ui::start()?;

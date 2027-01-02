@@ -24,6 +24,13 @@ mod routing;
 #[path = "streaming/tools.rs"]
 mod tools;
 
+fn metric(screen: &vt100::Screen, name: &str, expected: &str) -> bool {
+    screen.rows(0, screen.size().1).any(|row| {
+        let mut fields = row.split('│').skip(1).map(str::trim);
+        fields.next() == Some(name) && fields.next() == Some(expected)
+    })
+}
+
 fn log_events(home: &Path) -> io::Result<Vec<Value>> {
     let db = rusqlite::Connection::open_with_flags(
         home.join(".theseus/logs/logs.sqlite3"),

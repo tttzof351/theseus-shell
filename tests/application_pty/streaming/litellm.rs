@@ -90,12 +90,18 @@ impl Gateway {
     fn chat(&self, key: &str, text: &str) -> io::Result<()> {
         let delta = json!({"choices":[{"index":0,"delta":{"role":"assistant","content":text}}]});
         let stop = json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
-        let response = format!("data: {delta}\n\ndata: {stop}\n\ndata: [DONE]\n\n");
+        let usage = json!({"choices":[], "usage":{
+            "prompt_tokens":87, "completion_tokens":13, "total_tokens":100,
+            "completion_tokens_details":{"reasoning_tokens":5}
+        }});
+        let response =
+            format!("data: {delta}\n\ndata: {stop}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
         let request = self
             .reply("POST /proxy/v1/chat/completions", key, &response)?
             .unwrap();
         assert_eq!(request["model"], "corp/beta");
         assert_eq!(request["stream"], true);
+        assert_eq!(request["stream_options"], json!({"include_usage": true}));
         assert_eq!(request["tools"][0]["function"]["name"], "bash");
         assert!(request.get("thinking").is_none());
         assert!(!request.to_string().contains(key));
@@ -158,8 +164,17 @@ fn litellm_discovers_models_streams_and_switches_gateways_atomically() -> io::Re
     assert_eq!(saved["provider"], "litellm");
     assert_eq!(saved["litellm"]["base_url"], gateway.base());
     assert_eq!(saved["litellm"]["api_key"], KEY);
+    assert_eq!(saved["litellm"]["include_usage"], true);
     assert_eq!(saved["openrouter"], initial["openrouter"]);
     ask(&mut ui, &gateway, KEY, "first", "GATEWAY_OK")?;
+    ui.app.write("/status\r")?;
+    ui.wait(|s| {
+        metric(s, "context tokens", "87")
+            && metric(s, "last known context tokens", "87")
+            && metric(s, "completion tokens", "13")
+            && metric(s, "reasoning tokens", "5")
+            && !s.hide_cursor()
+    })?;
     ui.app.write("/config\r\r")?;
     ui.wait(|s| {
         s.contents().contains("LiteLLM, cache") && s.contents().contains("corp/beta (current)")
