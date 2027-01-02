@@ -51,6 +51,11 @@ request. Open **GitHub Actions → Tests → Run workflow** and select a branch
 to run Rust and xterm.js checks on Linux and macOS. Pushes, pull requests
 and version changes never start this workflow automatically.
 
+CI sets `CARGO_PROFILE_TEST_OPT_LEVEL=1` and `RUST_TEST_THREADS=2` to reduce
+CPU contention during PTY timing checks. Debug assertions and latency limits
+stay enabled. The Rust suite records PTY sessions in `THESEUS_XTERM_TRACE_DIR`.
+The [xterm.js checks](../tests/xterm/README.md) replay those same sessions.
+
 ### Terminal input and resource use
 
 - Keep reads nonblocking. Wait for OS readiness or the next UI deadline.

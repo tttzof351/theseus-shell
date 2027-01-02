@@ -11,6 +11,11 @@ jobs:
     name: Rust and xterm.js (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # Keep debug assertions and give latency-sensitive PTY tests CPU headroom.
+      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
+      RUST_TEST_THREADS: '2'
+      THESEUS_XTERM_TRACE_DIR: ${{ github.workspace }}/target/xterm/${{ github.run_id }}-${{ github.run_attempt }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +58,7 @@ jobs:
       - name: Install pinned xterm.js dependencies
         run: npm --prefix tests/xterm ci --ignore-scripts --no-audit --no-fund
       - name: Replay real PTY scenarios with xterm.js
-        run: npm --prefix tests/xterm test
+        run: npm --prefix tests/xterm test -- --replay "$THESEUS_XTERM_TRACE_DIR"
       - name: Preserve terminal traces on failure
         if: failure()
         uses: actions/upload-artifact@v7
