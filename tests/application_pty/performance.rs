@@ -223,14 +223,29 @@ fn performance_many_short_shell_lines_stay_within_rss_budget() -> io::Result<()>
     let mut app = ApplicationPty::start()?;
     let pid = app.child.process_id().expect("application PID");
     let baseline = rss_kib(pid)?;
-    app.write("yes | head -n 100000; printf 'FLOOD_%s\\n' DONE\r")?;
+    app.write("printf 'FLOOD_%s\\n' START; yes | head -n 100000; printf 'FLOOD_%s\\n' DONE\r")?;
     let output = app.wait_until(|bytes| {
         let tail = &bytes[bytes.len().saturating_sub(4096)..];
         tail.ends_with(b"\x1b[?25h")
             && find_bytes(tail, b"FLOOD_DONE").is_some()
             && settled_prompt_is_visible(tail)
     })?;
-    assert!(output.windows(3).filter(|line| *line == b"y\r\n").count() >= 100_000);
+    // Count only the original stream, excluding command echo and prompt redraws.
+    let start = find_bytes(&output, b"FLOOD_START").expect("missing flood start");
+    let end = find_bytes(&output, b"FLOOD_DONE").expect("missing flood end");
+    let mut lines = output[start..end].split_inclusive(|&byte| byte == b'\n');
+    lines.next(); // FLOOD_START
+    let mut count = 0;
+    for line in lines {
+        // Under backpressure a macOS PTY can emit an extra CR before LF.
+        assert!(
+            line == b"y\r\n" || (cfg!(target_os = "macos") && line == b"y\r\r\n"),
+            "unexpected bytes after {count} short lines: {:?}",
+            &line[..line.len().min(32)]
+        );
+        count += 1;
+    }
+    assert_eq!(count, 100_000, "short lines received through the PTY");
     check_rss_growth(pid, baseline, "100,000 short lines")?;
     app.exit()
 }
