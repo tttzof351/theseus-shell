@@ -102,6 +102,7 @@ theseus --config ./ci.jsonc -p "Check for outdated dependencies"
 
 ## Documentation
 
+- [Agent command security](docs/SECURITY.md) — execution without confirmation, permissions and how to disable tools
 - [Configuration](docs/CONFIG.md) — OpenRouter, ChatGPT, Z.ai, Fireworks AI, LiteLLM, streaming and WebSearch
 - [Agent Skills](docs/SKILLS.md) — project instructions, personal skills and `/skills`
 - [MCP servers](docs/MCP.md)
