@@ -671,17 +671,14 @@ mod tests {
     fn providers_receive_user_reminders_without_tool_changes() {
         let f = Fixture::new();
         f.write(".agents/skills", "review", "example");
-        for provider in [
-            Provider::OpenRouter,
-            Provider::Custom,
-            Provider::ChatGpt,
-            Provider::Zai,
-            Provider::Fireworks,
-            Provider::LiteLlm,
-        ] {
+        for provider in Provider::ALL {
             let mut config = f.config();
             config.llm_request_settings.provider = provider;
-            config.llm_request_settings.chatgpt.model = Some("fixture".into());
+            config
+                .llm_request_settings
+                .chatgpt
+                .body
+                .insert("model".into(), "fixture".into());
             let mut agent = Agent::new(config);
             let request = |a: &Agent| {
                 a.build_completion_request_with_tools(a.completion_messages(), true)

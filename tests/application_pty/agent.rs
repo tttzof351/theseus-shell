@@ -670,8 +670,8 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
     let saved = read()?;
     assert_eq!(saved["llm_request_settings"]["provider"], "openrouter");
     assert_eq!(
-        saved["llm_request_settings"]["zai"]["api_key"],
-        "zai-secret-fixture"
+        saved["llm_request_settings"]["zai"]["header"]["Authorization"],
+        "Bearer zai-secret-fixture"
     );
     app.write("\x03")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Config cancelled"))?;
@@ -697,7 +697,7 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
     assert_eq!(selected["llm_request_settings"]["provider"], "zai");
     assert_eq!(selected["llm_request_settings"]["zai"]["image_input"], true);
     assert_eq!(
-        selected["llm_request_settings"]["zai"]["model"],
+        selected["llm_request_settings"]["zai"]["body"]["model"],
         "glm-5.3-flash"
     );
     app.write("/config\r")?;
@@ -707,7 +707,10 @@ fn zai_config_masks_key_and_switches_only_on_model_selection() -> io::Result<()>
     app.write("\x1b[A\r\r")?;
     app.wait_until(|bytes| screen_text(bytes).contains("Z.ai activated · glm-5.3\n"))?;
     let selected = read()?;
-    assert_eq!(selected["llm_request_settings"]["zai"]["model"], "glm-5.3");
+    assert_eq!(
+        selected["llm_request_settings"]["zai"]["body"]["model"],
+        "glm-5.3"
+    );
     assert_eq!(
         selected["llm_request_settings"]["zai"]["image_input"],
         false

@@ -19,7 +19,7 @@ for name, provider, model in [
     config = json.loads(path.read_text())
     llm = config["llm_request_settings"]
     llm["provider"] = provider
-    llm[provider]["model"] = model
+    llm[provider]["body"]["model"] = model
     if provider == "litellm":
         llm[provider]["base_url"] = "https://gateway.corp.example/v1"
     else:

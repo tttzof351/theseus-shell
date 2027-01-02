@@ -375,7 +375,7 @@ fn chatgpt_picker_switches_providers_only_on_model_selection_and_keeps_credentia
     assert_eq!(read().provider, Provider::ChatGpt);
     assert_eq!(read().chatgpt.account, Some(id));
     assert!(read().chatgpt.image_input);
-    assert_eq!(read().chatgpt.model.as_deref(), Some("fixture-chatgpt"));
+    assert_eq!(read().chatgpt.model(), Some("fixture-chatgpt"));
     ui.write("/config\r\r");
     ui.wait(|screen| screen.contents().contains("> fixture-chatgpt (current)"));
     ui.write("\x03");
@@ -486,7 +486,7 @@ fn openrouter_settings_allow_key_edit_and_model_preview_before_switching_from_ch
     assert_eq!(settings.provider, Provider::OpenRouter);
     assert_eq!(settings.openrouter.body["model"], "fixture/model-b");
     assert_eq!(settings.chatgpt.account, Some(id));
-    assert_eq!(settings.chatgpt.model.as_deref(), Some("plan-model"));
+    assert_eq!(settings.chatgpt.model(), Some("plan-model"));
 }
 
 #[test]

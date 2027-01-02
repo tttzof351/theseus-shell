@@ -915,9 +915,17 @@ fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
     crate::agent::test_http::install_skill(&mut config, &root);
     let settings = &mut config.llm_request_settings;
     settings.provider = Provider::Zai;
-    settings.zai.model = "glm-5.4".into();
-    settings.zai.api_key = "old-key".into();
+    settings.zai.body.insert("model".into(), "glm-5.4".into());
+    settings
+        .zai
+        .header
+        .insert("Authorization".into(), "Bearer old-key".into());
     settings.zai.retries = 1;
+    settings.zai.body.insert("temperature".into(), json!(0.35));
+    settings
+        .zai
+        .header
+        .insert("X-Tenant".into(), "custom-zai".into());
     settings
         .openrouter
         .header
@@ -954,6 +962,8 @@ fn zai_stream_preserves_glm_thinking_across_tool_calls_and_isolates_keys() {
             assert!(!body.contains("PRIVATE_BODY"));
             let req: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(req["model"], "glm-5.4");
+            assert_eq!(req["temperature"], 0.35);
+            assert!(headers.contains("x-tenant: custom-zai"));
             assert_eq!(req["tool_stream"], true);
             assert_eq!(req["thinking"]["clear_thinking"], false);
             assert!(req.get("include_reasoning").is_none());
@@ -999,8 +1009,16 @@ fn zai_does_not_follow_redirects_to_metered_api() {
     let mut config = AgentConfig::default_empty();
     config.skills.enabled = false;
     config.llm_request_settings.provider = Provider::Zai;
-    config.llm_request_settings.zai.model = "fixture-model".into();
-    config.llm_request_settings.zai.api_key = "zai-fixture".into();
+    config
+        .llm_request_settings
+        .zai
+        .body
+        .insert("model".into(), "fixture-model".into());
+    config
+        .llm_request_settings
+        .zai
+        .header
+        .insert("Authorization".into(), "Bearer zai-fixture".into());
     let mut agent = Agent::new(config);
     agent.base_url = url;
     let error = agent.run("test").unwrap_err().to_string();
@@ -1017,8 +1035,16 @@ fn zai_unauthorized_explains_key_replacement_without_echoing_the_response() {
     let mut config = AgentConfig::default_empty();
     config.skills.enabled = false;
     config.llm_request_settings.provider = Provider::Zai;
-    config.llm_request_settings.zai.model = "fixture-model".into();
-    config.llm_request_settings.zai.api_key = "abc1".into();
+    config
+        .llm_request_settings
+        .zai
+        .body
+        .insert("model".into(), "fixture-model".into());
+    config
+        .llm_request_settings
+        .zai
+        .header
+        .insert("Authorization".into(), "Bearer abc1".into());
     let mut agent = Agent::new(config);
     agent.base_url = url;
     let error = agent.run("test").unwrap_err().to_string();
@@ -1039,10 +1065,27 @@ fn fireworks_stream_uses_its_own_credentials_and_resumes_after_tools() {
     config.agent_settings.build_in_tools = vec!["bash".into()];
     let settings = &mut config.llm_request_settings;
     settings.provider = Provider::Fireworks;
-    settings.fireworks.api_key = "fw_fixture".into();
-    settings.fireworks.model = "accounts/fireworks/models/kimi-k3p2-flash".into();
+    settings
+        .fireworks
+        .header
+        .insert("Authorization".into(), "Bearer fw_fixture".into());
+    settings.fireworks.body.insert(
+        "model".into(),
+        "accounts/fireworks/models/kimi-k3p2-flash".into(),
+    );
     settings.fireworks.retries = 1;
-    settings.zai.api_key = "zai-secret".into();
+    settings
+        .fireworks
+        .body
+        .insert("temperature".into(), json!(0.25));
+    settings
+        .fireworks
+        .header
+        .insert("X-Tenant".into(), "custom-fireworks".into());
+    settings
+        .zai
+        .header
+        .insert("Authorization".into(), "Bearer zai-secret".into());
     settings
         .openrouter
         .header
@@ -1060,12 +1103,14 @@ fn fireworks_stream_uses_its_own_credentials_and_resumes_after_tools() {
             let (mut stream, headers, body) = crate::agent::test_http::receive(&listener);
             assert!(headers.starts_with("post /inference/v1/chat/completions "));
             assert!(headers.contains("authorization: bearer fw_fixture\r\n"));
+            assert!(headers.contains("x-tenant: custom-fireworks"));
             assert!(
                 !headers.contains("secret")
                     && !body.contains("secret")
                     && !body.contains("fw_fixture")
             );
             let request: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(request["temperature"], 0.25);
             assert_eq!(
                 request["model"],
                 "accounts/fireworks/models/kimi-k3p2-flash"
@@ -1114,30 +1159,53 @@ fn fireworks_stream_uses_its_own_credentials_and_resumes_after_tools() {
 }
 
 #[test]
-fn litellm_usage_setting_controls_the_wire_request() {
-    for setting in [json!(true), json!(false), Value::Null] {
-        let expected = setting.as_bool().map(|flag| json!({"include_usage": flag}));
-        let (url, worker) = server(1, move |_, stream, request| {
-            assert_eq!(request["stream"], true);
-            assert_eq!(request.get("stream_options"), expected.as_ref());
-            assert!(!request.as_object().unwrap().contains_key("include_usage"));
-            stream.write_all(SSE_HEADERS).unwrap();
-            stream.write_all(delta("ok").as_bytes()).unwrap();
-            stream.write_all(done().as_bytes()).unwrap();
-        });
-        let mut root: Value =
-            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
-        let settings = &mut root["llm_request_settings"];
-        settings["provider"] = json!("litellm");
-        settings["litellm"] = json!({
-            "base_url": url, "model":"fixture", "api_key":"sk-fixture", "retries":1,
-            "include_usage": setting
-        });
-        let mut config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
-        config.skills.enabled = false;
-        let mut agent = Agent::new(config);
-        assert_eq!(agent.run("test").unwrap(), "ok\n");
-        worker.join().unwrap();
+fn nested_usage_setting_controls_litellm_and_custom_requests() {
+    for provider in ["litellm", "custom"] {
+        for (options, expected) in [
+            (
+                json!({"include_usage":true}),
+                Some(json!({"include_usage":true})),
+            ),
+            (
+                json!({"include_usage":false}),
+                Some(json!({"include_usage":false})),
+            ),
+            (json!({"include_usage":null}), None),
+            (
+                json!({"include_usage":null, "extra":42}),
+                Some(json!({"extra":42})),
+            ),
+        ] {
+            let (url, worker) = server(1, move |_, stream, request| {
+                assert_eq!(request["stream"], true);
+                assert_eq!(
+                    request.get("stream_options"),
+                    expected.as_ref(),
+                    "{provider}"
+                );
+                assert!(request.get("include_usage").is_none());
+                stream.write_all(SSE_HEADERS).unwrap();
+                stream.write_all(delta("ok").as_bytes()).unwrap();
+                stream.write_all(done().as_bytes()).unwrap();
+            });
+            let mut root: Value =
+                serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+            let settings = &mut root["llm_request_settings"];
+            settings["provider"] = json!(provider);
+            let section = &mut settings[provider];
+            section["base_url"] = url.into();
+            section["retries"] = 1.into();
+            section["body"]["stream_options"] = options;
+            section["body"]["model"] = "fixture".into();
+            if provider == "litellm" {
+                section["header"]["Authorization"] = "Bearer sk-fixture".into();
+            }
+            let mut config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
+            config.skills.enabled = false;
+            let mut agent = Agent::new(config);
+            assert_eq!(agent.run("test").unwrap(), "ok\n");
+            worker.join().unwrap();
+        }
     }
 }
 
@@ -1161,13 +1229,11 @@ fn fireworks_and_litellm_reject_redirects_and_hide_invalid_keys() {
         let mut config = AgentConfig::default_empty();
         config.skills.enabled = false;
         config.llm_request_settings.provider = provider;
-        let settings = if provider == Provider::LiteLlm {
-            &mut config.llm_request_settings.litellm
-        } else {
-            &mut config.llm_request_settings.fireworks
-        };
-        settings.model = "fixture-model".into();
-        settings.api_key = "fw_secret".into();
+        let settings = config.llm_request_settings.get_mut(provider);
+        settings.body.insert("model".into(), "fixture-model".into());
+        settings
+            .header
+            .insert("Authorization".into(), "Bearer fw_secret".into());
         let mut agent = Agent::new(config);
         agent.base_url = url;
         let error = agent.run("test").unwrap_err().to_string();

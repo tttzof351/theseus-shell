@@ -520,7 +520,10 @@ fn pasting_zai_key_preserves_the_active_conversation() -> io::Result<()> {
     ui.wait(|s| s.contents().contains("Config cancelled"))?;
     let config: Value =
         serde_json::from_slice(&fs::read(ui.app.home.join(".theseus/config.jsonc"))?)?;
-    assert_eq!(config["llm_request_settings"]["zai"]["api_key"], key);
+    assert_eq!(
+        config["llm_request_settings"]["zai"]["header"]["Authorization"],
+        format!("Bearer {key}")
+    );
     assert!(!String::from_utf8_lossy(&ui.app.transcript()).contains("abcdef01"));
     assert!(
         !log_events(&ui.app.home)?
@@ -580,8 +583,11 @@ fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()
     ui.app.write("\x03")?;
     ui.wait(|s| s.contents().contains("Config cancelled"))?;
     let mut saved = read()?;
-    assert_eq!(saved["fireworks"]["model"], "");
-    assert_eq!(saved["fireworks"]["api_key"], "fw_fixture_hidden");
+    assert_eq!(saved["fireworks"]["body"]["model"], "");
+    assert_eq!(
+        saved["fireworks"]["header"]["Authorization"],
+        "Bearer fw_fixture_hidden"
+    );
     assert_eq!(saved["provider"], "custom");
     ui.app.write(open)?;
     ui.wait(|s| s.contents().contains("Use saved API key"))?;
@@ -614,7 +620,7 @@ fn fireworks_key_and_model_selection_preserve_other_providers() -> io::Result<()
     ui.wait(|s| s.contents().contains("test/model (saved)"))?;
     ui.app.write("\r\r")?;
     ui.wait(|s| s.contents().contains("Custom activated · test/model"))?;
-    saved["fireworks"]["model"] = "accounts/fireworks/models/glm-5p3-flash".into();
+    saved["fireworks"]["body"]["model"] = "accounts/fireworks/models/glm-5p3-flash".into();
     let mut restored = read()?;
     assert_eq!(
         restored
@@ -676,12 +682,17 @@ fn custom_setup_is_atomic_and_allows_local_models_without_a_key() -> io::Result<
     assert_eq!(settings["custom"]["image_input"], true);
     assert_eq!(settings["custom"]["header"], json!({}));
     assert_eq!(
+        settings["custom"]["body"]["stream_options"],
+        json!({"include_usage": null})
+    );
+    assert_eq!(
         settings["openrouter"],
         serde_json::from_slice::<Value>(&original)?["llm_request_settings"]["openrouter"]
     );
     ui.app.write("/ask local question\r")?;
     let request = ui.server.request()?;
     assert_eq!(request["model"], "local/model");
+    assert!(request.get("stream_options").is_none());
     assert!(request.get("image_input").is_none());
     assert!(request["tools"].to_string().contains("local image"));
     assert!(request.get("include_reasoning").is_none());

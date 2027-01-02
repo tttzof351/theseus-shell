@@ -42,6 +42,7 @@ const PROVIDERS: &[&str] = &[
     "fireworks",
     "litellm",
 ];
+const TEMPLATE_PROVIDERS: &[&str] = &["chatgpt", "zai", "fireworks", "litellm"];
 const PLAN: &[&str] = &["chatgpt_account", "chatgpt_model"];
 
 pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
@@ -51,7 +52,8 @@ pub(super) fn normalize(text: &str) -> io::Result<Cow<'_, str>> {
 
 struct SectionUpdates {
     add_custom: bool,
-    add_litellm_usage: bool,
+    migrate_stream_usage: bool,
+    migrate_templates: bool,
     migrate_image_input: bool,
     legacy_limit: Option<usize>,
     add_show_route: bool,
@@ -71,7 +73,8 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     let (providers, updates) = normalize_providers(text)?;
     let upgraded_providers = matches!(providers, Cow::Owned(_));
     if !updates.add_custom
-        && !updates.add_litellm_usage
+        && !updates.migrate_stream_usage
+        && !updates.migrate_templates
         && !updates.migrate_image_input
         && updates.legacy_limit.is_none()
         && !updates.workspace
@@ -95,15 +98,11 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
     if updates.add_custom {
         migrate_custom(&object)?;
     }
-    if updates.add_litellm_usage {
-        object
-            .object_value("llm_request_settings")
-            .and_then(|settings| settings.object_value("litellm"))
-            .ok_or_else(|| invalid("Expected llm_request_settings.litellm object"))?
-            .append(
-                "include_usage",
-                models::DEFAULT_LITELLM_INCLUDE_USAGE.into(),
-            );
+    if updates.migrate_stream_usage || updates.add_custom || updates.migrate_templates {
+        migrate_stream_usage(&object)?;
+    }
+    if updates.migrate_templates {
+        migrate_templates(&object)?;
     }
     if updates.migrate_image_input {
         migrate_image_input(&object)?;
@@ -244,7 +243,218 @@ fn normalize_sections(text: &str) -> io::Result<(Cow<'_, str>, bool)> {
                 super::config_input(serde_json::Value::Null),
             );
     }
-    Ok((Cow::Owned(root.to_string()), upgraded_providers))
+    let mut migrated = root.to_string();
+    if updates.migrate_templates || updates.migrate_stream_usage {
+        remove_legacy_fields(&mut migrated)?;
+    }
+    Ok((Cow::Owned(migrated), upgraded_providers))
+}
+
+// CST property removal also deletes adjacent comments. Once the new fields
+// exist, remove only the old scalar tokens and their commas, keeping JSONC notes.
+fn remove_legacy_fields(text: &mut String) -> io::Result<()> {
+    let parsed = parse_to_ast(
+        text,
+        &CollectOptions {
+            tokens: true,
+            ..Default::default()
+        },
+        &jsonc_parse_options(),
+    )
+    .map_err(|e| invalid(e.to_string()))?;
+    let settings = parsed
+        .value
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|root| root.get_object("llm_request_settings"))
+        .ok_or_else(|| invalid("Expected llm_request_settings"))?;
+    let tokens = parsed.tokens.as_ref().expect("token collection enabled");
+    let mut edits = Vec::new();
+    for &name in TEMPLATE_PROVIDERS {
+        let Some(section) = settings.get_object(name) else {
+            continue;
+        };
+        // Remove a preceding comma for a final run of moved properties.
+        // Otherwise remove each following comma so strict JSON stays valid.
+        let mut final_run = true;
+        for prop in section.properties.iter().rev() {
+            match prop.name.as_str() {
+                "api_key" | "model" => {}
+                "include_usage" if name == "litellm" => {}
+                _ => {
+                    final_run = false;
+                    continue;
+                }
+            }
+            let start = tokens.partition_point(|t| t.start() < prop.start());
+            let mut end = tokens.partition_point(|t| t.start() < prop.end());
+            if final_run && start > 0 && matches!(tokens[start - 1].token, Token::Comma) {
+                edits.push(tokens[start - 1].start()..tokens[start - 1].end());
+            } else if tokens
+                .get(end)
+                .is_some_and(|t| matches!(t.token, Token::Comma))
+            {
+                end += 1;
+            }
+            // Token collection skips comments. If any occur between tokens,
+            // delete the tokens individually to leave those comments in place.
+            let field = &tokens[start..end];
+            if field
+                .windows(2)
+                .any(|w| text[w[0].end()..w[1].start()].contains('/'))
+            {
+                edits.extend(field.iter().map(|t| t.start()..t.end()));
+                continue;
+            }
+            let mut range = prop.start()..tokens[end - 1].end();
+            let line = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+            let tail = text[range.end..].find('\n').map(|n| range.end + n + 1);
+            if let Some(tail) = tail
+                && text[line..range.start].trim().is_empty()
+                && text[range.end..tail].trim().is_empty()
+            {
+                range = line..tail;
+            }
+            edits.push(range);
+        }
+    }
+    edits.sort_by_key(|range| range.start);
+    for range in edits.into_iter().rev() {
+        text.replace_range(range, "");
+    }
+    Ok(())
+}
+
+fn migrate_templates(object: &jsonc_parser::cst::CstObject) -> io::Result<()> {
+    let settings = object
+        .object_value("llm_request_settings")
+        .ok_or_else(|| invalid("Expected llm_request_settings"))?;
+    let defaults = AgentConfig::default_empty().llm_request_settings;
+    for (name, template) in [
+        ("chatgpt", defaults.chatgpt),
+        ("zai", defaults.zai),
+        ("fireworks", defaults.fireworks),
+        ("litellm", defaults.litellm),
+    ] {
+        let Some(section) = settings.object_value(name) else {
+            continue;
+        };
+        let legacy_key = section.get("api_key");
+        let legacy_model = section.get("model");
+        let missing_header = section.get("header").is_none();
+        let missing_body = section
+            .object_value("body")
+            .is_none_or(|b| b.get("model").is_none() || b.get("stream").is_none());
+        if !missing_header && !missing_body && legacy_key.is_none() && legacy_model.is_none() {
+            continue;
+        }
+        let body = section
+            .object_value_or_create("body")
+            .ok_or_else(|| invalid(format!("{name}.body must be an object")))?;
+        let header = section
+            .object_value_or_create("header")
+            .ok_or_else(|| invalid(format!("{name}.header must be an object")))?;
+        if let Some(old) = legacy_model {
+            if body.get("model").is_some() {
+                return Err(invalid(format!(
+                    "Conflicting {name}.model and {name}.body.model"
+                )));
+            }
+            let value = old
+                .value()
+                .and_then(|v| v.as_string_lit()?.decoded_value().ok())
+                .ok_or_else(|| invalid(format!("{name}.model must be a string")))?;
+            body.append("model", value.into());
+        }
+        if let Some(old) = legacy_key {
+            if name == "chatgpt"
+                || header.properties().iter().any(|p| {
+                    p.name().is_some_and(|n| {
+                        n.decoded_value()
+                            .is_ok_and(|key| key.eq_ignore_ascii_case("Authorization"))
+                    })
+                })
+            {
+                return Err(invalid(format!("Unexpected or conflicting {name}.api_key")));
+            }
+            let key = old
+                .value()
+                .and_then(|v| v.as_string_lit()?.decoded_value().ok())
+                .ok_or_else(|| invalid(format!("{name}.api_key must be a string")))?;
+            let auth = if key.is_empty() {
+                String::new()
+            } else {
+                format!("Bearer {key}")
+            };
+            header.append("Authorization", auth.into());
+        }
+        for (key, value) in template.body {
+            if body.get(&key).is_none() {
+                body.append(&key, super::config_input(value));
+            }
+        }
+        if missing_header {
+            header.append("Content-Type", "application/json".into());
+        }
+        if name != "chatgpt" && section.get("base_url").is_none() {
+            section.append("base_url", template.base_url.into());
+        }
+        if section.get("request_timeout_seconds").is_none() {
+            section.append(
+                "request_timeout_seconds",
+                super::config_input(serde_json::json!(template.request_timeout_seconds)),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn migrate_stream_usage(object: &jsonc_parser::cst::CstObject) -> io::Result<()> {
+    let settings = object
+        .object_value("llm_request_settings")
+        .ok_or_else(|| invalid("Expected llm_request_settings"))?;
+    if let Some(section) = settings.object_value("litellm") {
+        let options = section
+            .object_value_or_create("body")
+            .and_then(|body| body.object_value_or_create("stream_options"))
+            .ok_or_else(|| {
+                invalid("llm_request_settings.litellm.body.stream_options must be an object")
+            })?;
+        let legacy = section.get("include_usage");
+        if options.get("include_usage").is_none() {
+            let value = match legacy.as_ref().and_then(|p| p.value()) {
+                None => models::DEFAULT_LITELLM_INCLUDE_USAGE.into(),
+                Some(v) if v.as_null_keyword().is_some() => jsonc_parser::cst::CstInputValue::Null,
+                Some(v) => v
+                    .as_boolean_lit()
+                    .ok_or_else(|| {
+                        invalid(
+                            "llm_request_settings.litellm.include_usage must be a boolean or null",
+                        )
+                    })?
+                    .value()
+                    .into(),
+            };
+            options.append("include_usage", value);
+        }
+    }
+    // Only add a placeholder to streaming Custom bodies. Existing provider-specific
+    // options and non-streaming requests remain untouched.
+    if let Some(body) = settings
+        .object_value("custom")
+        .and_then(|s| s.object_value("body"))
+        && body
+            .get("stream")
+            .and_then(|p| p.value()?.as_boolean_lit())
+            .is_some_and(|b| b.value())
+        && body.get("stream_options").is_none()
+    {
+        body.append(
+            "stream_options",
+            super::config_input(serde_json::json!({"include_usage": null})),
+        );
+    }
+    Ok(())
 }
 
 // Run after moving legacy custom endpoints so the flag follows the selected model.
@@ -481,6 +691,17 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
         unique_keys(limits, "agent_settings.image_input")?;
     }
     let updates = SectionUpdates {
+        migrate_templates: settings.get("openrouter").is_none()
+            || TEMPLATE_PROVIDERS.iter().any(|key| {
+                settings.get_object(key).is_some_and(|section| {
+                    section.get("model").is_some()
+                        || section.get("api_key").is_some()
+                        || section.get("header").is_none()
+                        || section.get_object("body").is_none_or(|body| {
+                            body.get("model").is_none() || body.get("stream").is_none()
+                        })
+                })
+            }),
         migrate_image_input: settings.get("openrouter").is_none()
             || image_input.is_some_and(|s| s.get("enable").is_some())
             || PROVIDERS.iter().any(|key| {
@@ -489,9 +710,19 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
                     .is_some_and(|s| s.get("image_input").is_none())
             }),
         add_custom: settings.get("custom").is_none(),
-        add_litellm_usage: settings
-            .get_object("litellm")
-            .is_some_and(|section| section.get("include_usage").is_none()),
+        migrate_stream_usage: settings.get_object("litellm").is_some_and(|section| {
+            section.get("include_usage").is_some()
+                || section
+                    .get_object("body")
+                    .and_then(|body| body.get_object("stream_options"))
+                    .is_none_or(|opts| opts.get("include_usage").is_none())
+        }) || settings
+            .get_object("custom")
+            .and_then(|s| s.get_object("body"))
+            .is_some_and(|body| {
+                body.get_boolean("stream").is_some_and(|b| b.value)
+                    && body.get("stream_options").is_none()
+            }),
         workspace: old_paths
             || workspace.is_none_or(|s| s.get("env").is_none())
             || prompt.is_none_or(|p| p.get("show_workspace").is_none()),
@@ -515,9 +746,14 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
     if let Some(web) = root.get_object("web_search") {
         unique_keys(web, "web_search")?;
     }
-    for key in ["zai", "fireworks", "litellm", "custom"] {
+    for &key in PROVIDERS {
         if let Some(section) = settings.get_object(key) {
             unique_keys(section, &format!("llm_request_settings.{key}"))?;
+            for field in ["header", "body"] {
+                if let Some(obj) = section.get_object(field) {
+                    unique_keys(obj, &format!("llm_request_settings.{key}.{field}"))?;
+                }
+            }
         }
     }
     if settings.get("openrouter").is_some() || settings.get("chatgpt").is_some() {
@@ -531,10 +767,9 @@ fn normalize_providers(text: &str) -> io::Result<(Cow<'_, str>, SectionUpdates)>
             ));
         }
         for key in ["openrouter", "chatgpt"] {
-            let section = settings
+            settings
                 .get_object(key)
                 .ok_or_else(|| invalid(format!("llm_request_settings.{key} must be an object")))?;
-            unique_keys(section, key)?;
         }
         return Ok((Cow::Borrowed(text), updates));
     }
@@ -741,56 +976,217 @@ mod tests {
     }
 
     #[test]
-    fn litellm_usage_migrates_once_and_preserves_explicit_values() {
+    fn moving_last_provider_fields_keeps_strict_json_valid() {
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        root["llm_request_settings"]["litellm"] = serde_json::json!({
+            "base_url":"https://gateway.test", "body":{"stream":true},
+            "header":{}, "request_timeout_seconds":180, "image_input":false
+        });
+        let original = root.to_string().replace(
+            r#""request_timeout_seconds":180}"#,
+            r#""request_timeout_seconds":180,"api_key":"test","model":"model"}"#,
+        );
+        let migrated: Value = serde_json::from_str(&normalize(&original).unwrap()).unwrap();
+        assert_eq!(
+            migrated["llm_request_settings"]["litellm"]["body"]["model"],
+            "model"
+        );
+    }
+
+    #[test]
+    fn migrating_request_fields_keeps_inline_comments() {
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        root["llm_request_settings"]["zai"] =
+            serde_json::json!({"model":"old-model", "api_key":"old-key"});
+        let original = root
+            .to_string()
+            .replace(
+                r#""api_key":"old-key","#,
+                "\"api_key\": \"old-key\", // key note\n",
+            )
+            .replace(
+                r#""model":"old-model""#,
+                r#"/* before */ "model": /* inside */ "old-model" /* after */"#,
+            );
+        let file = File::new(&original);
+        let settings = load(&file.0).unwrap().llm_request_settings.zai;
+        assert_eq!(settings.api_key(), "old-key");
+        assert_eq!(settings.model(), Some("old-model"));
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        for note in ["// key note", "/* before */", "/* inside */", "/* after */"] {
+            assert_eq!(migrated.matches(note).count(), 1, "{note}");
+        }
+        assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn request_templates_migrate_active_and_inactive_providers_once() {
         let mut root: Value =
             serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
         let settings = &mut root["llm_request_settings"];
-        for name in ["zai", "fireworks", "custom", "openrouter", "chatgpt"] {
-            assert!(settings[name].get("include_usage").is_none());
+        settings["provider"] = "litellm".into();
+        let id = uuid::Uuid::new_v4();
+        for name in ["chatgpt", "zai", "fireworks", "litellm"] {
+            let section = settings[name].as_object_mut().unwrap();
+            for key in ["body", "header", "request_timeout_seconds"] {
+                section.remove(key);
+            }
+            section.insert("model".into(), format!("{name}-model").into());
+            if name != "chatgpt" {
+                section.insert("api_key".into(), format!("{name}-key").into());
+            }
         }
-        let section = &mut settings["litellm"];
-        assert_eq!(
-            section.as_object_mut().unwrap().remove("include_usage"),
-            Some(true.into())
+        settings["chatgpt"]["account"] = id.to_string().into();
+        settings["litellm"]["base_url"] = "https://gateway.test/v1".into();
+        settings["litellm"]["body"] = serde_json::json!({"stream_options":{"include_usage":false,"extra":7},"temperature":0.4});
+        settings["litellm"]["header"] = serde_json::json!({"X-Tenant":"private"});
+        settings["zai"]["image_input"] = true.into();
+        settings["fireworks"]["retries"] = 8.into();
+        let file = File::new(
+            &root
+                .to_string()
+                .replace(r#""temperature":"#, r#"/* keep */ "temperature":"#),
         );
-        section["base_url"] = "https://gateway.test/v1".into();
-        section["api_key"] = "sk-fixture".into();
-        let original = root
-            .to_string()
-            .replace(r#""litellm":{"#, r#""litellm":{/* preserve */"#);
-        let file = File::new(&original);
         let config = load(&file.0).unwrap();
-        assert_eq!(config.llm_request_settings.provider, Provider::OpenRouter);
-        let text = fs::read_to_string(&file.0).unwrap();
-        assert!(text.contains("/* preserve */"));
-        assert!(matches!(normalize(&text).unwrap(), Cow::Borrowed(_)));
-        let migrated: Value =
-            jsonc_parser::parse_to_serde_value(&text, &jsonc_parse_options()).unwrap();
-        root["llm_request_settings"]["litellm"]["include_usage"] = true.into();
-        assert_eq!(migrated, root);
-        for value in [
-            Value::Bool(false),
-            Value::Null,
-            Value::String("true".into()),
+        let migrated = fs::read_to_string(&file.0).unwrap();
+        assert!(migrated.contains("/* keep */"));
+        assert!(matches!(normalize(&migrated).unwrap(), Cow::Borrowed(_)));
+        assert_eq!(load(&file.0).unwrap(), config);
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), migrated);
+        assert!(!migrated.contains("\"api_key\""));
+        let s = config.llm_request_settings;
+        for (name, request) in [
+            ("litellm", &s.litellm),
+            ("zai", &s.zai),
+            ("fireworks", &s.fireworks),
         ] {
-            root["llm_request_settings"]["litellm"]["include_usage"] = value.clone();
+            assert_eq!(
+                request.header["Authorization"],
+                format!("Bearer {name}-key")
+            );
+            assert_eq!(request.body["model"], format!("{name}-model"));
+            assert_eq!(request.body["stream"], true);
+        }
+        assert_eq!(s.chatgpt.account, Some(id));
+        assert_eq!(s.chatgpt.model(), Some("chatgpt-model"));
+        assert_eq!(s.chatgpt.body["store"], false);
+        assert!(!s.chatgpt.header.contains_key("Authorization"));
+        assert_eq!(s.litellm.header["X-Tenant"], "private");
+        assert_eq!(s.litellm.body["temperature"], 0.4);
+        assert_eq!(s.litellm.body["stream_options"]["extra"], 7);
+        assert_eq!(s.litellm.body["stream_options"]["include_usage"], false);
+        assert!(s.zai.image_input);
+        assert_eq!(s.zai.body["thinking"]["clear_thinking"], false);
+        assert_eq!(s.fireworks.retries, 8);
+    }
+
+    #[test]
+    fn ambiguous_templates_and_unsafe_oauth_overrides_never_rewrite_config() {
+        for (provider, path, value) in [
+            ("zai", "model", "other".into()),
+            ("litellm", "api_key", "secret".into()),
+            ("fireworks", "header/authorization", "Bearer secret".into()),
+            ("chatgpt", "header/aUThorization", "Bearer secret".into()),
+            ("chatgpt", "header/host", "other.test".into()),
+            ("chatgpt", "body/stream", false.into()),
+            ("chatgpt", "body/store", true.into()),
+            ("chatgpt", "body/include", serde_json::json!([])),
+        ] {
+            let mut root: Value =
+                serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+            let mut section = &mut root["llm_request_settings"][provider];
+            for key in path.split('/') {
+                section = &mut section[key];
+            }
+            *section = value;
             let original = root.to_string();
             let file = File::new(&original);
-            let result = load(&file.0);
-            if value.is_string() {
-                assert!(
-                    result
-                        .unwrap_err()
-                        .to_string()
-                        .contains("litellm.include_usage")
-                );
-            } else {
-                let saved: Value = serde_json::from_str(&result.unwrap().to_jsonc()).unwrap();
-                assert_eq!(
-                    saved["llm_request_settings"]["litellm"].get("include_usage"),
-                    Some(&value)
-                );
+            let error = load(&file.0).unwrap_err();
+            assert!(!error.to_string().contains("secret"));
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn stream_usage_migrates_once_and_preserves_explicit_values() {
+        let defaults = AgentConfig::default_empty().to_jsonc();
+        for legacy in [
+            None,
+            Some(Value::Bool(false)),
+            Some(Value::Bool(true)),
+            Some(Value::Null),
+        ] {
+            let mut root: Value = serde_json::from_str(&defaults).unwrap();
+            let settings = &mut root["llm_request_settings"];
+            let litellm = settings["litellm"].as_object_mut().unwrap();
+            litellm.remove("body");
+            if let Some(value) = &legacy {
+                litellm.insert("include_usage".into(), value.clone());
             }
+            settings["custom"]["body"]
+                .as_object_mut()
+                .unwrap()
+                .remove("stream_options");
+            let original = root
+                .to_string()
+                .replace(r#""litellm":{"#, r#""litellm":{/* preserve */"#);
+            let file = File::new(&original);
+            let config = load(&file.0).unwrap();
+            let text = fs::read_to_string(&file.0).unwrap();
+            assert!(text.contains("/* preserve */"));
+            assert!(matches!(normalize(&text).unwrap(), Cow::Borrowed(_)));
+            let migrated: Value =
+                jsonc_parser::parse_to_serde_value(&text, &jsonc_parse_options()).unwrap();
+            let mut expected: Value = serde_json::from_str(&defaults).unwrap();
+            expected["llm_request_settings"]["litellm"]["body"]["stream_options"]["include_usage"] =
+                legacy.unwrap_or(true.into());
+            assert_eq!(migrated, expected);
+            assert_eq!(
+                serde_json::from_str::<Value>(&config.to_jsonc()).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn nested_usage_wins_and_invalid_litellm_values_do_not_rewrite_config() {
+        let mut root: Value =
+            serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
+        let settings = &mut root["llm_request_settings"];
+        settings["litellm"]["include_usage"] = true.into();
+        settings["litellm"]["body"]["stream_options"] =
+            serde_json::json!({"include_usage":null, "extra":42});
+        settings["custom"]["body"]["stream_options"] =
+            serde_json::json!({"include_usage":false, "extra":17});
+        let file = File::new(&root.to_string());
+        load(&file.0).unwrap();
+        root["llm_request_settings"]["litellm"]
+            .as_object_mut()
+            .unwrap()
+            .remove("include_usage");
+        assert_eq!(
+            serde_json::from_str::<Value>(&fs::read_to_string(&file.0).unwrap()).unwrap(),
+            root
+        );
+        for path in [
+            "/include_usage",
+            "/body",
+            "/body/stream_options",
+            "/body/stream_options/include_usage",
+        ] {
+            let mut old = root.clone();
+            let section = &mut old["llm_request_settings"]["litellm"];
+            if path == "/include_usage" {
+                section.as_object_mut().unwrap().remove("body");
+                section["include_usage"] = "true".into();
+            } else {
+                *section.pointer_mut(path).unwrap() = "true".into();
+            }
+            let original = old.to_string();
+            let file = File::new(&original);
+            assert!(load(&file.0).is_err(), "{path}");
             assert_eq!(fs::read_to_string(&file.0).unwrap(), original);
         }
     }
@@ -810,8 +1206,8 @@ mod tests {
             );
         }
         settings["provider"] = "zai".into();
-        settings["zai"]["model"] = "example".into();
-        settings["zai"]["api_key"] = "fixture".into();
+        settings["zai"]["body"]["model"] = "example".into();
+        settings["zai"]["header"]["Authorization"] = "Bearer fixture".into();
         root["agent_settings"]["image_input"] = serde_json::json!({
             "enable":true, "max_width":320, "max_height":240
         });
@@ -1306,7 +1702,7 @@ mod tests {
         assert_eq!(router.request_timeout_seconds, 123);
         assert_eq!(settings.chatgpt.retries, 7);
         assert_eq!(settings.chatgpt.connect_timeout_seconds, 9);
-        assert_eq!(settings.chatgpt.stream_idle_timeout_seconds, 60);
+        assert_eq!(settings.chatgpt.stream_idle_timeout_seconds, Some(60));
         let migrated = fs::read_to_string(&file.0).unwrap();
         for comment in [
             "// global comment",
@@ -1356,16 +1752,17 @@ mod tests {
         let settings = &mut config.llm_request_settings;
         assert_eq!(settings.provider, Provider::ChatGpt);
         assert_eq!(settings.chatgpt.account, Some(id));
-        assert_eq!(settings.chatgpt.model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(settings.chatgpt.model(), Some("gpt-6-luna"));
         assert_eq!(settings.custom.stream_idle_timeout_seconds, Some(77));
-        assert_eq!(settings.chatgpt.stream_idle_timeout_seconds, 77);
+        assert_eq!(settings.chatgpt.stream_idle_timeout_seconds, Some(77));
         settings.chatgpt.retries = 2;
         settings.chatgpt.connect_timeout_seconds = 3;
-        settings.chatgpt.stream_idle_timeout_seconds = 4;
+        settings.chatgpt.stream_idle_timeout_seconds = Some(4);
         let plan = Agent::new(config.clone());
         assert_eq!(plan.base_url, models::CHATGPT_RESPONSES_URL);
-        assert!(plan.header.is_empty());
-        assert_eq!(plan.body.len(), 2);
+        assert!(!plan.header.contains_key("Authorization"));
+        assert_eq!(plan.body["store"], false);
+        assert_eq!(plan.body["include"][0], "reasoning.encrypted_content");
         assert_eq!(plan.body["stream"], true);
         assert_eq!(plan.llm_request_retries, 2);
         assert_eq!(plan.llm_connect_timeout, Duration::from_secs(3));
@@ -1505,6 +1902,8 @@ mod tests {
                 migrated.openrouter,
                 defaults.llm_request_settings.openrouter
             );
+            root["llm_request_settings"]["openrouter"]["body"]["stream_options"] =
+                serde_json::json!({"include_usage":null});
             assert_eq!(
                 serde_json::to_value(migrated.custom).unwrap(),
                 root["llm_request_settings"]["openrouter"]
@@ -1630,7 +2029,7 @@ mod tests {
     }
 
     #[test]
-    fn new_files_start_with_both_endpoints_and_need_no_migration() {
+    fn new_files_start_with_all_templates_and_need_no_migration() {
         let file = File::new("");
         fs::remove_file(&file.0).unwrap();
         assert!(AgentConfig::load_or_create_at(&file.0).unwrap().created);
@@ -1644,8 +2043,13 @@ mod tests {
             models::CHATGPT_RESPONSES_URL
         );
         assert!(settings.get("base_url").is_none());
-        assert!(settings["chatgpt"].get("header").is_none());
-        assert!(settings["chatgpt"].get("body").is_none());
+        for name in PROVIDERS {
+            let section = &settings[*name];
+            assert!(section["header"].is_object(), "{name}");
+            assert_eq!(section["body"]["model"], "", "{name}");
+            assert_eq!(section["body"]["stream"], true, "{name}");
+            assert!(section.get("api_key").is_none() && section.get("model").is_none());
+        }
         assert_eq!(load(&file.0).unwrap(), AgentConfig::default_empty());
         assert!(!file.backup().exists());
     }

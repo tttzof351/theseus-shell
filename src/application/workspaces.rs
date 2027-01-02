@@ -2,7 +2,7 @@
 //! another agent or PTY, even when the old agent is still running.
 use super::{
     Application, Interaction,
-    config_ui::{active_model, provider_name},
+    config_ui::provider_name,
     dispatch::format_running_jobs,
     editor::UnifiedEditor,
     picker::{PickerItem, PickerOutcome, PickerState},
@@ -73,7 +73,7 @@ impl Application {
                         format!(
                             "{} · {}",
                             provider_name(settings.provider),
-                            active_model(&settings).unwrap_or("no model")
+                            settings.active_model().unwrap_or("no model")
                         )
                     })
                     .unwrap_or_else(|_| "config unavailable".into())

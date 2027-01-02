@@ -901,11 +901,13 @@ Set `skills.enabled` to `false` to disable Skills entirely. See
 ## Streaming responses
 
 New [provider settings](PROVIDERS.md#provider-settings) enable streaming and set
-`stream_idle_timeout_seconds` to 60 for all providers. For OpenRouter and
-[Custom](PROVIDERS.md#custom), edit `body.stream` in the corresponding
-`llm_request_settings` section, then restart Theseus or run `/reset`.
+`stream_idle_timeout_seconds` to 60 for all providers. For Chat Completions
+providers, set `body.stream` to `false` in the corresponding `llm_request_settings`
+section to use JSON responses. Restart Theseus or run `/reset` after editing.
+ChatGPT always streams. LiteLLM omits `stream_options` in JSON mode and Z.ai
+sends `tool_stream` only when streaming with tools.
 
-With `stream` absent or `false`, requests retain the JSON response path. Streaming
+Streaming
 supports one choice (`n` absent or `1`) and passes through explicit `stream_options`.
 An endpoint returning JSON to a streaming request is handled without a second request.
 
@@ -922,7 +924,7 @@ and defaults to 60 seconds. It must be positive. Incoming chunks, including
 keep-alive comments, reset that wait. The same policy applies if the endpoint
 returns JSON to a streaming request. Waiting for output queue capacity does not
 count as provider inactivity. Cancellation remains available.
-For JSON mode (`stream` absent or `false`), `request_timeout_seconds` still limits
+For JSON mode, `request_timeout_seconds` still limits
 the whole HTTP attempt, including output queue waits. Responses remain limited
 to 8 MiB per unfinished SSE event and 32 MiB of accumulated message fields.
 
@@ -935,11 +937,11 @@ Public `Agent::run` and `run_with_context` continue returning the complete Strin
 The last known context-token estimate is listed separately and still guards the
 context limit when the current request has no usage.
 
-For [LiteLLM](PROVIDERS.md#litellm), `llm_request_settings.litellm.include_usage`
-controls whether Theseus requests token usage in the stream. For a
-[Custom](PROVIDERS.md#custom) endpoint that requires the same option, add
-`"stream_options": {"include_usage": true}` to `llm_request_settings.custom.body`
-alongside `"stream": true`. Theseus forwards Custom stream options unchanged.
+[LiteLLM](PROVIDERS.md#litellm) and [Custom](PROVIDERS.md#custom) both use
+`body.stream_options.include_usage` in their `llm_request_settings` sections.
+LiteLLM defaults to `true`. Custom defaults to `null`. A boolean is sent as
+configured. With `null`, Theseus omits `include_usage` and keeps any other
+stream options. If no options remain, it omits `stream_options` entirely.
 
 ## WebSearch
 

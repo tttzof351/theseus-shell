@@ -137,21 +137,24 @@ For the example above, Theseus loads models with `GET /proxy/v1/models` and
 streams responses with `POST /proxy/v1/chat/completions`. Both interactive
 requests and `-p` use the saved model. To switch models, use **Select model**.
 
-Set `llm_request_settings.litellm.include_usage` in `config.jsonc` to match
+Set `llm_request_settings.litellm.body.stream_options.include_usage` in `config.jsonc` to match
 your gateway. Restart Theseus or run `/reset` after editing the file.
 
 | Value | What Theseus sends |
 | --- | --- |
 | `true` (default) | `"stream_options": {"include_usage": true}` requests usage in the final chunk. |
 | `false` | `"stream_options": {"include_usage": false}` asks the gateway to omit usage. |
-| `null` | Omits `stream_options` entirely. Use this if the gateway rejects the option. |
+| `null` | Omits `include_usage`. If no other stream options remain, Theseus omits `stream_options` entirely. |
 
-Theseus adds `true` to existing LiteLLM sections that lack this setting.
+Theseus moves the previous LiteLLM `include_usage` setting into
+`body.stream_options` and defaults to `true` when the setting is missing.
 If the gateway omits usage, `/status` shows unavailable metrics as `n/a`.
 Automatic compaction uses the last known context size when available.
 
 Return to **Model providers → LiteLLM** to update the key or change gateways.
-A new gateway requires a fresh key entry and starts a new conversation.
+Changing the gateway URL resets the request body and headers to LiteLLM
+defaults, requires a fresh key and starts a new conversation. Entering the
+same API root with or without `/chat/completions` keeps your options.
 Updating only the key and confirming the same model preserves the conversation.
 
 ## Custom
@@ -165,8 +168,9 @@ OpenAI-compatible Chat Completions requests.
 3. Enter the model ID, then confirm the image setting to activate the connection.
 
 To use other authentication headers or model options, edit
-`llm_request_settings.custom` in your active `config.jsonc`. For example, this
-gateway accepts an API key in `X-Api-Key` and a temperature in the request body.
+`llm_request_settings.custom` in your active `config.jsonc`. This example
+sends the API key in `X-Api-Key` and requests token usage in the final
+streaming chunk through `body.stream_options`.
 
 ```jsonc
 {
@@ -179,10 +183,18 @@ gateway accepts an API key in `X-Api-Key` and a temperature in the request body.
   "body": {
     "model": "your-model-id",
     "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
     "temperature": 0.2
   }
 }
 ```
+
+Custom defaults to `"include_usage": null` under `body.stream_options`.
+Theseus omits this field from the request until you set it to `true` or
+`false`. Other options are preserved. If no options remain, Theseus omits
+`stream_options` entirely.
 
 Set `llm_request_settings.provider` to `"custom"` if you configure it by hand.
 Restart Theseus or run `/reset` to reload the file. Theseus supplies the
@@ -197,8 +209,19 @@ hand, replace the credentials and private options yourself.
 ## Provider settings
 
 `llm_request_settings.provider` selects `openrouter`, `chatgpt`, `zai`, `fireworks`, `litellm` or `custom`.
-Each provider has its own endpoint, retry count and timeouts. See
-[Streaming responses](CONFIG.md#streaming-responses) for timeout behavior.
+Each provider has its own request template, retry count and timeouts.
+The picker reads and writes the model ID at `body.model` for all six providers.
+Use `header` for inference headers and `body` for model options. Theseus fills in
+`messages` (Chat Completions) or `input` (ChatGPT) and the available `tools`
+on each request. Catalog lookups and sign-in use separate requests.
+
+OpenRouter, Z.ai, Fireworks AI and LiteLLM store the API key as
+`"Authorization": "Bearer YOUR_KEY"` in `header`. Removing a key clears that
+value. When Theseus loads an older config, it moves provider-level `model` and
+`api_key` fields into the template. If a model or key appears in both
+locations, Theseus reports the conflict and leaves the file unchanged.
+
+See [Streaming responses](CONFIG.md#streaming-responses) for timeout behavior.
 
 The following excerpt shows the default layout in
 [`config.jsonc`](CONFIG.md#choose-a-config-file). Keep your existing headers
@@ -215,7 +238,10 @@ and body options when editing it.
       "connect_timeout_seconds": 30,
       "request_timeout_seconds": 180,
       "stream_idle_timeout_seconds": 60,
-      "body": { "model": "", "stream": true },
+      "body": {
+        "model": "", "stream": true, "tool_choice": "auto",
+        "parallel_tool_calls": true, "include_reasoning": true, "max_tokens": 16384
+      },
       "header": { "Authorization": "", "Content-Type": "application/json" }
     },
     "custom": {
@@ -225,44 +251,62 @@ and body options when editing it.
       "connect_timeout_seconds": 30,
       "request_timeout_seconds": 180,
       "stream_idle_timeout_seconds": 60,
-      "body": { "model": "", "stream": true },
+      "body": {
+        "model": "",
+        "stream": true,
+        "stream_options": { "include_usage": null }
+      },
       "header": {}
     },
     "chatgpt": {
       "image_input": false,
       "base_url": "https://api.openai.com/v1/responses",
+      "header": { "Content-Type": "application/json" },
+      "body": {
+        "model": "", "stream": true, "store": false,
+        "include": ["reasoning.encrypted_content"]
+      },
       "retries": 3,
       "connect_timeout_seconds": 30,
+      "request_timeout_seconds": 180,
       "stream_idle_timeout_seconds": 60
     },
     "zai": {
       "image_input": false,
       "base_url": "https://api.z.ai/api/coding/paas/v4/chat/completions",
       "models_url": "https://api.z.ai/api/coding/paas/v4/models",
-      "api_key": "",
-      "model": "",
+      "body": {
+        "model": "", "stream": true, "tool_stream": true,
+        "thinking": { "type": "enabled", "clear_thinking": false }
+      },
+      "header": { "Authorization": "", "Content-Type": "application/json" },
       "retries": 3,
       "connect_timeout_seconds": 30,
+      "request_timeout_seconds": 180,
       "stream_idle_timeout_seconds": 60
     },
     "fireworks": {
       "image_input": false,
       "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
       "models_url": "https://api.fireworks.ai/inference/v1/models",
-      "api_key": "",
-      "model": "",
+      "body": { "model": "", "stream": true },
+      "header": { "Authorization": "", "Content-Type": "application/json" },
       "retries": 3,
       "connect_timeout_seconds": 30,
+      "request_timeout_seconds": 180,
       "stream_idle_timeout_seconds": 60
     },
     "litellm": {
       "image_input": false,
-      "include_usage": true,
+      "body": {
+        "model": "", "stream": true,
+        "stream_options": { "include_usage": true }
+      },
       "base_url": "",
-      "api_key": "",
-      "model": "",
+      "header": { "Authorization": "", "Content-Type": "application/json" },
       "retries": 3,
       "connect_timeout_seconds": 30,
+      "request_timeout_seconds": 180,
       "stream_idle_timeout_seconds": 60
     }
   }
@@ -272,6 +316,10 @@ and body options when editing it.
 The OpenRouter, Z.ai and Fireworks URLs are fixed.
 If no model is set, choose one in `/config` before sending a request.
 
-Selecting a ChatGPT model in `/config` adds `account` and `model` under
-`chatgpt`. Theseus accepts only the exact [Responses API URL](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
-shown above for OAuth requests. ChatGPT always streams with `store: false`.
+Selecting a ChatGPT model in `/config` sets `chatgpt.account` and
+`chatgpt.body.model`. Theseus accepts only the exact [Responses API URL](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+shown above for inference and does not follow redirects. Theseus adds the
+OAuth token at request time. Keep `Authorization`, `Proxy-Authorization`,
+`Host` and `Cookie` out of `chatgpt.header`. For ChatGPT, Theseus requires `stream: true`,
+`store: false` and `reasoning.encrypted_content` in `include` to carry reasoning
+between tool calls.

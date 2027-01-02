@@ -360,10 +360,29 @@ impl Agent {
         if include_tools && !matches!(available, AvailableTools::Normal) {
             tools.push(super::tools::wait_schema());
         }
-        if self.chatgpt.is_some() {
-            return responses::request(self.model_name(), messages, tools);
-        }
         let mut request = self.body.clone();
+        if matches!(available, AvailableTools::WaitOnly) {
+            // A pinned tool may be absent while a foreground job owns the PTY.
+            request.remove("tool_choice");
+        }
+        if self.chatgpt.is_some() {
+            super::config::validate_chatgpt_template(&self.body, &self.header)?;
+            return responses::request(request, messages, tools);
+        }
+        if self.provider == Provider::LiteLlm && request.get("stream") != Some(&Value::Bool(true)) {
+            request.remove("stream_options");
+        }
+        // A null usage preference is local to config.jsonc. Keep any other
+        // stream options, but omit an otherwise empty object on strict gateways.
+        if matches!(self.provider, Provider::LiteLlm | Provider::Custom)
+            && let Some(Value::Object(options)) = request.get_mut("stream_options")
+            && options.get("include_usage").is_some_and(Value::is_null)
+        {
+            options.remove("include_usage");
+            if options.is_empty() {
+                request.remove("stream_options");
+            }
+        }
         let reasoning_content = matches!(
             self.provider,
             Provider::Zai | Provider::Fireworks | Provider::LiteLlm
@@ -387,12 +406,12 @@ impl Agent {
             })
             .collect();
         request.insert("messages".to_string(), Value::Array(messages));
-        if matches!(available, AvailableTools::WaitOnly) {
-            // A pinned tool may be absent while a foreground job owns the PTY.
-            request.remove("tool_choice");
-        }
-        if self.provider == Provider::Zai && include_tools && !tools.is_empty() {
-            request.insert("tool_stream".into(), json!(true));
+        if self.provider == Provider::Zai
+            && (!include_tools
+                || tools.is_empty()
+                || request.get("stream") != Some(&Value::Bool(true)))
+        {
+            request.remove("tool_stream");
         }
         if include_tools
             && (!matches!(self.provider, Provider::Fireworks | Provider::LiteLlm)
@@ -710,18 +729,15 @@ mod tests {
     #[test]
     fn web_tools_are_opt_in_on_all_providers_and_omitted_from_compaction() {
         use crate::agent::config::Provider;
-        for provider in [
-            Provider::OpenRouter,
-            Provider::Custom,
-            Provider::ChatGpt,
-            Provider::Zai,
-            Provider::Fireworks,
-            Provider::LiteLlm,
-        ] {
+        for provider in Provider::ALL {
             for key in ["", "   ", "tvly-fixture-secret"] {
                 let mut config = AgentConfig::default_empty();
                 config.llm_request_settings.provider = provider;
-                config.llm_request_settings.chatgpt.model = Some("test".into());
+                config
+                    .llm_request_settings
+                    .chatgpt
+                    .body
+                    .insert("model".into(), "test".into());
                 config.web_search.tavily_api_key = key.into();
                 config.agent_settings.build_in_tools = vec!["read_file".into()];
                 let agent = Agent::new(config);
@@ -771,9 +787,15 @@ mod tests {
         ] {
             let mut config = AgentConfig::default_empty();
             config.llm_request_settings.provider = provider;
-            config.llm_request_settings.fireworks.api_key = "fpk_test".into();
-            config.llm_request_settings.fireworks.model =
-                "accounts/fireworks/models/not-a-router".into();
+            config
+                .llm_request_settings
+                .fireworks
+                .header
+                .insert("Authorization".into(), "Bearer fpk_test".into());
+            config.llm_request_settings.fireworks.body.insert(
+                "model".into(),
+                "accounts/fireworks/models/not-a-router".into(),
+            );
             let agent = Agent::new(config);
             let error = agent
                 .request_completion(&CancellationEvent::new())
@@ -825,6 +847,25 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(tool_names, ["read_file"]);
+    }
+
+    #[test]
+    fn nonstreaming_templates_drop_inapplicable_stream_flags() {
+        for provider in [Provider::Zai, Provider::LiteLlm] {
+            let mut config = AgentConfig::default_empty();
+            let settings = &mut config.llm_request_settings;
+            settings.provider = provider;
+            let section = settings.get_mut(provider);
+            section.body.insert("stream".into(), false.into());
+            let agent = Agent::new(config);
+            let request = agent
+                .build_completion_request(vec![ChatMessage::user("hello")])
+                .unwrap();
+            assert_eq!(request["stream"], false);
+            assert!(request.get("stream_options").is_none());
+            assert!(request.get("tool_stream").is_none());
+            assert!(agent.llm_request_timeout.as_secs() > 0);
+        }
     }
 
     #[test]

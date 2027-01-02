@@ -163,8 +163,14 @@ fn litellm_discovers_models_streams_and_switches_gateways_atomically() -> io::Re
     let saved = settings()?;
     assert_eq!(saved["provider"], "litellm");
     assert_eq!(saved["litellm"]["base_url"], gateway.base());
-    assert_eq!(saved["litellm"]["api_key"], KEY);
-    assert_eq!(saved["litellm"]["include_usage"], true);
+    assert_eq!(
+        saved["litellm"]["header"]["Authorization"],
+        format!("Bearer {KEY}")
+    );
+    assert_eq!(
+        saved["litellm"]["body"]["stream_options"]["include_usage"],
+        true
+    );
     assert_eq!(saved["openrouter"], initial["openrouter"]);
     ask(&mut ui, &gateway, KEY, "first", "GATEWAY_OK")?;
     ui.app.write("/status\r")?;
@@ -217,7 +223,10 @@ fn litellm_discovers_models_streams_and_switches_gateways_atomically() -> io::Re
     other.models(rotated)?;
     ui.wait(|s| s.contents().contains("Select model (LiteLLM)"))?;
     select_beta(&mut ui)?;
-    assert_eq!(settings()?["litellm"]["api_key"], rotated);
+    assert_eq!(
+        settings()?["litellm"]["header"]["Authorization"],
+        format!("Bearer {rotated}")
+    );
     ask(&mut ui, &other, rotated, "third", "ROTATED_OK")?;
     ui.export_xterm("litellm")?;
     for key in [KEY, rotated] {

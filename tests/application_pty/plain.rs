@@ -108,7 +108,7 @@ fn headless_chatgpt_reads_credentials_from_the_selected_file() -> io::Result<()>
     let settings = &mut config["llm_request_settings"];
     settings["provider"] = "chatgpt".into();
     settings["chatgpt"]["account"] = id.to_string().into();
-    settings["chatgpt"]["model"] = "test-plan".into();
+    settings["chatgpt"]["body"]["model"] = "test-plan".into();
     // An insufficient scope gives a distinctive local error before any HTTP request.
     config["chatgpt_auth"] = serde_json::json!({
         "host": uuid::Uuid::new_v4(), "accounts": [{
@@ -191,14 +191,17 @@ fn plain_config_finishes_key_setup_and_preserves_selection_on_cancel_or_removal(
     let output = run("2\n3\n2\nreplacement-fixture-key\n")?;
     assert!(output.contains("glm-5.3 (current)"));
     let updated = read()?;
-    assert_eq!(updated["zai"]["api_key"], "replacement-fixture-key");
-    assert_eq!(updated["zai"]["model"], "glm-5.3");
+    assert_eq!(
+        updated["zai"]["header"]["Authorization"],
+        "Bearer replacement-fixture-key"
+    );
+    assert_eq!(updated["zai"]["body"]["model"], "glm-5.3");
     assert!(run("1\n\n\n")?.contains("Z.ai activated · glm-5.3"));
     run("2\n3\n3\n1\n")?;
     assert_eq!(read()?, updated);
     run("2\n3\n3\n2\n")?;
     let mut removed = updated;
-    removed["zai"]["api_key"] = "".into();
+    removed["zai"]["header"]["Authorization"] = "".into();
     assert_eq!(read()?, removed);
     assert!(run("1\n")?.contains("Z.ai API key:"));
     assert_eq!(read()?, removed);
@@ -209,23 +212,29 @@ fn plain_config_finishes_key_setup_and_preserves_selection_on_cancel_or_removal(
     let active = read()?;
     assert_eq!(active["zai"], removed["zai"]);
     assert_eq!(active["provider"], "fireworks");
-    assert_eq!(active["fireworks"]["api_key"], "fpk_fixture-key");
+    assert_eq!(
+        active["fireworks"]["header"]["Authorization"],
+        "Bearer fpk_fixture-key"
+    );
     run("2\n4\n2\nfw_fixture-key\nglm-5p3-flash\n2\n")?;
     let changed = read()?;
     assert_eq!(
-        changed["fireworks"]["model"],
+        changed["fireworks"]["body"]["model"],
         "accounts/fireworks/models/glm-5p3-flash"
     );
-    assert_eq!(changed["fireworks"]["api_key"], "fw_fixture-key");
+    assert_eq!(
+        changed["fireworks"]["header"]["Authorization"],
+        "Bearer fw_fixture-key"
+    );
     run("1\naccounts/acme/deployments/custom\n2\n")?;
     assert_eq!(
-        read()?["fireworks"]["model"],
+        read()?["fireworks"]["body"]["model"],
         "accounts/acme/deployments/custom"
     );
     run("2\n4\n3\n2\n")?;
     let disconnected = read()?;
     assert_eq!(disconnected["provider"], "fireworks");
-    assert_eq!(disconnected["fireworks"]["api_key"], "");
+    assert_eq!(disconnected["fireworks"]["header"]["Authorization"], "");
     fs::remove_dir_all(home)?;
     Ok(())
 }

@@ -194,59 +194,80 @@ pub enum Provider {
     Custom,
 }
 
+#[cfg(test)]
+impl Provider {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::OpenRouter,
+        Self::Custom,
+        Self::ChatGpt,
+        Self::Zai,
+        Self::Fireworks,
+        Self::LiteLlm,
+    ];
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LlmRequestSettings {
     pub provider: Provider,
     pub openrouter: RequestSettings,
     pub custom: RequestSettings,
-    pub chatgpt: ChatGptSettings,
-    pub zai: key_provider::ApiKeySettings,
-    pub fireworks: key_provider::ApiKeySettings,
-    pub litellm: key_provider::ApiKeySettings,
+    pub chatgpt: RequestSettings,
+    pub zai: RequestSettings,
+    pub fireworks: RequestSettings,
+    pub litellm: RequestSettings,
+}
+
+// Match ergonomics return a reference, a mutable reference or the owned
+// section depending on how the caller passes the settings.
+macro_rules! request_section {
+    ($settings:expr, $provider:expr) => {
+        match ($provider, $settings) {
+            (Provider::OpenRouter, Self { openrouter, .. }) => openrouter,
+            (Provider::Custom, Self { custom, .. }) => custom,
+            (Provider::ChatGpt, Self { chatgpt, .. }) => chatgpt,
+            (Provider::Zai, Self { zai, .. }) => zai,
+            (Provider::Fireworks, Self { fireworks, .. }) => fireworks,
+            (Provider::LiteLlm, Self { litellm, .. }) => litellm,
+        }
+    };
 }
 
 impl LlmRequestSettings {
-    pub(crate) fn image_input(&self, provider: Provider) -> bool {
-        match provider {
-            Provider::OpenRouter => self.openrouter.image_input,
-            Provider::ChatGpt => self.chatgpt.image_input,
-            Provider::Zai => self.zai.image_input,
-            Provider::Fireworks => self.fireworks.image_input,
-            Provider::LiteLlm => self.litellm.image_input,
-            Provider::Custom => self.custom.image_input,
-        }
+    pub fn get(&self, provider: Provider) -> &RequestSettings {
+        request_section!(self, provider)
     }
-}
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct ChatGptSettings {
-    pub image_input: bool,
-    pub base_url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub account: Option<uuid::Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    pub retries: usize,
-    pub connect_timeout_seconds: usize,
-    pub stream_idle_timeout_seconds: usize,
-}
+    pub fn get_mut(&mut self, provider: Provider) -> &mut RequestSettings {
+        request_section!(self, provider)
+    }
 
-impl Default for ChatGptSettings {
-    fn default() -> Self {
-        Self {
-            image_input: false,
-            base_url: models::CHATGPT_RESPONSES_URL.into(),
-            account: None,
-            model: None,
-            retries: models::DEFAULT_LLM_REQUEST_RETRIES,
-            connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
-            stream_idle_timeout_seconds: models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
-        }
+    pub fn active(&self) -> &RequestSettings {
+        self.get(self.provider)
+    }
+
+    pub(super) fn into_active(self) -> RequestSettings {
+        request_section!(self, self.provider)
+    }
+
+    pub(crate) fn saved_model(&self, provider: Provider) -> Option<&str> {
+        let settings = self.get(provider);
+        settings.model().filter(|model| {
+            provider != Provider::Fireworks
+                || KeyProvider::Fireworks.accepts_model(settings.api_key(), model)
+        })
+    }
+
+    pub(crate) fn active_model(&self) -> Option<&str> {
+        self.saved_model(self.provider)
     }
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RequestSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub models_url: String,
     pub image_input: bool,
     pub base_url: String,
     pub retries: usize,
@@ -265,10 +286,12 @@ impl std::fmt::Debug for RequestSettings {
 }
 
 impl RequestSettings {
-    pub(crate) fn custom_defaults() -> Self {
+    fn template(base_url: &str) -> Self {
         Self {
+            account: None,
+            models_url: String::new(),
             image_input: false,
-            base_url: String::new(),
+            base_url: base_url.into(),
             retries: models::DEFAULT_LLM_REQUEST_RETRIES,
             request_timeout_seconds: models::DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS,
             connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
@@ -278,12 +301,93 @@ impl RequestSettings {
         }
     }
 
+    fn with_bearer(base_url: &str) -> Self {
+        let mut template = Self::template(base_url);
+        template
+            .header
+            .insert("Authorization".into(), String::new());
+        template
+            .header
+            .insert("Content-Type".into(), "application/json".into());
+        template
+    }
+
+    fn openrouter_defaults() -> Self {
+        let mut template = Self::with_bearer(models::DEFAULT_BASE_URL);
+        template.body.extend([
+            ("tool_choice".into(), json!("auto")),
+            ("parallel_tool_calls".into(), json!(true)),
+            ("include_reasoning".into(), json!(true)),
+            (
+                "max_tokens".into(),
+                json!(models::DEFAULT_MAX_COMPLETION_TOKENS),
+            ),
+        ]);
+        template
+    }
+
+    fn chatgpt_defaults() -> Self {
+        let mut template = Self::template(models::CHATGPT_RESPONSES_URL);
+        template
+            .header
+            .insert("Content-Type".into(), "application/json".into());
+        template.body.extend([
+            ("store".into(), json!(false)),
+            ("include".into(), json!(["reasoning.encrypted_content"])),
+        ]);
+        template
+    }
+
+    pub(crate) fn api_key(&self) -> &str {
+        self.header
+            .get("Authorization")
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn custom_defaults() -> Self {
+        let mut template = Self::template("");
+        template
+            .body
+            .insert("stream_options".into(), json!({"include_usage": null}));
+        template
+    }
+
     pub(crate) fn model(&self) -> Option<&str> {
         self.body
             .get("model")
             .and_then(Value::as_str)
             .filter(|id| !id.trim().is_empty())
     }
+}
+
+pub(crate) fn validate_chatgpt_template(
+    body: &Map<String, Value>,
+    header: &BTreeMap<String, String>,
+) -> std::io::Result<()> {
+    let invalid = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+    if header.keys().any(|name| {
+        ["Authorization", "Host", "Proxy-Authorization", "Cookie"]
+            .iter()
+            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+    }) {
+        return Err(invalid(
+            "llm_request_settings.chatgpt.header cannot override authentication or Host",
+        ));
+    }
+    if !body.get("model").is_some_and(Value::is_string)
+        || body.get("stream") != Some(&Value::Bool(true))
+        || body.get("store") != Some(&Value::Bool(false))
+        || !body
+            .get("include")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|v| v == "reasoning.encrypted_content"))
+    {
+        return Err(invalid(
+            "llm_request_settings.chatgpt.body requires a model string, stream: true, store: false and reasoning.encrypted_content in include",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn has_authorization(header: &BTreeMap<String, String>) -> bool {
@@ -362,21 +466,6 @@ impl AgentConfig {
     }
 
     pub(crate) fn default_empty() -> Self {
-        let mut body = Map::new();
-        body.insert("model".to_string(), json!(""));
-        body.insert("stream".to_string(), json!(true));
-        body.insert("tool_choice".to_string(), json!("auto"));
-        body.insert("parallel_tool_calls".to_string(), json!(true));
-        body.insert("include_reasoning".to_string(), json!(true));
-        body.insert(
-            "max_tokens".to_string(),
-            json!(models::DEFAULT_MAX_COMPLETION_TOKENS),
-        );
-
-        let mut header = BTreeMap::new();
-        header.insert("Authorization".to_string(), String::new());
-        header.insert("Content-Type".to_string(), "application/json".to_string());
-
         Self {
             palette: Default::default(),
             workspace_settings: Default::default(),
@@ -405,21 +494,12 @@ impl AgentConfig {
             },
             llm_request_settings: LlmRequestSettings {
                 provider: Provider::OpenRouter,
-                chatgpt: Default::default(),
+                chatgpt: RequestSettings::chatgpt_defaults(),
                 zai: KeyProvider::Zai.defaults(),
                 fireworks: KeyProvider::Fireworks.defaults(),
                 litellm: KeyProvider::LiteLlm.defaults(),
                 custom: RequestSettings::custom_defaults(),
-                openrouter: RequestSettings {
-                    image_input: false,
-                    base_url: models::DEFAULT_BASE_URL.to_string(),
-                    retries: models::DEFAULT_LLM_REQUEST_RETRIES,
-                    request_timeout_seconds: models::DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS,
-                    connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
-                    stream_idle_timeout_seconds: Some(models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS),
-                    body,
-                    header,
-                },
+                openrouter: RequestSettings::openrouter_defaults(),
             },
             skills: Default::default(),
             web_search: WebSearchSettings::default(),
@@ -515,6 +595,52 @@ mod tests {
         McpServerConfig, McpTransport, Provider, RequestSettings, ShellSettings, WebSearchSettings,
         default_compact_prompt, default_system_prompt, models,
     };
+
+    #[test]
+    fn provider_accessors_select_only_the_corresponding_json_section() {
+        let mut settings = AgentConfig::default_empty().llm_request_settings;
+        for provider in Provider::ALL {
+            let name = json!(provider);
+            settings
+                .get_mut(provider)
+                .body
+                .insert("model".into(), name.clone());
+            assert_eq!(settings.provider, Provider::OpenRouter);
+            assert_eq!(
+                json!(&settings)[name.as_str().unwrap()]["body"]["model"],
+                name
+            );
+        }
+        for provider in Provider::ALL {
+            settings.provider = provider;
+            let name = json!(provider);
+            assert_eq!(settings.active_model(), name.as_str());
+            assert!(std::ptr::eq(settings.active(), settings.get(provider)));
+            assert_eq!(&settings.clone().into_active(), settings.active());
+        }
+    }
+
+    #[test]
+    fn saved_model_checks_fire_pass_even_when_fireworks_is_inactive() {
+        let mut settings = AgentConfig::default_empty().llm_request_settings;
+        settings
+            .fireworks
+            .header
+            .insert("Authorization".into(), "Bearer fpk_test".into());
+        settings
+            .fireworks
+            .body
+            .insert("model".into(), json!("accounts/fireworks/models/test"));
+        assert_eq!(settings.saved_model(Provider::Fireworks), None);
+        settings.provider = Provider::Fireworks;
+        assert_eq!(settings.active_model(), None);
+        let router = "accounts/fireworks/routers/test";
+        settings
+            .fireworks
+            .body
+            .insert("model".into(), json!(router));
+        assert_eq!(settings.active_model(), Some(router));
+    }
 
     #[test]
     fn streaming_defaults_and_legacy_settings_round_trip_with_opaque_body_options() {
@@ -1551,12 +1677,14 @@ mod tests {
             shell_settings: ShellSettings::default(),
             llm_request_settings: LlmRequestSettings {
                 provider: Provider::Custom,
-                chatgpt: Default::default(),
+                chatgpt: RequestSettings::chatgpt_defaults(),
                 zai: KeyProvider::Zai.defaults(),
                 fireworks: KeyProvider::Fireworks.defaults(),
                 litellm: KeyProvider::LiteLlm.defaults(),
                 openrouter: AgentConfig::default_empty().llm_request_settings.openrouter,
                 custom: RequestSettings {
+                    account: None,
+                    models_url: String::new(),
                     image_input: true,
                     base_url: "https://example.test/chat".to_string(),
                     retries: 5,

@@ -1,7 +1,6 @@
 //! Settings for streaming Chat Completions providers using API keys.
 use super::{Provider, RequestSettings, models};
-use serde_json::{Map, json};
-use std::{collections::BTreeMap, fmt};
+use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyProvider {
@@ -43,27 +42,27 @@ impl KeyProvider {
         }
     }
 
-    pub(crate) fn settings(self, settings: &super::LlmRequestSettings) -> &ApiKeySettings {
+    pub(crate) fn defaults(self) -> RequestSettings {
+        let mut template = RequestSettings::with_bearer(self.endpoint());
+        template.models_url = self.models_url().into();
+        let body = &mut template.body;
         match self {
-            Self::Zai => &settings.zai,
-            Self::Fireworks => &settings.fireworks,
-            Self::LiteLlm => &settings.litellm,
+            Self::Zai => {
+                body.insert(
+                    "thinking".into(),
+                    json!({"type":"enabled","clear_thinking":false}),
+                );
+                body.insert("tool_stream".into(), json!(true));
+            }
+            Self::LiteLlm => {
+                body.insert(
+                    "stream_options".into(),
+                    json!({"include_usage": models::DEFAULT_LITELLM_INCLUDE_USAGE}),
+                );
+            }
+            Self::Fireworks => {}
         }
-    }
-
-    pub(crate) fn defaults(self) -> ApiKeySettings {
-        ApiKeySettings {
-            base_url: self.endpoint().into(),
-            api_key: String::new(),
-            model: String::new(),
-            image_input: false,
-            include_usage: (self == Self::LiteLlm)
-                .then_some(Some(models::DEFAULT_LITELLM_INCLUDE_USAGE)),
-            models_url: self.models_url().into(),
-            retries: models::DEFAULT_LLM_REQUEST_RETRIES,
-            connect_timeout_seconds: models::DEFAULT_LLM_CONNECT_TIMEOUT_SECONDS,
-            stream_idle_timeout_seconds: models::DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
-        }
+        template
     }
 
     pub(crate) fn fire_pass(self, api_key: &str) -> bool {
@@ -76,73 +75,6 @@ impl KeyProvider {
                 || id
                     .strip_prefix("accounts/fireworks/routers/")
                     .is_some_and(|route| !route.is_empty()))
-    }
-
-    pub(crate) fn saved_model(self, settings: &super::LlmRequestSettings) -> Option<&str> {
-        let config = self.settings(settings);
-        self.accepts_model(&config.api_key, &config.model)
-            .then_some(&config.model)
-    }
-
-    pub(crate) fn request(self, config: ApiKeySettings) -> RequestSettings {
-        let mut body = Map::from_iter([
-            ("model".into(), json!(config.model)),
-            ("stream".into(), json!(true)),
-        ]);
-        if self == Self::Zai {
-            body.insert(
-                "thinking".into(),
-                json!({"type":"enabled","clear_thinking":false}),
-            );
-        }
-        if self == Self::LiteLlm
-            && let Some(enabled) = config.include_usage.flatten()
-        {
-            body.insert("stream_options".into(), json!({"include_usage": enabled}));
-        }
-        RequestSettings {
-            image_input: config.image_input,
-            base_url: match self {
-                Self::LiteLlm => format!("{}/chat/completions", config.base_url),
-                _ => self.endpoint().into(),
-            },
-            header: if config.api_key.is_empty() {
-                BTreeMap::new()
-            } else {
-                BTreeMap::from([("Authorization".into(), format!("Bearer {}", config.api_key))])
-            },
-            body,
-            retries: config.retries,
-            connect_timeout_seconds: config.connect_timeout_seconds,
-            request_timeout_seconds: 0,
-            stream_idle_timeout_seconds: Some(config.stream_idle_timeout_seconds),
-        }
-    }
-}
-
-#[derive(Clone, PartialEq, Eq, serde::Serialize)]
-pub struct ApiKeySettings {
-    pub base_url: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub models_url: String,
-    pub api_key: String,
-    pub model: String,
-    pub image_input: bool,
-    // Absent for other providers. LiteLLM preserves an explicit JSON null
-    // (omit stream_options) separately from true and false on round trips.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub include_usage: Option<Option<bool>>,
-    pub retries: usize,
-    pub connect_timeout_seconds: usize,
-    pub stream_idle_timeout_seconds: usize,
-}
-
-impl fmt::Debug for ApiKeySettings {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ApiKeySettings")
-            .field("model", &self.model)
-            .field("configured", &!self.api_key.is_empty())
-            .finish_non_exhaustive()
     }
 }
 
@@ -194,7 +126,8 @@ mod tests {
         assert_eq!(
             settings["litellm"],
             json!({
-                "base_url":"", "api_key":"", "model":"", "image_input":false, "include_usage":true,
+                "base_url":"", "header":{"Authorization":"","Content-Type":"application/json"}, "image_input":false,
+                "request_timeout_seconds":180, "body":{"model":"","stream":true,"stream_options":{"include_usage":true}},
                 "retries":3, "connect_timeout_seconds":30, "stream_idle_timeout_seconds":60
             })
         );
@@ -267,9 +200,9 @@ mod tests {
             serde_json::from_str(&AgentConfig::default_empty().to_jsonc()).unwrap();
         let settings = &mut root["llm_request_settings"];
         assert_eq!(settings["zai"]["base_url"], KeyProvider::Zai.endpoint());
-        assert_eq!(settings["zai"]["model"], "");
+        assert_eq!(settings["zai"]["body"]["model"], "");
         assert_eq!(settings["zai"]["models_url"], KeyProvider::Zai.models_url());
-        assert_eq!(settings["zai"]["api_key"], "");
+        assert_eq!(settings["zai"]["header"]["Authorization"], "");
         settings["provider"] = json!("zai");
         for invalid in [
             json!({}),
@@ -308,8 +241,8 @@ mod tests {
             json!({
                 "base_url": "https://api.fireworks.ai/inference/v1/chat/completions",
                 "models_url":"https://api.fireworks.ai/inference/v1/models",
-                "model":"", "image_input":false,
-                "api_key":"", "retries":3, "connect_timeout_seconds":30, "stream_idle_timeout_seconds":60
+                "body":{"model":"","stream":true}, "image_input":false,
+                "header":{"Authorization":"","Content-Type":"application/json"},"request_timeout_seconds":180, "retries":3, "connect_timeout_seconds":30, "stream_idle_timeout_seconds":60
             })
         );
         settings["provider"] = json!("fireworks");
@@ -342,7 +275,7 @@ mod tests {
         assert!(!agent.status_text().contains("fw_secret"));
         root["llm_request_settings"]["fireworks"] = json!({"api_key":"fpk_secret"});
         let config = AgentConfig::from_jsonc(&root.to_string()).unwrap();
-        assert_eq!(config.llm_request_settings.fireworks.model, "");
+        assert_eq!(config.llm_request_settings.fireworks.model(), None);
         assert_eq!(
             config.llm_request_settings.fireworks.models_url,
             KeyProvider::Fireworks.models_url()

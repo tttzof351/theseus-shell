@@ -70,10 +70,10 @@ impl Session {
     pub async fn request(
         &self,
         timeout: Duration,
-        inference: Option<(&str, &Value)>,
+        inference: Option<&str>,
     ) -> io::Result<RequestBuilder> {
         // Also enforce the OAuth destination for programmatically built configs.
-        if let Some((url, _)) = inference
+        if let Some(url) = inference
             && url != super::config::models::CHATGPT_RESPONSES_URL
         {
             return Err(io::Error::new(
@@ -84,14 +84,14 @@ impl Session {
         let client = client(timeout)?;
         let token = self.access_token(&client).await?;
         let request = match inference {
-            Some((url, body)) => {
+            Some(url) => {
                 #[cfg(test)]
                 let url = self
                     .fixture
                     .as_ref()
                     .map(|base| format!("{base}/responses"))
                     .unwrap_or_else(|| url.to_owned());
-                client.post(url).json(body)
+                client.post(url)
             }
             None => client
                 .get(self.endpoint(RESOURCE, "/models"))
@@ -269,7 +269,10 @@ mod tests {
         let settings = &mut config.llm_request_settings;
         settings.provider = Provider::ChatGpt;
         settings.chatgpt.account = Some(id);
-        settings.chatgpt.model = Some("fixture".into());
+        settings
+            .chatgpt
+            .body
+            .insert("model".into(), "fixture".into());
         settings
             .openrouter
             .body
@@ -369,12 +372,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oauth_inference_does_not_follow_redirects() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = other.local_addr().unwrap();
+        let (agent, path) = fixture(format!("http://{}", server.local_addr().unwrap()), u64::MAX);
+        let worker = thread::spawn(move || {
+            let (mut stream, headers, _) = receive(&server);
+            assert!(headers.contains("authorization: bearer fixture-access"));
+            write!(stream, "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target}/responses\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let response = agent
+            .chatgpt
+            .unwrap()
+            .request(Duration::from_secs(1), Some(&agent.base_url))
+            .await
+            .unwrap()
+            .timeout(Duration::from_secs(3))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        worker.join().unwrap();
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        other.set_nonblocking(true).unwrap();
+        assert_eq!(
+            other.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
     async fn programmatic_endpoint_override_is_rejected_before_token_lookup() {
         let session = Session::new(None, None);
         let error = session
             .request(
                 Duration::from_secs(1),
-                Some(("https://other.test/v1/responses", &Value::Null)),
+                Some("https://other.test/v1/responses"),
             )
             .await
             .unwrap_err();
@@ -395,7 +430,7 @@ mod tests {
                 .to_string()
                 .contains("Enable ChatGPT")
         );
-        assert!(agent.header.is_empty());
+        assert!(!agent.header.contains_key("Authorization"));
         assert!(agent.status_text().contains("ChatGPT plan"));
         assert!(!agent.status_text().contains("router-secret"));
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -503,12 +538,24 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let (mut agent, path) =
             fixture(format!("http://{}", server.local_addr().unwrap()), u64::MAX);
+        agent
+            .header
+            .insert("X-Project".into(), "fixture-project".into());
+        agent
+            .body
+            .insert("reasoning".into(), json!({"effort":"low"}));
+        agent.body.insert("tools".into(), json!(["stale"]));
+        agent.body.insert("input".into(), json!(["stale"]));
         let file = path.with_file_name("read-me");
         fs::write(&file, "fixture result").unwrap();
         let worker = thread::spawn(move || {
             for step in 0..3 {
                 let (mut stream, headers, body) = receive(&server);
                 assert!(headers.starts_with("post /responses "));
+                assert!(headers.contains("x-project: fixture-project"));
+                assert_eq!(headers.matches("authorization:").count(), 1);
+                assert_eq!(headers.matches("content-type: application/json").count(), 1);
+                assert!(!body.contains("stale"));
                 assert!(headers.contains("authorization: bearer fixture-access"));
                 assert!(!headers.contains("router-secret"));
                 assert!(!body.contains("fixture-access"));
@@ -516,6 +563,7 @@ mod tests {
                 assert_eq!(request["model"], "fixture");
                 assert_eq!(request["stream"], true);
                 assert_eq!(request["store"], false);
+                assert_eq!(request["reasoning"]["effort"], "low");
                 assert!(request.get("max_tokens").is_none());
                 assert!(request.get("messages").is_none());
                 assert_eq!(request["input"][0]["role"], "developer");

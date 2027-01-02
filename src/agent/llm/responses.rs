@@ -13,13 +13,17 @@ use std::io;
 const NAMESPACE: &str = "theseus";
 
 pub(super) fn request(
-    model: Option<String>,
+    mut fields: serde_json::Map<String, Value>,
     messages: Vec<ChatMessage>,
     tools: Vec<Value>,
 ) -> io::Result<Value> {
-    let model = model
-        .filter(|m| !m.trim().is_empty())
-        .ok_or_else(|| io::Error::other("Choose a ChatGPT model via /config"))?;
+    if fields
+        .get("model")
+        .and_then(Value::as_str)
+        .is_none_or(|m| m.trim().is_empty())
+    {
+        return Err(io::Error::other("Choose a ChatGPT model via /config"));
+    }
     let mut input = Vec::new();
     for message in messages {
         if message.role == "assistant"
@@ -65,8 +69,12 @@ pub(super) fn request(
             _ => return Err(io::Error::other("Unsupported role in ChatGPT history")),
         }
     }
-    let mut body = json!({"model":model,"store":false,"stream":true,
-        "include":["reasoning.encrypted_content"]});
+    fields.remove("tools");
+    if tools.is_empty() {
+        fields.remove("tool_choice");
+        fields.remove("parallel_tool_calls");
+    }
+    let mut body = Value::Object(fields);
     body["input"] = Value::Array(input);
     if !tools.is_empty() {
         let functions: Vec<_> = tools
@@ -355,7 +363,7 @@ mod tests {
         let restored: TrajectoryMessage =
             serde_json::from_value(serde_json::to_value(&result.trajectory).unwrap()).unwrap();
         let body = request(
-            Some("model".into()),
+            serde_json::Map::from_iter([("model".into(), json!("model"))]),
             vec![
                 ChatMessage::system("sys"),
                 restored.message().unwrap().clone(),

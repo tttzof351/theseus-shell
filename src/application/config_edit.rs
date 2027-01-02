@@ -1,7 +1,7 @@
 use crate::agent::{
     AgentConfig,
     config::{
-        ConfigUpdate, KeyProvider, config_input, jsonc_parse_options,
+        ConfigUpdate, KeyProvider, Provider, RequestSettings, config_input, jsonc_parse_options,
         model_catalog::{ModelCatalogSource, ProviderConnection},
     },
 };
@@ -50,7 +50,7 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
         }
         ConfigPatch::ProviderKey(provider, key) => {
             let plan = provider_section(&settings, provider)?;
-            set_or_insert_config_string(&plan, "api_key", key, &["model"]);
+            patch_authorization(&plan, Some(bearer(&key)))?;
         }
         ConfigPatch::TavilyKey(key) => {
             let web = object
@@ -72,9 +72,7 @@ pub(super) fn patch_config_jsonc_text(text: &str, patch: ConfigPatch) -> io::Res
         ConfigPatch::SetAuthorization(authorization) => {
             let router =
                 config_object_field(&settings, "openrouter", "llm_request_settings.openrouter")?;
-            let header =
-                config_object_field(&router, "header", "llm_request_settings.openrouter.header")?;
-            set_or_insert_config_string(&header, "Authorization", authorization, &["Content-Type"]);
+            patch_authorization(&router, Some(authorization))?;
         }
     }
 
@@ -91,14 +89,13 @@ fn patch_model(
         ModelCatalogSource::Custom(connection) => {
             let custom = config_object_field(settings, "custom", "llm_request_settings.custom")?;
             if let Some(connection) = connection {
-                patch_custom_connection(&custom, connection)?;
+                patch_connection(&custom, connection, Provider::Custom)?;
             }
             ("custom", custom)
         }
         ModelCatalogSource::LiteLlm(connection, _) => {
             let plan = provider_section(settings, KeyProvider::LiteLlm)?;
-            set_or_insert_config_string(&plan, "base_url", connection.base_url, &["api_key"]);
-            set_or_insert_config_string(&plan, "api_key", connection.api_key, &["model"]);
+            patch_connection(&plan, connection, Provider::LiteLlm)?;
             ("litellm", plan)
         }
         ModelCatalogSource::Api(Some(provider), _) => {
@@ -114,27 +111,23 @@ fn patch_model(
             config_object_field(settings, "openrouter", "llm_request_settings.openrouter")?,
         ),
     };
-    if matches!(name, "custom" | "openrouter") {
-        let body = config_object_field(
-            &section,
-            "body",
-            &format!("llm_request_settings.{name}.body"),
-        )?;
-        set_or_insert_config_string(
-            &body,
-            "model",
-            model,
-            &[
-                "stream",
-                "tool_choice",
-                "parallel_tool_calls",
-                "include_reasoning",
-                "max_tokens",
-            ],
-        );
-    } else {
-        set_or_insert_config_string(&section, "model", model, &["retries"]);
-    }
+    let body = config_object_field(
+        &section,
+        "body",
+        &format!("llm_request_settings.{name}.body"),
+    )?;
+    set_or_insert_config_string(
+        &body,
+        "model",
+        model,
+        &[
+            "stream",
+            "tool_choice",
+            "parallel_tool_calls",
+            "include_reasoning",
+            "max_tokens",
+        ],
+    );
     if let Some(flag) = section.get("image_input") {
         flag.set_value(image_input.into());
     } else {
@@ -144,40 +137,67 @@ fn patch_model(
     Ok(())
 }
 
-fn patch_custom_connection(custom: &CstObject, connection: ProviderConnection) -> io::Result<()> {
-    let saved_url = custom
+fn patch_connection(
+    section: &CstObject,
+    connection: ProviderConnection,
+    provider: Provider,
+) -> io::Result<()> {
+    let saved_url = section
         .get("base_url")
         .and_then(|p| p.value()?.as_string_lit()?.decoded_value().ok());
+    let saved_url = if provider == Provider::LiteLlm {
+        saved_url.and_then(|url| crate::agent::config::litellm_base_url(&url))
+    } else {
+        saved_url
+    };
     if saved_url.as_deref() != Some(&connection.base_url) {
         // Credentials and opaque body fields belong to the old URL. Preserve
         // timeouts, retry limits and unrelated comments when changing hosts.
-        let fresh = crate::agent::config::RequestSettings::custom_defaults();
-        set_or_insert_config_string(custom, "base_url", connection.base_url, &[]);
+        let fresh = if provider == Provider::LiteLlm {
+            KeyProvider::LiteLlm.defaults()
+        } else {
+            RequestSettings::custom_defaults()
+        };
+        set_or_insert_config_string(section, "base_url", connection.base_url, &[]);
         for (name, value) in [
             ("body", serde_json::json!(fresh.body)),
             ("header", serde_json::json!(fresh.header)),
         ] {
-            if let Some(field) = custom.get(name) {
+            if let Some(field) = section.get(name) {
                 field.set_value(config_input(value));
             }
         }
     }
-    let header = custom
+    let auth = (!connection.api_key.is_empty() || provider == Provider::LiteLlm)
+        .then(|| bearer(&connection.api_key));
+    patch_authorization(section, auth)
+}
+
+fn bearer(key: &str) -> String {
+    if key.is_empty() {
+        String::new()
+    } else {
+        format!("Bearer {key}")
+    }
+}
+
+fn patch_authorization(section: &CstObject, authorization: Option<String>) -> io::Result<()> {
+    let header = section
         .object_value_or_create("header")
-        .ok_or_else(|| invalid_config("custom.header must be an object"))?;
-    for field in header.properties() {
-        if field.name().is_some_and(|name| {
+        .ok_or_else(|| invalid_config("section.header must be an object"))?;
+    let existing = header.properties().into_iter().find(|field| {
+        field.name().is_some_and(|name| {
             name.decoded_value()
                 .is_ok_and(|key| key.eq_ignore_ascii_case("Authorization"))
-        }) {
-            field.remove();
+        })
+    });
+    match (existing, authorization) {
+        (Some(field), None) => field.remove(),
+        (Some(field), Some(value)) => field.set_value(value.into()),
+        (None, Some(value)) => {
+            set_or_insert_config_string(&header, "Authorization", value, &["Content-Type"])
         }
-    }
-    if !connection.api_key.is_empty() {
-        header.append(
-            "Authorization",
-            format!("Bearer {}", connection.api_key).into(),
-        );
+        (None, None) => {}
     }
     Ok(())
 }
@@ -367,6 +387,51 @@ mod tests {
         );
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn litellm_model_edits_keep_options_only_on_the_same_gateway() {
+        let mut config = AgentConfig::default_empty();
+        let gateway = &mut config.llm_request_settings.litellm;
+        gateway.base_url = "https://gateway.test/v1/chat/completions/".into();
+        gateway.header.insert("X-Private".into(), "private".into());
+        gateway.body.insert("tenant".into(), "private".into());
+        gateway.body["stream_options"]["include_usage"] = serde_json::Value::Null;
+        let patch = |text: &str, url: &str| {
+            patch_config_jsonc_text(
+                text,
+                ConfigPatch::Model {
+                    source: ModelCatalogSource::LiteLlm(
+                        ProviderConnection {
+                            base_url: url.into(),
+                            api_key: "new".into(),
+                        },
+                        CatalogStatus::Fresh,
+                    ),
+                    model: "corp/beta".into(),
+                    image_input: true,
+                },
+            )
+            .unwrap()
+        };
+        let same = patch(&config.to_jsonc(), "https://gateway.test/v1");
+        let saved = AgentConfig::from_jsonc(&same)
+            .unwrap()
+            .llm_request_settings
+            .litellm;
+        assert_eq!(saved.header["X-Private"], "private");
+        assert_eq!(saved.api_key(), "new");
+        assert_eq!(saved.body["tenant"], "private");
+        assert!(saved.body["stream_options"]["include_usage"].is_null());
+        let moved = patch(&same, "https://new.test/v1");
+        assert!(!moved.contains("private"));
+        let saved = AgentConfig::from_jsonc(&moved)
+            .unwrap()
+            .llm_request_settings
+            .litellm;
+        assert_eq!(saved.body["stream_options"]["include_usage"], true);
+        assert_eq!(saved.model(), Some("corp/beta"));
+        assert!(saved.image_input);
     }
 
     #[test]

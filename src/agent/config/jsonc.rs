@@ -8,9 +8,9 @@ use crate::input::{ShellHighlightStyle, is_known_color_tag};
 
 use super::palette::Palette;
 use super::{
-    AgentConfig, AgentSettings, ChatGptSettings, ImageInputSettings, LlmRequestSettings,
-    McpServerConfig, McpTransport, MessagePalette, RequestSettings, ShellSettings,
-    WebSearchSettings, default_compact_prompt, models,
+    AgentConfig, AgentSettings, ImageInputSettings, LlmRequestSettings, McpServerConfig,
+    McpTransport, MessagePalette, RequestSettings, ShellSettings, WebSearchSettings,
+    default_compact_prompt, models,
 };
 use crate::terminal_renderer::TerminalColor;
 
@@ -697,7 +697,7 @@ fn read_key_provider(
     provider: super::KeyProvider,
     settings: &Map<String, Value>,
     selected: super::Provider,
-) -> io::Result<super::key_provider::ApiKeySettings> {
+) -> io::Result<RequestSettings> {
     let name = provider.section();
     let invalid = |field: &str, message: &str| {
         io::Error::new(
@@ -705,47 +705,57 @@ fn read_key_provider(
             format!("llm_request_settings.{name}.{field} {message}"),
         )
     };
-    let mut config = provider.defaults();
     if !settings.contains_key(name) && selected != provider.provider() {
-        return Ok(config);
+        return Ok(provider.defaults());
     }
     let section = read_object_ref(settings, name)?;
-    config.image_input = read_bool_field(section, "image_input")?;
-    // Removing a key leaves an explicit empty string and preserves the selected model.
-    if selected == provider.provider() || section.contains_key("api_key") {
-        config.api_key = read_string_field(section, "api_key")?;
-        if !config.api_key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(invalid("api_key", "contains invalid characters"));
-        }
+    let mut config = read_request_settings(section, true)?;
+    config.models_url = provider.models_url().into();
+    let auth = config.header.get("Authorization").map(String::as_str);
+    if selected == provider.provider() && auth.is_none() {
+        return Err(invalid("header.Authorization", "is required"));
+    }
+    if auth.is_some_and(|value| {
+        !value.is_empty()
+            && (config.api_key().is_empty()
+                || !config.api_key().bytes().all(|b| b.is_ascii_graphic()))
+    }) {
+        return Err(invalid(
+            "header.Authorization",
+            "must be empty or a Bearer token",
+        ));
+    }
+    let model = read_string_field(&config.body, "model")?;
+    if !model.is_empty() && model.trim().is_empty() {
+        return Err(invalid("body.model", "must not be blank"));
     }
     if provider == super::KeyProvider::LiteLlm {
-        config.include_usage = Some(match section.get("include_usage") {
-            Some(Value::Null) => None,
-            Some(Value::Bool(value)) => Some(*value),
-            _ => return Err(invalid("include_usage", "must be a boolean or null")),
-        });
+        let options = read_object_ref(&config.body, "stream_options")?;
+        if !matches!(
+            options.get("include_usage"),
+            Some(Value::Null | Value::Bool(_))
+        ) {
+            return Err(invalid(
+                "body.stream_options.include_usage",
+                "must be a boolean or null",
+            ));
+        }
         if section.contains_key("models_url") {
             return Err(invalid(
                 "models_url",
                 "is derived from base_url and cannot be set separately",
             ));
         }
-        let url = if section.contains_key("base_url") {
-            read_string_field(section, "base_url")?
-        } else {
-            String::new()
-        };
-        if !url.is_empty() || selected == provider.provider() || !config.api_key.is_empty() {
-            config.base_url = super::litellm_base_url(&url).ok_or_else(|| {
+        let url = &config.base_url;
+        if !url.is_empty() || selected == provider.provider() || !config.api_key().is_empty() {
+            config.base_url = super::litellm_base_url(url).ok_or_else(|| {
                 invalid(
                     "base_url",
                     "must be an HTTP(S) API root without credentials, query or fragment",
                 )
             })?;
         }
-    } else if section.contains_key("base_url")
-        && read_string_field(section, "base_url")? != provider.endpoint()
-    {
+    } else if config.base_url != provider.endpoint() {
         return Err(invalid(
             "base_url",
             &format!("must be {}", provider.endpoint()),
@@ -759,40 +769,32 @@ fn read_key_provider(
             &format!("must be {}", provider.models_url()),
         ));
     }
-    if section.contains_key("model") {
-        config.model = read_string_field(section, "model")?;
-        if !config.model.is_empty() && config.model.trim().is_empty() {
-            return Err(invalid("model", "must not be empty"));
-        }
-    }
-    config.retries = read_optional_usize_field(section, "retries")?.unwrap_or(config.retries);
-    config.connect_timeout_seconds = read_optional_usize_field(section, "connect_timeout_seconds")?
-        .unwrap_or(config.connect_timeout_seconds);
-    config.stream_idle_timeout_seconds =
-        read_optional_usize_field(section, "stream_idle_timeout_seconds")?
-            .unwrap_or(config.stream_idle_timeout_seconds);
-    if config.stream_idle_timeout_seconds == 0 {
-        return Err(invalid("stream_idle_timeout_seconds", "must be positive"));
-    }
     Ok(config)
 }
 
 fn read_request_settings(
     section: &Map<String, Value>,
-    custom: bool,
+    optional_defaults: bool,
 ) -> io::Result<RequestSettings> {
     let body = read_object_field(section, "body")?;
     let stream_idle_timeout_seconds =
         read_optional_usize_field(section, "stream_idle_timeout_seconds")?;
     super::validate_stream_settings(&body, stream_idle_timeout_seconds)?;
     let number = |key, default| {
-        if custom {
+        if optional_defaults {
             Ok(read_optional_usize_field(section, key)?.unwrap_or(default))
         } else {
             read_usize_field(section, key)
         }
     };
+    let header = if optional_defaults {
+        read_optional_header_map_field(section, "header")?
+    } else {
+        read_string_map_field(section, "header")?
+    };
     Ok(RequestSettings {
+        account: None,
+        models_url: String::new(),
         image_input: read_bool_field(section, "image_input")?,
         base_url: read_string_field(section, "base_url")?,
         retries: number("retries", models::DEFAULT_LLM_REQUEST_RETRIES)?,
@@ -806,11 +808,7 @@ fn read_request_settings(
         )?,
         stream_idle_timeout_seconds,
         body,
-        header: if custom {
-            read_optional_header_map_field(section, "header")?
-        } else {
-            read_string_map_field(section, "header")?
-        },
+        header,
     })
 }
 
@@ -842,8 +840,8 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
     }
 
     let plan = read_object_ref(settings, "chatgpt")?;
-    let base_url = read_string_field(plan, "base_url")?;
-    if base_url != models::CHATGPT_RESPONSES_URL {
+    let mut chatgpt = read_request_settings(plan, true)?;
+    if chatgpt.base_url != models::CHATGPT_RESPONSES_URL {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -852,7 +850,7 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
             ),
         ));
     }
-    let account = plan
+    chatgpt.account = plan
         .get("account")
         .map(|_| {
             read_string_field(plan, "account")?
@@ -862,34 +860,15 @@ fn read_llm_request_settings(object: &Map<String, Value>) -> io::Result<LlmReque
                 })
         })
         .transpose()?;
-    let model = plan
-        .get("model")
-        .map(|_| read_string_field(plan, "model"))
-        .transpose()?;
+    super::validate_chatgpt_template(&chatgpt.body, &chatgpt.header)?;
     if provider == super::Provider::ChatGpt
-        && (account.is_none() || model.as_deref().is_none_or(|m| m.trim().is_empty()))
+        && (chatgpt.account.is_none() || chatgpt.model().is_none())
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Select a ChatGPT account and model via /config",
         ));
     }
-    let idle = read_usize_field(plan, "stream_idle_timeout_seconds")?;
-    if idle == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "llm_request_settings.chatgpt.stream_idle_timeout_seconds must be positive",
-        ));
-    }
-    let chatgpt = ChatGptSettings {
-        image_input: read_bool_field(plan, "image_input")?,
-        base_url,
-        account,
-        model,
-        retries: read_usize_field(plan, "retries")?,
-        connect_timeout_seconds: read_usize_field(plan, "connect_timeout_seconds")?,
-        stream_idle_timeout_seconds: idle,
-    };
     Ok(LlmRequestSettings {
         zai: read_key_provider(super::KeyProvider::Zai, settings, provider)?,
         fireworks: read_key_provider(super::KeyProvider::Fireworks, settings, provider)?,
@@ -1337,28 +1316,37 @@ fn read_string_map_field(
     object: &Map<String, Value>,
     key: &str,
 ) -> io::Result<BTreeMap<String, String>> {
-    read_object_ref(object, key)?
-        .iter()
-        .map(|(header, value)| {
-            HeaderName::from_bytes(header.as_bytes()).map_err(|err| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("config field `{key}` contains invalid header name `{header}`: {err}"),
-                )
-            })?;
-            let value = value.as_str().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("config field `{key}.{header}` must be a string"),
-                )
-            })?;
-            HeaderValue::from_str(value).map_err(|err| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("config field `{key}.{header}` must be a valid header value: {err}"),
-                )
-            })?;
-            Ok((header.clone(), value.to_string()))
-        })
-        .collect()
+    let mut headers = BTreeMap::new();
+    for (header, value) in read_object_ref(object, key)? {
+        HeaderName::from_bytes(header.as_bytes()).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("config field `{key}` contains invalid header name `{header}`: {err}"),
+            )
+        })?;
+        let value = value.as_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("config field `{key}.{header}` must be a string"),
+            )
+        })?;
+        HeaderValue::from_str(value).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("config field `{key}.{header}` must be a valid header value: {err}"),
+            )
+        })?;
+        let name = if header.eq_ignore_ascii_case("Authorization") {
+            "Authorization"
+        } else {
+            header
+        };
+        if headers.insert(name.to_owned(), value.to_owned()).is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Duplicate Authorization header",
+            ));
+        }
+    }
+    Ok(headers)
 }

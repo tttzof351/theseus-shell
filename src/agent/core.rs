@@ -112,57 +112,29 @@ impl Agent {
     }
 
     pub(crate) fn new_with_config_path(config: AgentConfig, path: Option<PathBuf>) -> Self {
-        use super::config::{KeyProvider, Provider, RequestSettings, models};
-        let settings = config.llm_request_settings;
-        let (chatgpt, request) = match settings.provider {
-            Provider::OpenRouter => (
-                None,
-                RequestSettings {
-                    base_url: models::DEFAULT_BASE_URL.into(),
-                    ..settings.openrouter
-                },
-            ),
-            Provider::Custom => (None, settings.custom),
-            Provider::Zai => (None, KeyProvider::Zai.request(settings.zai)),
-            Provider::Fireworks => (None, KeyProvider::Fireworks.request(settings.fireworks)),
-            Provider::LiteLlm => (None, KeyProvider::LiteLlm.request(settings.litellm)),
-            Provider::ChatGpt => {
-                let plan = settings.chatgpt;
-                let session = super::chatgpt::Session::new(plan.account, path);
-                // Only the selected model enters the streaming Responses body.
-                let request = RequestSettings {
-                    image_input: plan.image_input,
-                    base_url: plan.base_url,
-                    body: Map::from_iter([
-                        ("stream".into(), Value::Bool(true)),
-                        ("model".into(), serde_json::json!(plan.model)),
-                    ]),
-                    header: BTreeMap::new(),
-                    retries: plan.retries,
-                    connect_timeout_seconds: plan.connect_timeout_seconds,
-                    stream_idle_timeout_seconds: Some(plan.stream_idle_timeout_seconds),
-                    request_timeout_seconds: 0, // JSON-only deadline, unused for streams.
-                };
-                (Some(session), request)
-            }
-        };
+        use super::config::{KeyProvider, Provider, models};
+        let provider = config.llm_request_settings.provider;
+        let mut request = config.llm_request_settings.into_active();
+        // Pin fixed endpoints even for configs constructed outside the JSONC parser.
+        match provider {
+            Provider::OpenRouter => request.base_url = models::DEFAULT_BASE_URL.into(),
+            Provider::Zai => request.base_url = KeyProvider::Zai.endpoint().into(),
+            Provider::Fireworks => request.base_url = KeyProvider::Fireworks.endpoint().into(),
+            Provider::LiteLlm => request.base_url.push_str("/chat/completions"),
+            Provider::ChatGpt | Provider::Custom => {}
+        }
+        let chatgpt = (provider == Provider::ChatGpt)
+            .then(|| super::chatgpt::Session::new(request.account, path));
         let llm_connect_timeout = Duration::from_secs(request.connect_timeout_seconds as u64);
 
         let system_prompt = config.agent_settings.system_prompt.join("\n");
         let compact_prompt = config.agent_settings.compact_prompt.join("\n");
-        let trajectory = initial_trajectory(
-            request
-                .body
-                .get("model")
-                .and_then(Value::as_str)
-                .filter(|name| !name.is_empty())
-                .map(str::to_string),
-            system_prompt.clone(),
-        );
+        let trajectory =
+            initial_trajectory(request.model().map(str::to_owned), system_prompt.clone());
 
         Self {
             job_scope: uuid::Uuid::new_v4(),
-            provider: settings.provider,
+            provider,
             chatgpt,
             base_url: request.base_url,
             body: request.body,
@@ -520,18 +492,15 @@ mod tests {
             {"reminder":{"kind":"working_directory", "working_dir":"/tmp/a & b/<проект>"}},
             {"role":"user", "content":prompt}
         ]});
-        for provider in [
-            Provider::OpenRouter,
-            Provider::Custom,
-            Provider::ChatGpt,
-            Provider::Zai,
-            Provider::Fireworks,
-            Provider::LiteLlm,
-        ] {
+        for provider in Provider::ALL {
             let mut config = AgentConfig::default_empty();
             config.skills.enabled = false;
             config.llm_request_settings.provider = provider;
-            config.llm_request_settings.chatgpt.model = Some("fixture".into());
+            config
+                .llm_request_settings
+                .chatgpt
+                .body
+                .insert("model".into(), "fixture".into());
             let mut agent = Agent::new(config);
             agent.resume_trajectory_from_reader(
                 serde_json::to_vec(&snapshot)?.as_slice(),

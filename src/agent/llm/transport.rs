@@ -175,16 +175,16 @@ impl Agent {
         let builder = if let Some(session) = &self.chatgpt {
             state.phase = "authorization";
             session
-                .request(self.llm_connect_timeout, Some((&self.base_url, request)))
+                .request(self.llm_connect_timeout, Some(&self.base_url))
                 .await?
         } else {
             let client = self
                 .client
                 .as_ref()
                 .map_err(|e| io::Error::other(e.clone()))?;
-            self.apply_headers(client.post(&self.base_url))?
-                .json(request)
+            client.post(&self.base_url)
         };
+        let builder = self.apply_headers(builder)?.json(request);
         state.phase = "headers";
         let mut response = state.network(idle, builder.send()).await?;
         let status = response.status();

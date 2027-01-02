@@ -8,8 +8,7 @@ use super::{
 use crate::agent::{
     chatgpt::{self, Action},
     config::{
-        KeyProvider, LlmRequestSettings, Provider, has_authorization, litellm_base_url,
-        model_catalog,
+        KeyProvider, Provider, has_authorization, litellm_base_url, model_catalog,
         model_catalog::{CatalogRequest, CatalogStatus, ModelCatalogSource, ProviderConnection},
     },
     worker::Operation,
@@ -64,17 +63,6 @@ pub(super) fn provider_name(provider: Provider) -> &'static str {
     }
 }
 
-pub(super) fn active_model(settings: &LlmRequestSettings) -> Option<&str> {
-    match settings.provider {
-        Provider::OpenRouter => settings.openrouter.model(),
-        Provider::Custom => settings.custom.model(),
-        Provider::ChatGpt => settings.chatgpt.model.as_deref(),
-        Provider::Zai => KeyProvider::Zai.saved_model(settings),
-        Provider::Fireworks => KeyProvider::Fireworks.saved_model(settings),
-        Provider::LiteLlm => KeyProvider::LiteLlm.saved_model(settings),
-    }
-}
-
 impl ApiKeyKind {
     fn title(self) -> &'static str {
         match self {
@@ -109,7 +97,7 @@ impl Application {
 
     pub(super) fn open_config(&mut self) {
         let settings = &self.config.llm_request_settings;
-        let model = active_model(settings).unwrap_or("Not selected").to_owned();
+        let model = settings.active_model().unwrap_or("Not selected").to_owned();
         let search = if self.config.web_search.api_key().is_some() {
             "Tavily"
         } else {
@@ -134,7 +122,9 @@ impl Application {
         match kind {
             ApiKeyKind::Custom => !settings.custom.base_url.is_empty(),
             ApiKeyKind::OpenRouter => has_authorization(&settings.openrouter.header),
-            ApiKeyKind::Provider(provider) => !provider.settings(settings).api_key.is_empty(),
+            ApiKeyKind::Provider(provider) => {
+                !settings.get(provider.provider()).api_key().is_empty()
+            }
             ApiKeyKind::Tavily => !self.config.web_search.tavily_api_key.trim().is_empty(),
         }
     }
@@ -253,7 +243,7 @@ impl Application {
             options.push((
                 ConfigAction::EditLiteLlmUrl,
                 "Change base URL and API key",
-                "",
+                "Resets headers and body for a new URL",
             ));
             format!(
                 "LiteLLM · {}",
@@ -355,14 +345,18 @@ impl Application {
                 let settings = &self.config.llm_request_settings.litellm;
                 self.load_catalog(CatalogRequest::LiteLlm(ProviderConnection {
                     base_url: settings.base_url.clone(),
-                    api_key: settings.api_key.clone(),
+                    api_key: settings.api_key().to_owned(),
                 }))?;
             }
             ApiKeyKind::Custom => self.select_custom_model(None),
             ApiKeyKind::OpenRouter => self.load_catalog(CatalogRequest::OpenRouter)?,
             ApiKeyKind::Provider(provider) => {
-                let key = &provider.settings(&self.config.llm_request_settings).api_key;
-                self.load_catalog(CatalogRequest::Key(provider, key.clone()))?;
+                let key = self
+                    .config
+                    .llm_request_settings
+                    .get(provider.provider())
+                    .api_key();
+                self.load_catalog(CatalogRequest::Key(provider, key.to_owned()))?;
             }
             ApiKeyKind::Tavily => self.save_config_patch(ConfigPatch::WebSearchDisabled(false))?,
         }
@@ -602,26 +596,21 @@ impl Application {
             model_catalog_source_label(&catalog.source)
         );
         let settings = &self.config.llm_request_settings;
-        let (provider, current) = match catalog.source {
+        let provider = match catalog.source {
             ModelCatalogSource::Custom(connection) => return self.select_custom_model(connection),
-            ModelCatalogSource::LiteLlm(ref connection, _) => {
-                let saved = &settings.litellm;
-                let current = KeyProvider::LiteLlm
-                    .saved_model(settings)
-                    .filter(|_| saved.base_url == connection.base_url);
-                (Provider::LiteLlm, current)
-            }
-            ModelCatalogSource::Api(Some(key), _) => (key.provider(), key.saved_model(settings)),
-            ModelCatalogSource::ChatGpt(id) => (
-                Provider::ChatGpt,
-                settings
-                    .chatgpt
-                    .model
-                    .as_deref()
-                    .filter(|_| settings.chatgpt.account == Some(id)),
-            ),
-            ModelCatalogSource::Api(None, _) => (Provider::OpenRouter, settings.openrouter.model()),
+            ModelCatalogSource::LiteLlm(..) => Provider::LiteLlm,
+            ModelCatalogSource::Api(Some(key), _) => key.provider(),
+            ModelCatalogSource::ChatGpt(_) => Provider::ChatGpt,
+            ModelCatalogSource::Api(None, _) => Provider::OpenRouter,
         };
+        let saved = settings.get(provider);
+        let current = settings
+            .saved_model(provider)
+            .filter(|_| match &catalog.source {
+                ModelCatalogSource::LiteLlm(connection, _) => saved.base_url == connection.base_url,
+                ModelCatalogSource::ChatGpt(id) => saved.account == Some(*id),
+                _ => true,
+            });
         let marker = if settings.provider == provider {
             " (current)"
         } else {
@@ -629,14 +618,14 @@ impl Application {
         };
         let mut models = catalog.models;
         if let ModelCatalogSource::Api(Some(key), _) = catalog.source
-            && key.fire_pass(&key.settings(settings).api_key)
+            && key.fire_pass(saved.api_key())
         {
             title.push_str(" · Fire Pass · accounts/fireworks/routers/…");
         }
         // A custom deployment may be absent from the provider's catalog.
         // Keep it selectable without adding unlisted models to ChatGPT accounts.
         if provider != Provider::ChatGpt
-            && let Some(id) = current.filter(|id| !id.trim().is_empty())
+            && let Some(id) = current
             && !models.iter().any(|m| m.id == id)
         {
             models.push(model_catalog::ModelOption {
@@ -651,7 +640,7 @@ impl Application {
             .iter()
             .filter(|model| {
                 if current == Some(model.id.as_str()) {
-                    settings.image_input(provider)
+                    saved.image_input
                 } else {
                     model.supports_images
                 }
@@ -695,7 +684,11 @@ impl Application {
                     return Ok(false);
                 };
                 if let ModelCatalogSource::Api(Some(provider), _) = source {
-                    let key = &provider.settings(&self.config.llm_request_settings).api_key;
+                    let key = self
+                        .config
+                        .llm_request_settings
+                        .get(provider.provider())
+                        .api_key();
                     if !provider.accepts_model(key, &model) {
                         self.append_text("Fire Pass requires an accounts/fireworks/routers/ ID.\n");
                         self.return_to_command_editor();
@@ -793,14 +786,14 @@ impl Application {
         let old = &self.config.llm_request_settings;
         let next = &config.llm_request_settings;
         let changed = old.provider != next.provider
-            || active_model(old) != active_model(next)
-            || old.image_input(old.provider) != next.image_input(next.provider)
+            || old.active_model() != next.active_model()
+            || old.active().image_input != next.active().image_input
             || (next.provider == Provider::Custom && old.custom != next.custom)
             || (next.provider == Provider::LiteLlm
                 && old.litellm.base_url != next.litellm.base_url)
             || (next.provider == Provider::ChatGpt && old.chatgpt.account != next.chatgpt.account);
         let refresh_litellm_key =
-            !changed && selecting_litellm && old.litellm.api_key != next.litellm.api_key;
+            !changed && selecting_litellm && old.litellm.api_key() != next.litellm.api_key();
         if self.config.history_settings != config.history_settings {
             self.history
                 .set_limits(config.history_settings, self.working_dir.as_deref());
@@ -839,7 +832,7 @@ impl Application {
         let confirmation = format!(
             "Config saved. {} activated · {}\n",
             provider_name(settings.provider),
-            active_model(settings).unwrap_or_default()
+            settings.active_model().unwrap_or_default()
         );
         if changed {
             self.logger =
@@ -848,7 +841,7 @@ impl Application {
         } else if refresh_litellm_key {
             self.start_operation(Operation::UpdateAuthorization {
                 provider: Provider::LiteLlm,
-                authorization: format!("Bearer {}", settings.litellm.api_key),
+                authorization: format!("Bearer {}", settings.litellm.api_key()),
             })?;
             self.pending_config_confirmation = Some(ConfigCompletion::Message(confirmation));
         } else {
